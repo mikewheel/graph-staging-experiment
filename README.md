@@ -53,7 +53,13 @@ make check-neo4j  # confirm the container can reach your local Neo4j
 make shell        # a bash shell inside the container
 ```
 
-`make help` lists everything.
+`make help` lists everything. Right now, `make test` should end with exactly:
+
+```
+======================== 20 failed, 22 passed ========================
+```
+
+The 22 passing are the green suite (facts about git) plus the Neo4j round-trip. The 20 failing are the red suite, every one with `ModuleNotFoundError: No module named 'graphstage'` — the library that doesn't exist yet. When that line changes, it should be because red is turning green.
 
 ## Debugging from VS Code
 
@@ -129,30 +135,73 @@ To browse the story:
 make fixture
 cd fixtures/people-and-teams
 git log --oneline --graph --all
-git show C5_SHA        # for example: the rename commit
 ```
+
+Because the builds are deterministic, you will see precisely this — same SHAs and all:
+
+```
+* 1c3bb22 extras: a file no dataset glob matches
+| * ec6aa7f extras: a file that will not parse
+|/
+| * bce8461 extras: a second file claims id alice
+|/
+| * e523855 extras: add carol + edit alice + rename team file, one commit
+|/
+* 109053e C8: bob's id becomes robert in place — the trap
+* f9aaa57 C7: delete teams/analytics.yaml — cascade
+| * 4df828c c7-block 2/2: delete analytics — compile must refuse
+| * a6b6c1d c7-block 1/2: switch teams to on_delete: block
+|/
+* 2871a9a C6: alice moves from analytics to mna — edge churn
+* 0f4c87b C5: rename bob.yaml to robert.yaml, same id inside
+* 5d095bf C4: change alice's name — a property update, nothing else
+* 339036e C3: add teams/mna.yaml — the pending edge can now land
+* 56cf2c3 C2: add bob, whose team mna does not exist yet
+* a344b82 C1: add alice and analytics — two nodes, one edge
+* 4a28921 C0: manifest only — empty graph
+```
+
+And here is what the diff layer hands us for C5, the rename commit (from `make hello`):
+
+```
+0f4c87b  C5: rename bob.yaml to robert.yaml, same id inside
+    D  DELETED    similarity=0    old=people/bob.yaml (191aebe)  new=people/bob.yaml (0000000)
+    A  ADDED      similarity=0    old=people/robert.yaml (0000000)  new=people/robert.yaml (191aebe)
+    ...but after diff.find_similar() — rename detection:
+    R  RENAMED    similarity=100  old=people/bob.yaml (191aebe)  new=people/robert.yaml (191aebe)
+```
+
+Renames don't exist until you ask for them: git stores states, and everything else is derived. That's the raw material the compiler gets to work with.
 
 ## The two test suites
 
-**Green — facts (`pytest -m diff`).** These pin down what pygit2 reports for every fixture commit: which deltas appear, their status letters, what rename detection (`diff.find_similar()`) changes, and — most importantly — what git *cannot* see. Example: C4 (a name change), C6 (an edge move), and C8 (an identity change) are all just "one modified file" to git. Everything that makes them different lives in file content. That boundary line is where the compiler's job begins, and the green suite draws it precisely.
+**Green — facts (`pytest -m diff`, 21 tests, all passing).** These pin down what pygit2 reports for every fixture commit: which deltas appear, their status letters, what rename detection (`diff.find_similar()`) changes, and — most importantly — what git *cannot* see. Example: C4 (a name change), C6 (an edge move), and C8 (an identity change) are all just "one modified file" to git. Everything that makes them different lives in file content. That boundary line is where the compiler's job begins, and the green suite draws it precisely. (A 22nd green test, marked `neo4j`, round-trips against your local database and skips politely when it's down.)
 
-**Red — the contract (`pytest -m compiler`).** Every red test fails today with `ModuleNotFoundError: graphstage`, because the first line of each test imports the library that doesn't exist. Each docstring states one behavior the compiler must have, in plain language. The heart of the suite is the **oracle**: for any commit, wiping the database and loading the full tree from scratch must produce exactly the same graph as incrementally applying each compiled diff up to that commit. So we never hand-write an expected graph — we only hand-write fixture files, and the oracle does the judging. `tests/support/graph_snapshot.py` is the measuring instrument.
+**Red — the contract (`pytest -m compiler`, 20 tests, all failing on purpose).** Every red test fails today with `ModuleNotFoundError: graphstage`, because the first line of each test imports the library that doesn't exist. Each docstring states one behavior the compiler must have, in plain language. The heart of the suite is the **oracle**: for any commit, wiping the database and loading the full tree from scratch must produce exactly the same graph as incrementally applying each compiled diff up to that commit. So we never hand-write an expected graph — we only hand-write fixture files, and the oracle does the judging. `tests/support/graph_snapshot.py` is the measuring instrument.
 
 When implementation starts, the red suite is the to-do list, and progress is literally red turning green.
 
 ## Repo layout
 
+There is no library code yet — that's the point of this phase. What there is:
+
 ```
-manifest-less so far — the library doesn't exist yet. What does:
-.devcontainer/        VS Code "Reopen in Container" definition
-.vscode/              launch configs (debug), test integration, extension picks
-notebooks/            explore_diffdeltas.ipynb — the guided tour, with outputs
-scripts/              hello_diffdelta.py (the debug target), check_neo4j.py
+.devcontainer/               VS Code "Reopen in Container" definition
+.vscode/                     launch configs (debugging), test integration, extension picks
+notebooks/
+  explore_diffdeltas.ipynb   the guided tour, committed with its outputs
+scripts/
+  hello_diffdelta.py         the first debug target
+  check_neo4j.py             connectivity proof
 tests/
-  support/            fixture_repo.py (the commit stager), neo4j_env.py, graph_snapshot.py
-  test_diff_layer.py  green: what git actually reports
+  support/
+    fixture_repo.py          the commit stager — every test-case commit is declared here
+    neo4j_env.py             .env reader + Docker host rewrite
+    graph_snapshot.py        whole-graph snapshots, for the future oracle
+  test_diff_layer.py         green: what git actually reports
+  test_neo4j_connectivity.py green: the database is reachable
   test_compiler_contract.py  red: what the compiler must do
-Dockerfile, docker-compose.yml, Makefile, requirements.txt
+Dockerfile, docker-compose.yml, Makefile, requirements.txt, pyproject.toml
 ```
 
 ## Questions the red tests are asking
