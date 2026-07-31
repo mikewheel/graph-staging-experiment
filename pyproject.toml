@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers"
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "diff: facts about what git/pygit2 reports for the fixture commits (these pass today)",
+    "compiler: the contract the future migration compiler must honor (these fail today, on purpose)",
+    "neo4j: needs a reachable Neo4j database",
+]
