@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- graph-staging-experiment ---
+# Generated fixture repos. Never edit them by hand; rebuild with `make fixture`.
+fixtures/
