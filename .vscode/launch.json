@@ -1,0 +1,59 @@
+{
+  // Launch configs work best inside the Dev Container ("Reopen in Container").
+  // The last one ("Attach to Docker") is for the make-debug route from outside.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Hello DiffDelta",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/hello_diffdelta.py",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Debug current file",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Pytest: green diff suite",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["-m", "diff", "-x"],
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Pytest: red compiler contract",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["-m", "compiler"],
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Check Neo4j connectivity",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/scripts/check_neo4j.py",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "Attach to Docker (port 5678)",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "localhost", "port": 5678 },
+      "pathMappings": [
+        { "localRoot": "${workspaceFolder}", "remoteRoot": "/workspace" }
+      ],
+      "justMyCode": false
+    }
+  ]
+}
