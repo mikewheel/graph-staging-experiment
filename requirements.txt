@@ -1,0 +1,20 @@
+# Git plumbing — reads commits and produces the DiffDelta objects we study.
+pygit2>=1.18
+
+# Neo4j driver — the eventual target of compiled migrations.
+neo4j>=5.28
+
+# Reads the .env file that holds your local Neo4j credentials.
+python-dotenv>=1.1
+
+# The fixture files are YAML; tests and notebooks parse them.
+PyYAML>=6.0.2
+
+# Test runner.
+pytest>=8.4
+
+# Lets VS Code attach a debugger to code running inside the container.
+debugpy>=1.8.16
+
+# Notebook fallback for exploring DiffDeltas interactively.
+jupyterlab>=4.4

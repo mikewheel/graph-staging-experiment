@@ -1,0 +1,20 @@
+services:
+  dev:
+    build: .
+    image: graph-staging-dev
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+    env_file:
+      - path: .env
+        required: false # fail soft if you haven't created .env yet
+    environment:
+      IN_CONTAINER: "1"
+    extra_hosts:
+      # So the container can reach the Neo4j that runs on *your machine*.
+      # Docker Desktop provides this on macOS/Windows; this line covers Linux too.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "5678:5678" # debugpy — VS Code attaches here
+      - "8888:8888" # jupyter lab
+    command: sleep infinity
