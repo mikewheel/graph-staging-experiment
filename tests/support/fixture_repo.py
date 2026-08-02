@@ -1,5 +1,15 @@
 """Builds the fixture git repository that everything else in this project studies.
 
+The split (fixture v2)
+----------------------
+YAML files are DATA: one file = one node. Python files are RULES: manifest
+classes under manifests/, versioned in the same tree as the data they govern.
+There are no YAML manifests. The manifest classes reference a library surface
+(`from graphstage import NodeManifest, FieldIdentity, EdgeRule`) that does not
+exist yet — that is fine; nothing here imports them. They are staged as text,
+and the future compiler must load them from the git tree of the commit it
+compiles (commits F1/F2 depend on exactly that).
+
 How the commits are staged
 --------------------------
 Every commit below is declared as a *complete snapshot* of the file tree: a
@@ -18,8 +28,16 @@ Two properties the tests rely on:
   constants, so every rebuild produces byte-identical commits with the same
   SHAs, on any machine. A test pins this.
 
+The identity-regime knob
+------------------------
+Phase B runs under two identity regimes. `build_fixture_repo` takes
+`people_identity`: the field People proposes as its FieldIdentity ("id" by
+default), or None for no proposal, in which case every person falls to the
+repo-wide default, PathIdentity. The two variants stage the same commit plan
+and differ in exactly one blob: manifests/people.py.
+
 Run `python -m tests.support.fixture_repo` (or `make fixture`) to build the
-repo at fixtures/people-and-teams for interactive browsing.
+default-regime repo at fixtures/people-and-teams for interactive browsing.
 """
 
 from __future__ import annotations
@@ -40,44 +58,110 @@ EMAIL = "fixtures@graph-staging.local"
 BASE_TIME = 1_767_225_600  # 2026-01-01 00:00:00 UTC; each commit is one minute later
 
 
-def manifest(teams_on_delete: str = "cascade") -> str:
-    """The manifest is where the thesis lives: files -> nodes and edges,
-    declared, not coded. The c7-block branch flips the teams delete policy."""
-    return f"""\
-# How files in this repo become nodes and edges in the graph.
-datasets:
-  people:
-    path: "people/*.yaml"
-    label: Person
-    key: id
-    on_delete: cascade
-    edges:
-      - field: team
-        type: MEMBER_OF
-        target: teams
-        on_missing: defer
-  teams:
-    path: "teams/*.yaml"
-    label: Team
-    key: id
-    on_delete: {teams_on_delete}
-"""
+# --- the rules: Python manifest classes, staged as text ----------------------
 
 
-# One YAML file per node. Versions are spelled out so each commit's change is
-# exactly one thing (one line, usually).
-ALICE_V1 = "id: alice\nname: Alice\nteam: analytics\n"
-ALICE_V2 = "id: alice\nname: Alicia\nteam: analytics\n"  # C4: name change only
-ALICE_V3 = "id: alice\nname: Alicia\nteam: mna\n"  # C6: team change only
-ALICE_V4 = "id: alice\nname: Alicia Q.\nteam: mna\n"  # extras/mixed-commit
-BOB_V1 = "id: bob\nname: Bob\nteam: mna\n"
-ROBERT_V2 = "id: robert\nname: Bob\nteam: mna\n"  # C8: id change only — the trap
-CAROL_V1 = "id: carol\nname: Carol\nteam: mna\n"
-ALICE_IMPOSTOR = "id: alice\nname: A Second Alice\nteam: mna\n"  # same id, new file
-BROKEN_YAML = "id: [mallory\nname: Mallory\n"  # will not parse
+def people_py(identity: str | None = "id") -> str:
+    """manifests/people.py — the Person rules. Two knobs turn during the story:
+    `identity` is None in the PathIdentity-regime variant (People proposes
+    nothing), and commit F2 switches it from "id" to "email" — a manifest edit
+    that mass re-identifies a whole dataset."""
+    imports = "EdgeRule, FieldIdentity, NodeManifest" if identity else "EdgeRule, NodeManifest"
+    identity_line = f'    identity = FieldIdentity("{identity}")\n' if identity else ""
+    return f'''\
+from graphstage import {imports}
+
+
+class People(NodeManifest):
+    label = "Person"
+{identity_line}    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer")]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("people/") or "email" in ctx.data()
+'''
+
+
+def teams_py(on_delete: str = "cascade") -> str:
+    """manifests/teams.py — the e2-block branch flips the delete policy."""
+    return f'''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Teams(NodeManifest):
+    label = "Team"
+    identity = FieldIdentity("id")
+    on_delete = "{on_delete}"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/")
+'''
+
+
+# Stacks with Person (D1): a second label on the same node, and a second
+# identity proposal that must *agree* for the compile to stay silent.
+EMPLOYEES_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Employees(NodeManifest):
+    label = "Employee"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return "employee_no" in ctx.data()
+'''
+
+# Arrives only in commit F1: a schema change with zero data files touched.
+CONTRACTORS_PY = '''\
+from graphstage import NodeManifest
+
+
+class Contractors(NodeManifest):
+    label = "Contractor"
+
+    def matches(self, ctx):
+        return "agency" in ctx.data()
+'''
+
+
+def identity_probe_py(identity_field: str) -> str:
+    """manifests/identity_probe.py — exists only on the b3-* branches. It
+    matches any file with a `probe` field and proposes its own identity. With
+    "email" it disagrees with People's FieldIdentity("id") and the compile
+    must fail (unanimity rule); with "id" both proposals agree and the same
+    tree compiles clean."""
+    return f'''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class IdentityProbe(NodeManifest):
+    label = "Probe"
+    identity = FieldIdentity("{identity_field}")
+
+    def matches(self, ctx):
+        return "probe" in ctx.data()
+'''
+
+
+# --- the data: one YAML file per node ----------------------------------------
+# Versions are spelled out so each commit's change is exactly one thing.
+# Every person carries an email: People's predicate uses it, and commit F2
+# (identity switches to the email field) needs it present on every node.
+
+ALICE_V1 = "id: alice\nname: Alice Nguyen\nemail: alice@acme.example\nteam: analytics\n"
+ALICE_V2 = "id: alice\nname: Alicia Nguyen\nemail: alice@acme.example\nteam: analytics\n"  # A4: name only
+ALICE_V3 = "id: alicia\nname: Alicia Nguyen\nemail: alice@acme.example\nteam: analytics\n"  # B2: id only — the trap
+BOB_V1 = "id: bob\nname: Bob Okafor\nemail: bob@acme.example\nteam: mna\n"
+# B1 stages BOB_V1 bytes unchanged at people/robert.yaml: a pure file rename.
+CAROL_V1 = "id: carol\nname: Carol Ibarra\nemail: carol@acme.example\nmentor: people/alice.yaml\n"
+CAROL_V2 = "id: carol\nname: Carol Ibarra\nemail: carol@acme.example\nmentor: people/robert.yaml\n"  # C4
+DAVE_V1 = "id: dave\nname: Dave Patel\nemail: dave@acme.example\nagency: Initech Staffing\nbuddy: people/erin.yaml\n"
+ERIN_V1 = "id: erin\nname: Erin Kowalski\nemail: erin@acme.example\nagency: Vandelay Staffing\n"
+FRANK_V1 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\nemployee_no: 7401\n"
+FRANK_V2 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\n"  # D2: employee_no removed
+GRACE_V1 = "id: grace\nname: Grace Unruh\nemail: grace@acme.example\nprobe: unanimity\n"  # b3-* only
 ANALYTICS = "id: analytics\nname: Analytics\n"
 MNA = "id: mna\nname: Mergers & Acquisitions\n"
-NOTES_MD = "# Scratch notes\n\nThis file matches no dataset glob in the manifest.\n"
 
 
 def _without(files: dict[str, str], *paths: str) -> dict[str, str]:
@@ -85,30 +169,6 @@ def _without(files: dict[str, str], *paths: str) -> dict[str, str]:
     for path in paths:
         del out[path]
     return out
-
-
-# The snapshots. Each one is the full tree at that commit.
-S_C0 = {"manifest.yaml": manifest()}
-S_C1 = S_C0 | {"people/alice.yaml": ALICE_V1, "teams/analytics.yaml": ANALYTICS}
-S_C2 = S_C1 | {"people/bob.yaml": BOB_V1}
-S_C3 = S_C2 | {"teams/mna.yaml": MNA}
-S_C4 = S_C3 | {"people/alice.yaml": ALICE_V2}
-S_C5 = _without(S_C4, "people/bob.yaml") | {"people/robert.yaml": BOB_V1}
-S_C6 = S_C5 | {"people/alice.yaml": ALICE_V3}
-S_C7 = _without(S_C6, "teams/analytics.yaml")
-S_C8 = S_C7 | {"people/robert.yaml": ROBERT_V2}
-
-S_BLOCK1 = S_C6 | {"manifest.yaml": manifest(teams_on_delete="block")}
-S_BLOCK2 = _without(S_BLOCK1, "teams/analytics.yaml")
-
-S_MIXED = _without(S_C8, "teams/mna.yaml") | {
-    "teams/m-and-a.yaml": MNA,  # same bytes, new path: a pure file rename
-    "people/carol.yaml": CAROL_V1,
-    "people/alice.yaml": ALICE_V4,
-}
-S_COLLIDE = S_C8 | {"people/alice-clone.yaml": ALICE_IMPOSTOR}
-S_INVALID = S_C8 | {"people/mallory.yaml": BROKEN_YAML}
-S_UNMATCHED = S_C8 | {"docs/notes.md": NOTES_MD}
 
 
 @dataclass(frozen=True)
@@ -120,25 +180,86 @@ class CommitSpec:
     files: dict[str, str] = field(repr=False)
 
 
-SPECS: list[CommitSpec] = [
-    CommitSpec("C0", "main", None, "C0: manifest only — empty graph", S_C0),
-    CommitSpec("C1", "main", "C0", "C1: add alice and analytics — two nodes, one edge", S_C1),
-    CommitSpec("C2", "main", "C1", "C2: add bob, whose team mna does not exist yet", S_C2),
-    CommitSpec("C3", "main", "C2", "C3: add teams/mna.yaml — the pending edge can now land", S_C3),
-    CommitSpec("C4", "main", "C3", "C4: change alice's name — a property update, nothing else", S_C4),
-    CommitSpec("C5", "main", "C4", "C5: rename bob.yaml to robert.yaml, same id inside", S_C5),
-    CommitSpec("C6", "main", "C5", "C6: alice moves from analytics to mna — edge churn", S_C6),
-    CommitSpec("C7", "main", "C6", "C7: delete teams/analytics.yaml — cascade", S_C7),
-    CommitSpec("C8", "main", "C7", "C8: bob's id becomes robert in place — the trap", S_C8),
-    CommitSpec("B-BLOCK-1", "c7-block", "C6", "c7-block 1/2: switch teams to on_delete: block", S_BLOCK1),
-    CommitSpec("B-BLOCK-2", "c7-block", "B-BLOCK-1", "c7-block 2/2: delete analytics — compile must refuse", S_BLOCK2),
-    CommitSpec("X-MIXED", "extras/mixed-commit", "C8", "extras: add carol + edit alice + rename team file, one commit", S_MIXED),
-    CommitSpec("X-COLLIDE", "extras/key-collision", "C8", "extras: a second file claims id alice", S_COLLIDE),
-    CommitSpec("X-INVALID", "extras/invalid-yaml", "C8", "extras: a file that will not parse", S_INVALID),
-    CommitSpec("X-UNMATCHED", "extras/unmatched-file", "C8", "extras: a file no dataset glob matches", S_UNMATCHED),
-]
+def specs(people_identity: str | None = "id") -> list[CommitSpec]:
+    """The whole commit plan as complete tree snapshots, one per commit.
 
-MAIN_LABELS = ["C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]
+    `people_identity` parametrizes the identity regime (see module docstring);
+    everything else is identical between the two variants.
+    """
+    manifests = {
+        "manifests/people.py": people_py(people_identity),
+        "manifests/teams.py": teams_py(),
+        "manifests/employees.py": EMPLOYEES_PY,
+    }
+
+    # Phase A — adds, stitching, deferral. (Note: git cannot stage an empty
+    # directory, so at A0 the people/ and teams/ folders simply do not exist.)
+    s_a0 = dict(manifests)
+    s_a1 = s_a0 | {"people/alice.yaml": ALICE_V1, "teams/analytics.yaml": ANALYTICS}
+    s_a2 = s_a1 | {"people/bob.yaml": BOB_V1}
+    s_a3 = s_a2 | {"teams/mna.yaml": MNA}
+    s_a4 = s_a3 | {"people/alice.yaml": ALICE_V2}
+
+    # Phase B — identity regimes.
+    s_b1 = _without(s_a4, "people/bob.yaml") | {"people/robert.yaml": BOB_V1}
+    s_b2 = s_b1 | {"people/alice.yaml": ALICE_V3}
+    s_b3_conflict = s_b2 | {
+        "manifests/identity_probe.py": identity_probe_py("email"),
+        "people/grace.yaml": GRACE_V1,
+    }
+    s_b3_agree = s_b2 | {
+        "manifests/identity_probe.py": identity_probe_py("id"),
+        "people/grace.yaml": GRACE_V1,
+    }
+
+    # Phase C — auto-hydrated edges.
+    s_c1 = s_b2 | {"people/carol.yaml": CAROL_V1}
+    s_c2 = s_c1 | {"people/dave.yaml": DAVE_V1}
+    s_c3 = s_c2 | {"people/erin.yaml": ERIN_V1}
+    s_c4 = s_c3 | {"people/carol.yaml": CAROL_V2}
+
+    # Phase D — labels are derived, not sticky.
+    s_d1 = s_c4 | {"people/frank.yaml": FRANK_V1}
+    s_d2 = s_d1 | {"people/frank.yaml": FRANK_V2}
+
+    # Phase E — deletes and policy.
+    s_e1 = _without(s_d2, "teams/analytics.yaml")
+    s_e2_1 = s_d2 | {"manifests/teams.py": teams_py(on_delete="block")}
+    s_e2_2 = _without(s_e2_1, "teams/analytics.yaml")
+
+    # Phase F — manifest evolution. dave and erin already carry `agency`
+    # fields, so F1 adds two :Contractor labels without touching data.
+    s_f1 = s_e1 | {"manifests/contractors.py": CONTRACTORS_PY}
+    s_f2 = s_f1 | {"manifests/people.py": people_py("email")}
+
+    return [
+        CommitSpec("A0", "main", None, "A0: manifests only — empty graph", s_a0),
+        CommitSpec("A1", "main", "A0", "A1: add alice and analytics — two nodes, one declared edge", s_a1),
+        CommitSpec("A2", "main", "A1", "A2: add bob, whose team mna does not exist yet", s_a2),
+        CommitSpec("A3", "main", "A2", "A3: add teams/mna.yaml — the pending edge can now land", s_a3),
+        CommitSpec("A4", "main", "A3", "A4: change alice's name — a property update, nothing else", s_a4),
+        CommitSpec("B1", "main", "A4", "B1: rename bob.yaml to robert.yaml, same id inside", s_b1),
+        CommitSpec("B2", "main", "B1", "B2: alice's id becomes alicia in place — the identity trap", s_b2),
+        CommitSpec("C1", "main", "B2", "C1: carol's mentor names people/alice.yaml — an auto-edge", s_c1),
+        CommitSpec("C2", "main", "C1", "C2: dave's buddy names a file that does not exist", s_c2),
+        CommitSpec("C3", "main", "C2", "C3: add erin — dave's auto-edge can now land", s_c3),
+        CommitSpec("C4", "main", "C3", "C4: carol's mentor moves to people/robert.yaml — edge churn", s_c4),
+        CommitSpec("D1", "main", "C4", "D1: frank has email and employee_no — labels stack", s_d1),
+        CommitSpec("D2", "main", "D1", "D2: frank loses employee_no — a label comes off", s_d2),
+        CommitSpec("E1", "main", "D2", "E1: delete teams/analytics.yaml — cascade", s_e1),
+        CommitSpec("F1", "main", "E1", "F1: add manifests/contractors.py — schema change, zero data files", s_f1),
+        CommitSpec("F2", "main", "F1", "F2: people.py switches identity to email — mass re-identification", s_f2),
+        CommitSpec("B3-CONFLICT", "b3-conflict", "B2", "b3-conflict: grace matches two manifests that disagree on identity", s_b3_conflict),
+        CommitSpec("B3-AGREE", "b3-agree", "B2", "b3-agree: grace matches two manifests that agree on identity", s_b3_agree),
+        CommitSpec("E2-BLOCK-1", "e2-block", "D2", "e2-block 1/2: switch teams to on_delete: block", s_e2_1),
+        CommitSpec("E2-BLOCK-2", "e2-block", "E2-BLOCK-1", "e2-block 2/2: delete analytics — compile must refuse", s_e2_2),
+    ]
+
+
+# The default-regime plan, for anything that wants it without building a repo.
+SPECS: list[CommitSpec] = specs()
+
+MAIN_LABELS = ["A0", "A1", "A2", "A3", "A4", "B1", "B2", "C1", "C2", "C3", "C4", "D1", "D2", "E1", "F1", "F2"]
 BRANCH_LABELS = [s.label for s in SPECS if s.label not in MAIN_LABELS]
 
 
@@ -176,6 +297,22 @@ class FixtureRepo:
             return None
         return self.repo[tree[path].id].data.decode()
 
+    def tree_files(self, label: str) -> dict[str, str]:
+        """Every blob in the commit's tree, as {path: blob id}. The full
+        inventory of one state — what a wipe-and-rebuild oracle starts from."""
+        out: dict[str, str] = {}
+
+        def walk(tree: pygit2.Tree, prefix: str) -> None:
+            for entry in tree:
+                path = f"{prefix}{entry.name}"
+                if entry.type_str == "tree":
+                    walk(self.repo[entry.id], f"{path}/")
+                else:
+                    out[path] = str(entry.id)
+
+        walk(self.commit(label).tree, "")
+        return out
+
 
 def _tree_from_snapshot(repo: pygit2.Repository, files: dict[str, str]) -> pygit2.Oid:
     """A git tree (with subtrees) from a {path: content} dict."""
@@ -200,10 +337,13 @@ def _tree_from_snapshot(repo: pygit2.Repository, files: dict[str, str]) -> pygit
     return write(root)
 
 
-def build_fixture_repo(dest: Path | str = DEFAULT_DEST) -> FixtureRepo:
+def build_fixture_repo(
+    dest: Path | str = DEFAULT_DEST, people_identity: str | None = "id"
+) -> FixtureRepo:
     """Build the whole fixture repo at `dest`, wiping whatever was there.
 
     Safe to call any time: the destination only ever holds generated data.
+    `people_identity` selects the identity regime (see module docstring).
     """
     dest = Path(dest)
     if dest.exists():
@@ -211,7 +351,7 @@ def build_fixture_repo(dest: Path | str = DEFAULT_DEST) -> FixtureRepo:
     repo = pygit2.init_repository(dest, initial_head="main")
 
     commits: dict[str, pygit2.Oid] = {}
-    for index, spec in enumerate(SPECS):
+    for index, spec in enumerate(specs(people_identity)):
         signature = pygit2.Signature(AUTHOR, EMAIL, BASE_TIME + 60 * index, 0)
         tree = _tree_from_snapshot(repo, spec.files)
         parents = [commits[spec.parent]] if spec.parent else []
@@ -230,7 +370,7 @@ def main(argv: list[str]) -> None:
     print(f"Fixture repo built at {fx.path}\n")
     for spec in SPECS:
         short = str(fx.commits[spec.label])[:7]
-        print(f"  {short}  {spec.branch:<21} {spec.message}")
+        print(f"  {short}  {spec.branch:<12} {spec.message}")
     print("\nBrowse it:")
     print(f"  cd {dest}")
     print("  git log --oneline --graph --all")

@@ -57,10 +57,12 @@ def main() -> None:
         print()
 
     print("Things to notice:")
-    print("  - C3 only mentions the team file; bob's pending edge is nowhere in the diff.")
-    print("  - C5 is delete+add until find_similar() pairs it into a rename.")
-    print("  - C4, C6 and C8 are all just 'M people/<file>' — property update,")
-    print("    edge churn and an identity change all look identical to git.")
+    print("  - A3 only mentions the team file; bob's pending edge is nowhere in the diff.")
+    print("  - B1 is delete+add until find_similar() pairs it into a rename.")
+    print("  - A4, B2, C4 and D2 are all just 'M people/<file>' — a property update,")
+    print("    an identity change, edge churn and a label change look identical to git.")
+    print("  - F1 and F2 touch only manifests/*.py: the biggest semantic events")
+    print("    in the whole story are the smallest diffs.")
     print("\nNext: notebooks/explore_diffdeltas.ipynb digs into each of these.")
 
 
