@@ -16,7 +16,7 @@ README is the module tour; the deep story is in
 | `ops.py` | The IR: seven state ops + three annotation ops, changeset views (`state_ops`, `compile_errors`, …), and deterministic dict serialization. |
 | `compile.py` | The heart. `materialize` (the oracle / full-refresh / cold-start compiler), `compile_delta` (the incremental system under test: keyed reconciliation, policies, derived views), `apply_changeset` (the strict pure fold), `diff_snapshots` (the keyed differ). |
 | `order.py` | Five-phase ordering — a topological sort done once, at design time, on op *types*. Deterministic lexicographic tiebreak. |
-| `emit.py` | The SPEC §6 Cypher templates, verbatim, behind an identifier guard. `DeleteNode` is plain `DELETE`, never `DETACH` — foreign edges failing loudly is a feature. |
+| `emit.py` | The SPEC §6 Cypher templates, verbatim. Interpolated names render bare when identifier-safe, backtick-quoted otherwise (legal data never crashes emission). `DeleteNode` is plain `DELETE`, never `DETACH` — foreign edges failing loudly is a feature. |
 | `plan.py` | `Plan` + `build_plan` / `build_init_plan`, byte-deterministic `plan.json` (ops + annotations + emitted Cypher), and the human rendering `gse plan` prints. |
 | `db.py` | Neo4j settings (.env + in-container host rewrite), `init_ledger` (cold start + `_key` constraint), `apply_plan` (one transaction: CAS on `(:_StagingMeta)`, then statements in phase order). |
 | `cli.py` / `__main__.py` | `gse plan` / `gse apply` — run as `python -m graphstage` in the container. |

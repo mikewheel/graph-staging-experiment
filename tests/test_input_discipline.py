@@ -144,6 +144,7 @@ def test_reserved_key_property_is_a_parse_error(tmp_path):
         "id: a\nnickname:\n",              # null value — not a Scalar
         "- just\n- a\n- list\n",           # non-mapping top level
         "id: [unclosed\n",                 # unparseable
+        "id: a\nscore: .nan\n",            # NaN breaks value equality — refused
     ],
 )
 def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):

@@ -79,10 +79,11 @@ The compiler exists and the whole contract is green. The three layers:
   commits each demonstrate one staging behavior, phases A–F, in two
   identity-regime variants with byte-reproducible SHAs. The commits are the
   test plan. ([tools/README.md](tools/README.md))
-- **The test suite** — 165 tests. Green git-facts (`-m diff`, 29), the
-  compiler contract (`-m compiler`, 135 of which 2 are strict xfail), and
-  live-database apply tests (`-m neo4j`, 8; they **wipe the configured
-  database** and skip politely when none is reachable).
+- **The test suite** — 172 tests. Green git-facts (`-m diff`, 29), the
+  compiler contract (`-m compiler`, 142 of which 2 are strict xfail —
+  including a regression suite born from an adversarial audit of the
+  derived-view pass), and live-database apply tests (`-m neo4j`, 8; they
+  **wipe the configured database** and skip politely when none is reachable).
   ([tests/README.md](tests/README.md))
 
 The two expected xfails are fixture F2 — mass re-identification from a

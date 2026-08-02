@@ -238,14 +238,21 @@ errors (this is how the b3-conflict branch reports `IDENTITY_CONFLICT`).
    recomputed against the *effective view* (prev − vacated + arriving) and
    diffed against its previous outgoing edges — A4 yields no edge ops, C4
    yields exactly one delete and one create.
-5. **Derived views** (SPEC §1.2) — the commutation-forcers, recomputed from
-   `prev` + manifests each compile, never stored:
-   - **Pending index** (A3): for untouched nodes, declared-rule fields are
-     re-derived *by label* (a node's labels are exactly the manifests that
-     matched it when its file last compiled — Snapshot stores no paths), and
-     newly-satisfiable obligations become CreateEdges.
-   - **Reverse candidate index** (C3): untouched nodes' unresolved path-like
-     props, re-checked against the new tree.
+5. **Derived views** (SPEC §1.2) — the commutation-forcers, recomputed each
+   compile, never stored. Every untouched file is re-evaluated against the
+   new tree (one cached parse per file; manifests are identical at both refs
+   in this mode) and its full desired outgoing edge set is recomputed against
+   the effective view, then diffed against its previous edges — the same
+   treatment arriving nodes get. This subsumes the pending index (A3: a
+   deferred obligation's target arrives → CreateEdge) and the reverse
+   candidate index (C3: an unresolved path-like prop starts resolving →
+   CreateEdge), *and* their inverses, which an adversarial audit proved
+   necessary: an edge is **dropped** when its target is re-keyed or loses the
+   gating label, the obligation visibly reopens as a PendingEdge, and a
+   fail-policy reference whose target vacated refuses the compile exactly as
+   the oracle does. (An earlier draft derived "which rules govern this node"
+   from its labels alone; that is unsound — labels are not injective to
+   manifests — so predicates are re-run on real FileContexts.)
 6. **Assembly.** An erroring changeset carries *no state ops* — there is no
    partial plan to mis-apply. Every loop iterates in sorted order; edge ops
    are deduped; output order is deterministic.
@@ -295,8 +302,9 @@ DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n      # never DETACH
 ```
 
 Values travel as parameters; only labels, relationship types, and REMOVEd
-property names are interpolated, behind an identifier guard (`EmitError` on
-anything unsafe). One statement per op (SetProps: its SET and REMOVE halves)
+property names are interpolated — bare when identifier-safe, backtick-quoted
+otherwise, refused (`EmitError`) only when empty, so legal data can never
+crash plan emission. One statement per op (SetProps: its SET and REMOVE halves)
 gives 1:1 error attribution. Portability: `SET n += $map` is the one dialect
 risk (fallback: per-property statements — a one-function swap); UNWIND
 batching is both the performance roadmap and the Neptune transaction-model
@@ -385,20 +393,22 @@ someone implements it, demanding the xfail be removed.
 
 ## 9. Tradeoffs and known sharp edges
 
-- **Re-keying a node with dependents refuses under default policy.** A B2-style
-  in-place key edit deletes the old node; if other nodes hold edges into it and
-  the manifest's `on_delete` is the default `block`, the compile refuses. The
-  oracle's target semantics (re-point the incoming edges) are roadmap; v0
-  chooses loud refusal over silent history surgery. (On the fixture main line
-  this never fires — B2 happens before carol's mentor edge exists.)
-- **The pending index derives declared rules by label**, on the premise that a
-  node's labels are exactly the manifests that matched it at its last compile.
-  That premise is maintained by the oracle invariant itself; if a future change
-  let labels drift from predicate reality, the derived views would drift with
-  them — and the oracle tests would catch it.
-- **Derived views cost O(state) per compile.** Perfectly fine at fixture scale;
-  persisted incremental indexes are adopted only when profiling demands, with
-  the oracle as the net (SPEC §1.2).
+- **Re-keying a node with dependents refuses under the default `block`
+  policy.** A B2-style in-place key edit deletes the old node; if other nodes
+  hold edges into it and the manifest's `on_delete` is the default `block`,
+  the compile refuses — v0 chooses loud refusal over silent history surgery.
+  Under an explicit `cascade`, incoming references from untouched files
+  re-point to the new key correctly (regression-tested in
+  `tests/test_derived_views.py`). (On the fixture main line neither fires —
+  B2 happens before carol's mentor edge exists.)
+- **Derived views re-evaluate every untouched file per compile.** The
+  incremental compiler parses each data file at most once per compile (cached
+  in the resolver) to recompute untouched nodes' desired edges — O(tree) ≈
+  O(state), exactly the price SPEC §1.2 declares for v0. The payoff is
+  soundness: the adversarial audit showed that every cheaper approximation
+  tried (derive rules by label, trust `prev.edges`, only ever add) breaks the
+  oracle invariant on legal inputs. Persisted incremental indexes are adopted
+  only when profiling demands, with the oracle as the net.
 - **`materialize(from_ref)` as the plan baseline** re-walks the from-tree per
   plan instead of consulting a stored state. Correct by the oracle invariant,
   O(tree) per plan; a persisted ledger snapshot is an optimization the CAS

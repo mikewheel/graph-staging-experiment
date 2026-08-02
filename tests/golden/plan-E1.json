@@ -14,7 +14,14 @@
       "op": "DeleteNode"
     }
   ],
-  "pending": [],
+  "pending": [
+    {
+      "dst_ref": "analytics",
+      "op": "PendingEdge",
+      "src": "alicia",
+      "type": "MEMBER_OF"
+    }
+  ],
   "statements": [
     {
       "cypher": "MATCH (a:_Staged {_key: $src})-[r:MEMBER_OF]->(b:_Staged {_key: $dst})\nDELETE r",

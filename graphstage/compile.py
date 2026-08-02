@@ -10,10 +10,10 @@ Layout of this module:
   against the tree, target key via identity resolution on the target's own
   FileContext).
 - materialize: THE ORACLE and the full-refresh/cold-start compiler. Full walk.
-- compile_delta: THE SYSTEM UNDER TEST — touches only delta files plus the
-  derived views (SPEC §1.2). (Lands at M2.)
+- compile_delta: THE SYSTEM UNDER TEST — keyed reconciliation of the delta
+  files, plus the derived views (SPEC §1.2): every untouched file's desired
+  edge set recomputed against the effective view and diffed against prev.
 - apply_changeset / diff_snapshots: the pure fold and the keyed differ.
-  (Land at M2/M3.)
 """
 
 from __future__ import annotations
@@ -231,9 +231,12 @@ def _resolve_edges(
         value = facts.props[field_name]
         if not isinstance(value, str) or not PATH_REF_RE.match(value):
             continue
+        rel = canon(field_name)
+        if not rel:
+            continue  # canon() cannot name an edge for this field; the prop stays inert
         target_facts = resolver.facts_at(value)
         if target_facts is not None and target_facts.key in nodes_view:
-            edges.add((facts.key, canon(field_name), target_facts.key))
+            edges.add((facts.key, rel, target_facts.key))
 
     return edges, pending, errors
 
@@ -625,53 +628,46 @@ def _compile_incremental(
         for edge in sorted(previous - desired):
             ops.append(DeleteEdge(*edge))
 
-    # --- the derived views (§1.2), consulted for nodes NOT in the delta ------
-    # Pending index (A3): declared-rule fields, derived from state by LABEL
-    # (Snapshot stores no paths; a node's labels are exactly the manifests
-    # that matched it when its file last compiled).
-    manifests_by_label: dict[str, list[LoadedManifest]] = {}
-    for lm in manifests:
-        manifests_by_label.setdefault(lm.manifest.label, []).append(lm)
-
-    untouched = [k for k in sorted(prev.nodes) if k not in arriving and k not in old_side]
-    for src_key in untouched:
-        record = prev.nodes[src_key]
-        seen_rules: set[tuple[str, str, str]] = set()
-        for label in sorted(record.labels):
-            for lm in manifests_by_label.get(label, []):
-                for rule in lm.manifest.edges:
-                    rule_id = (rule.field, rule.type, rule.target)
-                    if rule_id in seen_rules or rule.field not in record.props:
-                        continue
-                    seen_rules.add(rule_id)
-                    dst = str(record.props[rule.field])
-                    if (src_key, rule.type, dst) in prev.edges:
-                        continue  # already stitched
-                    target = effective.get(dst)
-                    target_labels = resolver.dataset_labels.get(rule.target, frozenset())
-                    if target is not None and (target_labels & target.labels):
-                        ops.append(CreateEdge(src_key, rule.type, dst))
-
-        # Reverse candidate index (C3): unresolved path-like props, re-checked
-        # against the NEW tree.
-        declared_fields = {
-            rule.field
-            for label in record.labels
-            for lm in manifests_by_label.get(label, [])
-            for rule in lm.manifest.edges
-        }
-        for field_name in sorted(record.props):
-            if field_name in declared_fields:
-                continue
-            value = record.props[field_name]
-            if not isinstance(value, str) or not PATH_REF_RE.match(value):
-                continue
-            rel = canon(field_name)
-            if any(e[0] == src_key and e[1] == rel for e in prev.edges):
-                continue  # resolved in some earlier compile; state already true
-            target_facts = resolver.facts_at(value)
-            if target_facts is not None and target_facts.key in effective:
-                ops.append(CreateEdge(src_key, rel, target_facts.key))
+    # --- the derived views (§1.2): untouched nodes vs a changed world --------
+    # A node whose file is NOT in the delta can still gain edges (its deferred
+    # target arrives — A3, C3), lose edges (its target vanished, re-keyed, or
+    # lost the gating label), or trip a fail-policy now that its target is
+    # gone. Approximating "which rules govern this node" from state alone is
+    # not sound — labels are not injective to manifests, and an edge's
+    # existence in prev says nothing once this very changeset withdraws it —
+    # so each untouched file is re-evaluated against the new tree
+    # (resolver.facts_at is cached; manifests are identical at both refs) and
+    # its full desired outgoing edge set is diffed against prev, exactly like
+    # an arriving node. Cost is O(state) per compile — the price §1.2
+    # declares; persisted incremental indexes are the roadmap optimization.
+    delta_paths = {path for _, path in delta}
+    for path in new_tree.data_paths():
+        if path in delta_paths:
+            continue
+        facts = resolver.facts_at(path)
+        if facts is None:
+            continue
+        src_key = facts.key
+        if src_key in new_side or src_key in old_side:
+            continue  # reconciled above (or being vacated)
+        if src_key not in prev.nodes:
+            raise ValueError(
+                f"ledger drift: untouched file {path!r} resolves to key {src_key!r}, "
+                "which is absent from the previous state"
+            )
+        desired, node_pending, edge_errors = _resolve_edges(facts, effective, resolver)
+        previous = {e for e in prev.edges if e[0] == src_key}
+        if desired == previous:
+            continue  # the common case: nothing this delta did concerns this node
+        errors.extend(edge_errors)
+        pending_out.extend(node_pending)
+        for edge in sorted(desired - previous):
+            ops.append(CreateEdge(*edge))
+        for edge in sorted(previous - desired):
+            if edge[2] not in deleted:
+                # Edges into deleted keys belong to the delete expansion
+                # (cascade emitted them; block already refused).
+                ops.append(DeleteEdge(*edge))
 
     # --- assembly -------------------------------------------------------------
     if errors:

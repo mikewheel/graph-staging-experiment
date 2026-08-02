@@ -48,9 +48,15 @@ class Statement:
 
 
 def _safe(name: str, kind: str) -> str:
-    if not IDENTIFIER_RE.match(name):
-        raise EmitError(f"refusing to interpolate unsafe {kind} {name!r} into Cypher text")
-    return name
+    """A name rendered safely into Cypher text: bare when it is a plain
+    identifier, backtick-quoted (with backticks doubled, per openCypher)
+    otherwise. Only the truly unrenderable — an empty name — is refused:
+    legal data must never crash plan emission."""
+    if IDENTIFIER_RE.match(name):
+        return name
+    if not name:
+        raise EmitError(f"cannot render an empty {kind} in Cypher text")
+    return "`" + name.replace("`", "``") + "`"
 
 
 def emit_op(op: StateOp) -> list[Statement]:

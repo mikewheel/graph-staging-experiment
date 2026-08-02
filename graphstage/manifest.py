@@ -20,6 +20,7 @@ down.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import ClassVar, Mapping, Sequence
@@ -97,6 +98,11 @@ def _parse_data(path: str, text: str) -> dict[str, Scalar]:
             raise DataFileError(
                 path,
                 f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
+            )
+        if isinstance(value, float) and not math.isfinite(value):
+            # NaN breaks value equality — and Snapshot equality IS the oracle.
+            raise DataFileError(
+                path, f"field {field!r}: non-finite floats (nan/inf) are not scalars in v0"
             )
         data[field] = value
     return data

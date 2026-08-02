@@ -5,8 +5,8 @@ licenses them (error content, Cypher text, spot-pins). Emit is supposed to be
 the dumbest code in the repo, and dumb code is pinnable code: managed nodes
 addressed uniformly as (:_Staged {_key}), one statement per op (SetProps: its
 SET and REMOVE halves), parameters for values, interpolation only where
-openCypher forces it (labels, types, REMOVEd property names) — guarded by an
-identifier check that refuses to interpolate anything unsafe."""
+openCypher forces it (labels, types, REMOVEd property names) — bare for plain
+identifiers, backtick-quoted otherwise, refused only when empty."""
 
 from __future__ import annotations
 
@@ -100,19 +100,33 @@ def test_delete_node_is_plain_delete_never_detach():
     assert "DETACH" not in stmt.cypher
 
 
+def test_emit_quotes_non_identifier_names_instead_of_crashing():
+    """Legal data must never crash plan emission (audit 2026-08-02): a YAML
+    field may carry any string name, so REMOVE — the one place prop names hit
+    Cypher text — backtick-quotes non-identifiers, doubling embedded
+    backticks per openCypher. Same treatment for labels and types from
+    hand-built plans."""
+    (stmt,) = emit_op(SetProps("k", {}, ("full name",)))
+    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) REMOVE n.`full name`"
+    (stmt,) = emit_op(AddLabel("k", "Weird Label"))
+    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) SET n:`Weird Label`"
+    (stmt,) = emit_op(SetProps("k", {}, ("back`tick",)))
+    assert "REMOVE n.`back``tick`" in stmt.cypher
+    (stmt,) = emit_op(CreateEdge("a", "1ST-CHOICE", "b"))
+    assert "MERGE (a)-[:`1ST-CHOICE`]->(b)" in stmt.cypher
+
+
 @pytest.mark.parametrize(
     "op",
     [
-        AddLabel("k", "Bad Label"),
-        RemoveLabel("k", "1Numeric"),
-        CreateEdge("a", "BAD-TYPE", "b"),
-        DeleteEdge("a", "BAD TYPE", "b"),
-        SetProps("k", {}, ("bad prop",)),
+        CreateEdge("a", "", "b"),
+        AddLabel("k", ""),
+        SetProps("k", {}, ("",)),
     ],
 )
-def test_emit_refuses_unsafe_identifiers(op):
-    """The one guard dumb code is allowed: never interpolate a non-identifier
-    into Cypher text. Upstream compile can't produce these; a hand-built or
-    tampered plan can."""
+def test_emit_refuses_only_the_unrenderable(op):
+    """The one guard dumb code keeps: an EMPTY name cannot be rendered, quoted
+    or otherwise. (Compile never produces one — canon()-empty fields stay
+    inert — so this only fires on hand-built or tampered plans.)"""
     with pytest.raises(EmitError):
         emit_op(op)
