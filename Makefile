@@ -4,7 +4,7 @@ COMPOSE = docker compose
 RUN     = $(COMPOSE) run --rm dev
 FILE   ?= scripts/hello_diffdelta.py
 
-.PHONY: help build shell test test-diff test-red fixture hello check-neo4j notebook nb-exec debug
+.PHONY: help build shell test test-diff test-compiler test-neo4j fixture hello check-neo4j neo4j neo4j-down notebook nb-exec debug
 
 help:  ## List available targets
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -15,14 +15,17 @@ build:  ## Build the dev image (Python + pygit2 + neo4j driver + jupyter)
 shell:  ## Open a bash shell inside the container
 	$(RUN) bash
 
-test:  ## Run all tests: green facts pass, red contract fails (by design)
+test:  ## Run all tests (DB tests skip politely when no Neo4j is reachable)
 	$(RUN) pytest
 
-test-diff:  ## Only the green suite — facts about what git reports
+test-diff:  ## Only the git-facts suite — what the diff layer reports
 	$(RUN) pytest -m diff
 
-test-red:  ## Only the red suite — the unwritten compiler's contract
+test-compiler:  ## Only the compiler contract (formerly the red suite)
 	$(RUN) pytest -m compiler
+
+test-neo4j:  ## Only the live-database tests — WIPES the configured database
+	$(RUN) pytest -m neo4j
 
 fixture:  ## (Re)build both demo repo variants under fixtures/
 	$(RUN) python tools/make_fixture.py
