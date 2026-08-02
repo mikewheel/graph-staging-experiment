@@ -1,0 +1,319 @@
+"""Input discipline and loading rules — SPEC §1.1, §1.3, §2. (Red until M1/M2.)
+
+The fixture tells the story; these tests pin the boundary conditions the
+story has no room for: what is a candidate file, what gets loudly refused,
+what gets silently ignored, and which framework defaults are LOUD. Each test
+builds a tiny synthetic repo (tests/support/compiler_harness.mini_repo) —
+one commit, a handful of files — and asks `materialize` (and, where the
+in-band error path matters, `compile_delta`)."""
+
+from __future__ import annotations
+
+import pytest
+
+from graphstage import (
+    CompileFailed,
+    EdgeRule,
+    NodeManifest,
+    Snapshot,
+    compile_delta,
+    compile_errors,
+    git_delta,
+    materialize,
+    pending_edges,
+    state_ops,
+)
+from tests.support.compiler_harness import mini_repo
+
+pytestmark = pytest.mark.compiler
+
+THINGS_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+# A declared rule with NO on_missing: the framework default is loud (§0.1).
+LINKED_THINGS_PY = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams")]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+TEAMS_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Teams(NodeManifest):
+    label = "Team"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/")
+'''
+
+
+def single_error(repo, ref) -> "CompileError":
+    """Materialize must fail with exactly one CompileError; return it."""
+    with pytest.raises(CompileFailed) as exc_info:
+        materialize(repo, ref)
+    assert len(exc_info.value.errors) == 1
+    return exc_info.value.errors[0]
+
+
+# --- what is (and is not) a candidate file (§1.3) -----------------------------
+
+
+def test_non_candidate_files_are_invisible(tmp_path):
+    """Candidate data files = tree paths matching .ya?ml/.json outside
+    manifests/. Everything else is invisible — no node, no error. A stray
+    README cannot detonate a path-based predicate."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+            "README.md": "# not data\n",
+            "things/notes.txt": "not data either\n",
+            "Makefile": "all:\n\ttrue\n",
+        },
+    )
+    snap = materialize(repo, head)
+    assert set(snap.nodes) == {"a"}
+
+
+def test_unmatched_candidate_is_silently_ignored(tmp_path):
+    """A candidate matching ZERO manifests is silently ignored in v0 — not a
+    node, not a warning."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+            "elsewhere/b.yaml": "id: b\n",
+        },
+    )
+    snap = materialize(repo, head)
+    assert set(snap.nodes) == {"a"}
+
+
+def test_json_candidates_are_nodes_too(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.json": '{"id": "a", "size": 3}\n',
+        },
+    )
+    snap = materialize(repo, head)
+    assert snap.nodes["a"].props == {"id": "a", "size": 3}
+
+
+# --- loud refusals: PARSE_ERROR (§1.3) ----------------------------------------
+
+
+def test_reserved_key_property_is_a_parse_error(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n_key: sneaky\n"},
+    )
+    error = single_error(repo, head)
+    assert error.code == "PARSE_ERROR"
+    assert error.subject == "things/a.yaml"
+    assert "_key" in error.detail
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "id: a\ntags: [x, y]\n",          # list value
+        "id: a\nmeta:\n  nested: true\n",  # map value
+        "id: a\nnickname:\n",              # null value — not a Scalar
+        "- just\n- a\n- list\n",           # non-mapping top level
+        "id: [unclosed\n",                 # unparseable
+    ],
+)
+def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
+    """Scalars-only is a declared boundary (§1), enforced loudly rather than
+    serialized silently."""
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body}
+    )
+    error = single_error(repo, head)
+    assert error.code == "PARSE_ERROR"
+    assert error.subject == "things/a.yaml"
+
+
+# --- loud refusals: MANIFEST_LOAD_ERROR (§2) ----------------------------------
+
+
+def test_manifest_syntax_error_is_a_load_error(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/broken.py": "def (\n", "things/a.yaml": "id: a\n"},
+    )
+    error = single_error(repo, head)
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/broken.py"
+
+
+def test_manifest_reserved_label_is_a_load_error(tmp_path):
+    """_Staged and _StagingMeta are the compiler's own namespace (§1.3); the
+    leading-letter rule for labels keeps ALL underscore names out of reach."""
+    source = THINGS_PY.replace('label = "Thing"', 'label = "_Staged"')
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": source, "things/a.yaml": "id: a\n"})
+    error = single_error(repo, head)
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert "_Staged" in error.detail
+
+
+def test_unknown_edge_target_dataset_is_a_load_error(tmp_path):
+    """An EdgeRule's target names a manifest module (manifests/<target>.py).
+    A target that names nothing is a rule bug, reported against the rules,
+    not silently unresolvable data."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": LINKED_THINGS_PY,  # target="teams", but no teams.py
+            "things/a.yaml": "id: a\nteam: t1\n",
+        },
+    )
+    error = single_error(repo, head)
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert "teams" in error.detail
+
+
+# --- the loud framework defaults (§0.1) ---------------------------------------
+
+
+def test_framework_defaults_are_loud():
+    """Ratified 2026-08-01, re-confirmed 2026-08-02: the base defaults are
+    fail/block. Fixture manifests declare their quiet policies EXPLICITLY."""
+    assert NodeManifest.on_delete == "block"
+    assert EdgeRule(field="team", type="MEMBER_OF", target="teams").on_missing == "fail"
+    with pytest.raises(ValueError):
+        EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="maybe")
+
+
+def test_dangling_ref_fails_compile_under_default_policy(tmp_path):
+    """Without an explicit on_missing="defer", an unresolved declared
+    reference is DANGLING_REF, in both compile modes."""
+    files = {
+        "manifests/things.py": LINKED_THINGS_PY,
+        "manifests/teams.py": TEAMS_PY,
+        "things/a.yaml": "id: a\nteam: ghost\n",
+    }
+    repo, _, head = mini_repo(tmp_path, files)
+    error = single_error(repo, head)
+    assert error.code == "DANGLING_REF"
+    assert error.subject == "a"
+    assert "team" in error.detail and "ghost" in error.detail
+
+    # The in-band path: an incremental compile reports the same code.
+    repo2, old, new = mini_repo(
+        tmp_path / "two",
+        files,
+        parent_files={"manifests/things.py": LINKED_THINGS_PY, "manifests/teams.py": TEAMS_PY},
+    )
+    prev = materialize(repo2, old)
+    cs = compile_delta(prev, repo2, old, new, git_delta(repo2, old, new))
+    assert [e.code for e in compile_errors(cs)] == ["DANGLING_REF"]
+    assert state_ops(cs) == []
+
+
+# --- resolution gating (§1.1) -------------------------------------------------
+
+
+def test_global_keys_do_not_cross_stitch_types(tmp_path):
+    """A declared reference resolves only against nodes carrying the target
+    manifest's label. A Thing whose `team` names the key of some OTHER
+    dataset's node must not stitch to it — with defer, the obligation just
+    stays open."""
+    source = LINKED_THINGS_PY.replace(
+        'target="teams")', 'target="teams", on_missing="defer")'
+    )
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": source,
+            "manifests/teams.py": TEAMS_PY,
+            "manifests/rooms.py": TEAMS_PY.replace("Teams", "Rooms")
+            .replace('"Team"', '"Room"')
+            .replace("teams/", "rooms/"),
+            "things/a.yaml": "id: a\nteam: t1\n",
+            "rooms/t1.yaml": "id: t1\n",  # a Room keyed 't1' — NOT a Team
+        },
+    )
+    snap = materialize(repo, head)
+    assert set(snap.nodes) == {"a", "t1"}
+    assert snap.edges == frozenset()  # no cross-type stitch, ever
+
+
+def test_auto_hydration_ignores_paths_that_are_not_nodes(tmp_path):
+    """An auto-hydration candidate resolves only if the named path is a data
+    file that IS a node in this tree. A path that exists but matches no
+    manifest stays an inert property."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\nbuddy: elsewhere/b.yaml\n",
+            "elsewhere/b.yaml": "id: b\n",  # candidate, but matches no manifest
+        },
+    )
+    snap = materialize(repo, head)
+    assert set(snap.nodes) == {"a"}
+    assert snap.edges == frozenset()
+    assert snap.nodes["a"].props["buddy"] == "elsewhere/b.yaml"
+
+
+def test_duplicate_key_across_files_synthetic(tmp_path):
+    """The unit-level complement of fixture B4: one global namespace, two
+    files, one key — DUPLICATE_KEY, naming both files."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: same\n",
+            "things/b.yaml": "id: same\n",
+        },
+    )
+    error = single_error(repo, head)
+    assert error.code == "DUPLICATE_KEY"
+    assert error.subject == "same"
+    assert "things/a.yaml" in error.detail and "things/b.yaml" in error.detail
+
+
+# --- the diff layer contract (§3) ---------------------------------------------
+
+
+def test_git_delta_reports_renames_as_delete_plus_add(fixture_repo):
+    """GitDelta is raw statuses with rename detection OFF — find_similar is
+    never called. B1 must arrive as D+A; identity strategies, not similarity
+    heuristics, decide what a rename means."""
+    delta = git_delta(
+        fixture_repo.repo, fixture_repo.commits["A4"], fixture_repo.commits["B1"]
+    )
+    assert set(delta) == {("A", "people/robert.yaml"), ("D", "people/bob.yaml")}
+
+
+def test_empty_delta_compiles_to_an_empty_changeset(fixture_repo):
+    """Idempotence (SPEC §8): same ref on both sides -> empty delta -> empty
+    changeset."""
+    ref = fixture_repo.commits["D2"]
+    prev = materialize(fixture_repo.repo, ref)
+    assert git_delta(fixture_repo.repo, ref, ref) == []
+    assert compile_delta(prev, fixture_repo.repo, ref, ref, []) == []

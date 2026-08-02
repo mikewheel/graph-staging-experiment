@@ -22,6 +22,20 @@ class Plan:
     changeset: Changeset
 
 
+def build_plan(repo, from_ref, to_ref) -> Plan:
+    """Compile the from->to range into a Plan. The previous state is
+    materialize(from_ref) — legitimate because the oracle invariant makes the
+    ledger state at a ref and the full rebuild of that ref the same value.
+    Multi-commit ranges are the production usage pattern (SPEC §8)."""
+    raise NotImplementedError("milestone M6")
+
+
+def build_init_plan(repo, ref) -> Plan:
+    """The cold-start plan: materialize(ref) emitted as creates, from_ref
+    None. What `gse apply --init` replays onto an empty database."""
+    raise NotImplementedError("milestone M6")
+
+
 def plan_to_json(plan: Plan) -> str:
     """The canonical wire form: ops in phase order, annotations after,
     every collection sorted. Byte-deterministic."""

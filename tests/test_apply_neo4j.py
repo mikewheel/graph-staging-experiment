@@ -1,0 +1,169 @@
+"""Apply: transaction + compare-and-swap, against a real Neo4j — SPEC §7.
+(Milestone M7; red until then; skips politely when Neo4j is down.)
+
+This file restates the oracle invariant at the database level — the original
+red-suite framing: wiping the database and rebuilding from a tree must equal
+incrementally applying compiled plans, measured by
+tests/support/graph_snapshot.snapshot(). It also pins the ledger discipline:
+a stale plan physically cannot fire, an unappliable plan is refused before
+anything is written, and the foreign-data contract holds (foreign props
+preserved and ignored; foreign edges block managed deletes loudly).
+
+WARNING: these tests WIPE the configured database. Point .env at a
+dedicated, blank-slate instance (the compose file provides one).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from graphstage import LedgerError, PlanUnappliable, StalePlanError, Snapshot, build_plan, materialize
+from graphstage.db import apply_plan, init_ledger
+from tests.support.compiler_harness import PARENT
+from tests.support.fixture_repo import MAIN_LABELS
+from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
+
+pytestmark = [pytest.mark.compiler, pytest.mark.neo4j]
+
+
+@pytest.fixture()
+def db(neo4j_driver):
+    """The driver, with the database wiped before and after each test."""
+
+    def wipe():
+        with neo4j_driver.session() as session:
+            session.run("MATCH (n) DETACH DELETE n")
+
+    wipe()
+    yield neo4j_driver
+    wipe()
+
+
+def expected_db(snap: Snapshot, applied_ref: str) -> GraphSnapshot:
+    """What the database must look like after applying `snap`: every managed
+    node carries :_Staged and _key on top of its derived labels and file
+    props, plus the (:_StagingMeta) ledger singleton."""
+
+    def db_node(key: str):
+        record = snap.nodes[key]
+        return _node_key(
+            [*record.labels, "_Staged"], {**record.props, "_key": key}
+        )
+
+    nodes = [db_node(key) for key in snap.nodes]
+    nodes.append(_node_key(["_StagingMeta"], {"applied_ref": applied_ref}))
+    relationships = [
+        (db_node(src), rel_type, _canon({}), db_node(dst))
+        for (src, rel_type, dst) in snap.edges
+    ]
+    return GraphSnapshot(
+        nodes=tuple(sorted(nodes, key=repr)),
+        relationships=tuple(sorted(relationships, key=repr)),
+    )
+
+
+def sha(fx, label: str) -> str:
+    return str(fx.commits[label])
+
+
+# --- cold start ---------------------------------------------------------------
+
+
+def test_cold_start_materializes_the_whole_tree(db, fixture_repo):
+    """`gse apply --init <ref>`: materialize + emit-all onto a blank
+    database, ledger stamped with the ref."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "D2"))
+    expected = expected_db(
+        materialize(fixture_repo.repo, fixture_repo.commits["D2"]), sha(fixture_repo, "D2")
+    )
+    assert snapshot(db) == expected
+
+
+def test_init_refuses_a_second_ledger(db, fixture_repo):
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
+    with pytest.raises(LedgerError):
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+
+# --- the database-level oracle ------------------------------------------------
+
+
+def test_incremental_applies_match_wipe_and_rebuild_in_the_database(db, fixture_repo):
+    """The heart of the original red suite, now at M7: cold-start at A0, then
+    apply every per-commit plan through D2; after every commit the live graph
+    equals the wipe-and-rebuild of that commit's tree."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+    for label in MAIN_LABELS[: MAIN_LABELS.index("D2") + 1]:
+        if PARENT[label] is None:
+            continue
+        plan = build_plan(repo, sha(fixture_repo, PARENT[label]), sha(fixture_repo, label))
+        apply_plan(db, plan)
+        expected = expected_db(materialize(repo, fixture_repo.commits[label]), sha(fixture_repo, label))
+        assert snapshot(db) == expected, label
+
+
+# --- ledger discipline (SPEC §7) ----------------------------------------------
+
+
+def test_stale_plan_physically_cannot_fire(db, fixture_repo):
+    """The CAS: a plan whose from_ref no longer matches the ledger aborts the
+    whole transaction — graph and ledger both unmoved."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+    plan = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    apply_plan(db, plan)
+    after_first = snapshot(db)
+
+    with pytest.raises(StalePlanError):
+        apply_plan(db, plan)  # the ledger has moved to A1; this plan is stale
+    assert snapshot(db) == after_first
+
+
+def test_unappliable_plan_is_refused_before_touching_the_database(db, fixture_repo):
+    """`apply` refuses any plan containing a CompileError — the e2-block
+    deletion never reaches the database."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "E2-BLOCK-1"))
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"))
+    with pytest.raises(PlanUnappliable):
+        apply_plan(db, plan)
+    assert snapshot(db) == before
+
+
+# --- the foreign-data contract (SPEC §7) --------------------------------------
+
+
+def test_foreign_props_are_preserved_and_ignored(db, fixture_repo):
+    """Enrichment cohabitation: SetProps is `SET n += $set`, so properties
+    the compiler never wrote survive updates untouched."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A3"))
+    with db.session() as session:
+        session.run("MATCH (n:_Staged {_key: 'alice'}) SET n.enriched_by = 'ml-pipeline'")
+    apply_plan(db, build_plan(repo, sha(fixture_repo, "A3"), sha(fixture_repo, "A4")))
+    with db.session() as session:
+        row = session.run(
+            "MATCH (n:_Staged {_key: 'alice'}) RETURN n.enriched_by AS foreign, n.name AS name"
+        ).single()
+    assert row["foreign"] == "ml-pipeline"
+    assert row["name"] == "Alicia Nguyen"
+
+
+def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
+    """DeleteNode is plain DELETE, never DETACH: an edge the compiler doesn't
+    know about makes the delete fail, the transaction roll back, and the
+    ledger stay put — a free drift alarm, by design."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    with db.session() as session:
+        session.run(
+            "CREATE (f:Foreign {name: 'annotator'}) "
+            "WITH f MATCH (t:_Staged {_key: 'analytics'}) CREATE (f)-[:ANNOTATES]->(t)"
+        )
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+    with pytest.raises(Exception):
+        apply_plan(db, plan)
+    assert snapshot(db) == before  # rollback: graph AND ledger unmoved

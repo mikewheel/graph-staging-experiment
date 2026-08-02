@@ -61,7 +61,7 @@ from .ops import (
     state_ops,
 )
 from .order import order_state_ops, phase_of
-from .plan import Plan, plan_from_json, plan_to_json, render_plan
+from .plan import Plan, build_init_plan, build_plan, plan_from_json, plan_to_json, render_plan
 
 __version__ = "0.1.0"
 
@@ -79,5 +79,5 @@ __all__ = [
     "diff_snapshots", "emit", "emit_op", "git_delta", "load_manifests",
     "materialize", "op_from_dict", "op_to_dict", "order_state_ops",
     "pending_edges", "phase_of", "plan_from_json", "plan_to_json",
-    "render_plan", "resolve_commit", "state_ops",
+    "render_plan", "resolve_commit", "state_ops", "build_init_plan", "build_plan",
 ]
