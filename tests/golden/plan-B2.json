@@ -1,0 +1,80 @@
+{
+  "errors": [],
+  "from_ref": "a556a6cd34556aa78354c8f2748eb109db1dd58c",
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "key": "alicia",
+      "labels": [
+        "Person"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "email": "alice@acme.example",
+        "id": "alicia",
+        "name": "Alicia Nguyen",
+        "team": "analytics"
+      }
+    },
+    {
+      "dst": "analytics",
+      "op": "CreateEdge",
+      "src": "alicia",
+      "type": "MEMBER_OF"
+    },
+    {
+      "dst": "analytics",
+      "op": "DeleteEdge",
+      "src": "alice",
+      "type": "MEMBER_OF"
+    },
+    {
+      "key": "alice",
+      "op": "DeleteNode"
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Person",
+      "params": {
+        "key": "alicia",
+        "props": {
+          "email": "alice@acme.example",
+          "id": "alicia",
+          "name": "Alicia Nguyen",
+          "team": "analytics"
+        }
+      }
+    },
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})\nMERGE (a)-[:MEMBER_OF]->(b)",
+      "params": {
+        "dst": "analytics",
+        "src": "alicia"
+      }
+    },
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src})-[r:MEMBER_OF]->(b:_Staged {_key: $dst})\nDELETE r",
+      "params": {
+        "dst": "analytics",
+        "src": "alice"
+      }
+    },
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) DELETE n",
+      "params": {
+        "key": "alice"
+      }
+    }
+  ],
+  "to_ref": "88480e1a33093d2dae1ce06316b4f4f6d0d3ab52",
+  "warnings": [
+    {
+      "code": "REIDENTIFICATION",
+      "detail": "identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created (fixture B2's sharp edge, loudly)",
+      "op": "CompileWarning",
+      "subject": "people/alice.yaml"
+    }
+  ]
+}

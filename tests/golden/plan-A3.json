@@ -1,0 +1,46 @@
+{
+  "errors": [],
+  "from_ref": "773115c1ab0ec893064bd518967df2c5524cf844",
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "key": "mna",
+      "labels": [
+        "Team"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "id": "mna",
+        "name": "Mergers & Acquisitions"
+      }
+    },
+    {
+      "dst": "mna",
+      "op": "CreateEdge",
+      "src": "bob",
+      "type": "MEMBER_OF"
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Team",
+      "params": {
+        "key": "mna",
+        "props": {
+          "id": "mna",
+          "name": "Mergers & Acquisitions"
+        }
+      }
+    },
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})\nMERGE (a)-[:MEMBER_OF]->(b)",
+      "params": {
+        "dst": "mna",
+        "src": "bob"
+      }
+    }
+  ],
+  "to_ref": "f944a7f856b6c6c63f8bace8b391a4f3c86e52d7",
+  "warnings": []
+}

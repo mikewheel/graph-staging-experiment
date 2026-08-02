@@ -1,0 +1,37 @@
+{
+  "errors": [],
+  "from_ref": "678ac644a1a011ae5a00a9648f9afe465ae475bd",
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "key": "frank",
+      "label": "Employee",
+      "op": "RemoveLabel"
+    },
+    {
+      "key": "frank",
+      "op": "SetProps",
+      "set": {},
+      "unset": [
+        "employee_no"
+      ]
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) REMOVE n:Employee",
+      "params": {
+        "key": "frank"
+      }
+    },
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) REMOVE n.employee_no",
+      "params": {
+        "key": "frank"
+      }
+    }
+  ],
+  "to_ref": "2e0a50324a18bfe01183e6bc3e5d86af110eba1c",
+  "warnings": []
+}

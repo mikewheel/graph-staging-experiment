@@ -1,0 +1,35 @@
+{
+  "errors": [],
+  "from_ref": "2e0a50324a18bfe01183e6bc3e5d86af110eba1c",
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "dst": "analytics",
+      "op": "DeleteEdge",
+      "src": "alicia",
+      "type": "MEMBER_OF"
+    },
+    {
+      "key": "analytics",
+      "op": "DeleteNode"
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src})-[r:MEMBER_OF]->(b:_Staged {_key: $dst})\nDELETE r",
+      "params": {
+        "dst": "analytics",
+        "src": "alicia"
+      }
+    },
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) DELETE n",
+      "params": {
+        "key": "analytics"
+      }
+    }
+  ],
+  "to_ref": "35777583cac6591254ab6b73226f5720fd43b6a5",
+  "warnings": []
+}

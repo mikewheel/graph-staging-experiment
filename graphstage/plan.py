@@ -2,14 +2,38 @@
 
 `gse plan <from> <to>` writes one of these as plan.json; `gse apply` replays
 it under the compare-and-swap ledger check (SPEC §7). Serialization is
-byte-deterministic: same repo, same refs -> the same file, always (SPEC §8).
+byte-deterministic (SPEC §8): ops in phase order, annotations sorted, every
+collection sorted, and the emitted Cypher text included — so a golden plan
+file pins the IR *and* the §6 harness contract at once.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
-from .ops import Changeset
+from .ops import (
+    Changeset,
+    CompileError,
+    CompileWarning,
+    PendingEdge,
+    compile_errors,
+    compile_warnings,
+    op_from_dict,
+    op_to_dict,
+    pending_edges,
+)
+from .order import order_state_ops, phase_of
+
+PLAN_FORMAT = 1
+
+PHASE_TITLES = {
+    1: "Phase 1 — create nodes",
+    2: "Phase 2 — set props / flip labels",
+    3: "Phase 3 — create edges",
+    4: "Phase 4 — delete edges",
+    5: "Phase 5 — delete nodes",
+}
 
 
 @dataclass(frozen=True)
@@ -27,26 +51,138 @@ def build_plan(repo, from_ref, to_ref) -> Plan:
     materialize(from_ref) — legitimate because the oracle invariant makes the
     ledger state at a ref and the full rebuild of that ref the same value.
     Multi-commit ranges are the production usage pattern (SPEC §8)."""
-    raise NotImplementedError("milestone M6")
+    from .compile import compile_delta, materialize
+    from .gitio import git_delta, resolve_commit
+
+    from_commit = resolve_commit(repo, from_ref)
+    to_commit = resolve_commit(repo, to_ref)
+    prev = materialize(repo, from_commit)
+    delta = git_delta(repo, from_commit, to_commit)
+    changeset = compile_delta(prev, repo, from_commit, to_commit, delta)
+    return Plan(str(from_commit.id), str(to_commit.id), changeset)
 
 
 def build_init_plan(repo, ref) -> Plan:
     """The cold-start plan: materialize(ref) emitted as creates, from_ref
     None. What `gse apply --init` replays onto an empty database."""
-    raise NotImplementedError("milestone M6")
+    from .compile import diff_snapshots, materialize
+    from .gitio import resolve_commit
+    from .model import Snapshot
+
+    commit = resolve_commit(repo, ref)
+    snapshot = materialize(repo, commit)
+    return Plan(None, str(commit.id), diff_snapshots(Snapshot.empty(), snapshot))
+
+
+def _sorted_dicts(ops) -> list[dict]:
+    return sorted((op_to_dict(op) for op in ops), key=lambda d: json.dumps(d, sort_keys=True))
 
 
 def plan_to_json(plan: Plan) -> str:
-    """The canonical wire form: ops in phase order, annotations after,
-    every collection sorted. Byte-deterministic."""
-    raise NotImplementedError("milestone M6")
+    """The canonical wire form. Byte-deterministic: same repo, same refs ->
+    the same file, always."""
+    from .emit import emit
+
+    ordered = order_state_ops(plan.changeset)
+    payload = {
+        "graphstage_plan": PLAN_FORMAT,
+        "from_ref": plan.from_ref,
+        "to_ref": plan.to_ref,
+        "ops": [op_to_dict(op) for op in ordered],
+        "pending": _sorted_dicts(pending_edges(plan.changeset)),
+        "warnings": _sorted_dicts(compile_warnings(plan.changeset)),
+        "errors": _sorted_dicts(compile_errors(plan.changeset)),
+        "statements": [
+            {"cypher": statement.cypher, "params": statement.params}
+            for statement in emit(ordered)
+        ],
+    }
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
 def plan_from_json(text: str) -> Plan:
-    raise NotImplementedError("milestone M6")
+    """Rebuild a Plan from its wire form. Statements are not read back —
+    apply re-emits from the ops, and emission is deterministic, so the two
+    are the same text by construction."""
+    payload = json.loads(text)
+    if payload.get("graphstage_plan") != PLAN_FORMAT:
+        raise ValueError(f"not a graphstage plan (format {PLAN_FORMAT}): {text[:80]!r}")
+    changeset: Changeset = [op_from_dict(d) for d in payload["ops"]]
+    for section in ("warnings", "errors", "pending"):
+        changeset.extend(op_from_dict(d) for d in payload[section])
+    return Plan(payload["from_ref"], payload["to_ref"], changeset)
+
+
+def _describe(op) -> str:
+    from .ops import (
+        AddLabel,
+        CreateEdge,
+        CreateNode,
+        DeleteEdge,
+        DeleteNode,
+        RemoveLabel,
+        SetProps,
+    )
+
+    match op:
+        case CreateNode(key=key, labels=labels, props=props):
+            label_text = "".join(f":{label}" for label in sorted(labels))
+            return f"+ ({key} {label_text}) props: {', '.join(sorted(props))}"
+        case SetProps(key=key, set=set_, unset=unset):
+            parts = []
+            if set_:
+                parts.append(f"set: {', '.join(sorted(set_))}")
+            if unset:
+                parts.append(f"unset: {', '.join(sorted(unset))}")
+            return f"~ ({key}) {'; '.join(parts)}"
+        case AddLabel(key=key, label=label):
+            return f"+ ({key}):{label}"
+        case RemoveLabel(key=key, label=label):
+            return f"- ({key}):{label}"
+        case CreateEdge(src_key=src, type=rel, dst_key=dst):
+            return f"+ ({src})-[{rel}]->({dst})"
+        case DeleteEdge(src_key=src, type=rel, dst_key=dst):
+            return f"- ({src})-[{rel}]->({dst})"
+        case DeleteNode(key=key):
+            return f"- ({key})"
+        case _:
+            return repr(op)
 
 
 def render_plan(plan: Plan) -> str:
     """The human-readable form `gse plan` prints: phases, annotations,
     errors — reviewable like a diff."""
-    raise NotImplementedError("milestone M6")
+    short_from = (plan.from_ref or "∅")[:7]
+    lines = [f"Plan: {short_from} -> {plan.to_ref[:7]}"]
+
+    ordered = order_state_ops(plan.changeset)
+    if not ordered:
+        lines.append("  (no state changes)")
+    current_phase = None
+    for op in ordered:
+        if phase_of(op) != current_phase:
+            current_phase = phase_of(op)
+            lines.append(f"{PHASE_TITLES[current_phase]}:")
+        lines.append(f"  {_describe(op)}")
+
+    pending = pending_edges(plan.changeset)
+    if pending:
+        lines.append("Pending obligations (visible, not applied):")
+        for p in pending:
+            lines.append(f"  ? ({p.src_key})-[{p.type}]->({p.dst_key_ref})  [target absent]")
+    warnings = compile_warnings(plan.changeset)
+    if warnings:
+        lines.append("Warnings:")
+        for w in warnings:
+            lines.append(f"  ! {w.code} {w.subject}: {w.detail}")
+    errors = compile_errors(plan.changeset)
+    if errors:
+        lines.append("Errors (plan is UNAPPLIABLE):")
+        for e in errors:
+            lines.append(f"  x {e.code} {e.subject}: {e.detail}")
+
+    lines.append(
+        f"Summary: {len(ordered)} op(s), {len(pending)} pending, "
+        f"{len(warnings)} warning(s), {len(errors)} error(s)"
+    )
+    return "\n".join(lines)
