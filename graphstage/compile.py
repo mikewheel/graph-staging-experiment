@@ -27,12 +27,26 @@ from .errors import (
     DataFileError,
     ManifestLoadError,
     MissingIdentityFieldError,
+    PlanUnappliable,
 )
-from .gitio import GitDelta, TreeView
+from .gitio import GitDelta, TreeView, is_data_path
 from .loader import LoadedManifest, load_manifests
 from .manifest import DEFAULT_IDENTITY, PATH_REF_RE, FileContext, canon
 from .model import Edge, Key, NodeRecord, Snapshot
-from .ops import Changeset, CompileError, Op, PendingEdge
+from .ops import (
+    AddLabel,
+    Changeset,
+    CompileError,
+    CompileWarning,
+    CreateEdge,
+    CreateNode,
+    DeleteEdge,
+    DeleteNode,
+    Op,
+    PendingEdge,
+    RemoveLabel,
+    SetProps,
+)
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -291,18 +305,385 @@ def materialize(repo: pygit2.Repository, ref) -> Snapshot:
     return Snapshot(nodes=nodes, edges=frozenset(all_edges))
 
 
-# --- the incremental compiler and the fold (M2+) ------------------------------
+# --- the pure fold ------------------------------------------------------------
+
+
+def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
+    """Pure fold of state ops in phase order; annotations are no-ops. The
+    local train's engine, and the left-hand side of the headline invariant.
+
+    Refuses a changeset containing CompileError ops (PlanUnappliable). Every
+    op is checked against its existence precondition — a violated one is a
+    compiler bug, and this fold is where the oracle grows teeth, so it raises
+    instead of shrugging."""
+    from .order import order_state_ops  # local: order.py is a leaf over ops only
+
+    errors = tuple(op for op in cs if isinstance(op, CompileError))
+    if errors:
+        raise PlanUnappliable(errors)
+
+    nodes: dict[Key, NodeRecord] = dict(prev.nodes)
+    edges: set[Edge] = set(prev.edges)
+
+    for op in order_state_ops(cs):
+        match op:
+            case CreateNode(key=key, labels=labels, props=props):
+                if key in nodes:
+                    raise ValueError(f"CreateNode: key already exists: {key!r}")
+                nodes[key] = NodeRecord(labels, dict(props))
+            case SetProps(key=key, set=set_, unset=unset):
+                if key not in nodes:
+                    raise ValueError(f"SetProps: no such node: {key!r}")
+                record = nodes[key]
+                props = dict(record.props) | dict(set_)
+                for name in unset:
+                    if name not in props:
+                        raise ValueError(f"SetProps: unset of absent prop {name!r} on {key!r}")
+                    del props[name]
+                nodes[key] = NodeRecord(record.labels, props)
+            case AddLabel(key=key, label=label):
+                record = nodes.get(key)
+                if record is None or label in record.labels:
+                    raise ValueError(f"AddLabel: invalid {label!r} on {key!r}")
+                nodes[key] = NodeRecord(record.labels | {label}, record.props)
+            case RemoveLabel(key=key, label=label):
+                record = nodes.get(key)
+                if record is None or label not in record.labels:
+                    raise ValueError(f"RemoveLabel: invalid {label!r} on {key!r}")
+                nodes[key] = NodeRecord(record.labels - {label}, record.props)
+            case CreateEdge(src_key=src, type=rel, dst_key=dst):
+                if src not in nodes or dst not in nodes:
+                    raise ValueError(f"CreateEdge: missing endpoint: ({src!r})-[{rel}]->({dst!r})")
+                if (src, rel, dst) in edges:
+                    raise ValueError(f"CreateEdge: duplicate edge ({src!r})-[{rel}]->({dst!r})")
+                edges.add((src, rel, dst))
+            case DeleteEdge(src_key=src, type=rel, dst_key=dst):
+                if (src, rel, dst) not in edges:
+                    raise ValueError(f"DeleteEdge: no such edge ({src!r})-[{rel}]->({dst!r})")
+                edges.remove((src, rel, dst))
+            case DeleteNode(key=key):
+                if key not in nodes:
+                    raise ValueError(f"DeleteNode: no such node: {key!r}")
+                del nodes[key]
+                dangling = sorted(e for e in edges if e[0] == key or e[2] == key)
+                if dangling:
+                    raise ValueError(f"DeleteNode: {key!r} leaves dangling edges: {dangling}")
+
+    return Snapshot(nodes=nodes, edges=frozenset(edges))
+
+
+# --- the keyed differ ---------------------------------------------------------
+
+
+def diff_snapshots(prev: Snapshot, new: Snapshot) -> list[Op]:
+    """The keyed differ (v1's two-snapshot diff, alive and well) — and the
+    constructive proof of IR completeness (SPEC §4): create B-only nodes, fix
+    overlap labels/props, create B-only edges, delete A-only edges, delete
+    A-only nodes. Emitted in that phase-friendly order, every loop sorted."""
+    ops: list[Op] = []
+    for key in sorted(new.nodes.keys() - prev.nodes.keys()):
+        record = new.nodes[key]
+        ops.append(CreateNode(key, record.labels, record.props))
+    for key in sorted(new.nodes.keys() & prev.nodes.keys()):
+        old, cur = prev.nodes[key], new.nodes[key]
+        set_ = {k: v for k, v in cur.props.items() if k not in old.props or old.props[k] != v}
+        unset = tuple(sorted(old.props.keys() - cur.props.keys()))
+        if set_ or unset:
+            ops.append(SetProps(key, set_, unset))
+        for label in sorted(cur.labels - old.labels):
+            ops.append(AddLabel(key, label))
+        for label in sorted(old.labels - cur.labels):
+            ops.append(RemoveLabel(key, label))
+    for edge in sorted(new.edges - prev.edges):
+        ops.append(CreateEdge(*edge))
+    for edge in sorted(prev.edges - new.edges):
+        ops.append(DeleteEdge(*edge))
+    for key in sorted(prev.nodes.keys() - new.nodes.keys()):
+        ops.append(DeleteNode(key))
+    return ops
+
+
+# --- the incremental compiler -------------------------------------------------
 
 
 def compile_delta(
     prev: Snapshot, repo: pygit2.Repository, old_ref, new_ref, delta: GitDelta
 ) -> Changeset:
-    raise NotImplementedError("milestone M2")
+    """THE SYSTEM UNDER TEST. Touches only delta files plus the derived views
+    (SPEC §1.2). Mode selection per SPEC §3.3: any path under manifests/ in
+    the delta (or a cold compile with no old ref) routes to full-refresh
+    mode; everything else compiles incrementally, with manifests loaded ONCE,
+    from new_ref — guaranteed identical at both refs in incremental mode.
+
+    Errors are reported in-band as CompileError ops. An erroring changeset
+    carries NO state ops: there is no partial plan to mis-apply."""
+    if not delta:
+        return []
+    if old_ref is None or any(path.startswith("manifests/") for _, path in delta):
+        return _compile_full_refresh(prev, repo, old_ref, new_ref)
+    return _compile_incremental(prev, repo, old_ref, new_ref, delta)
 
 
-def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
-    raise NotImplementedError("milestone M2")
+def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
+    """SPEC §3.3: run the oracle at new_ref and let the keyed differ emit the
+    minimal delta. v0 refreshes the whole tree. If the refresh implies
+    re-identification of existing nodes (an identity strategy changed on a
+    manifest present at both refs — F2), v0 refuses loudly; the xfail oracle
+    test documents the target semantics."""
+    if old_ref is not None:
+        try:
+            new_manifests = load_manifests(repo, new_ref)
+        except ManifestLoadError as exc:
+            return [CompileError("MANIFEST_LOAD_ERROR", exc.path, exc.detail)]
+        try:
+            old_manifests = load_manifests(repo, old_ref)
+        except ManifestLoadError:
+            old_manifests = ()  # the old rules never loaded; the new tree governs
+
+        old_by_qualname = {lm.qualname: lm for lm in old_manifests}
+        errors: list[CompileError] = []
+        for lm in new_manifests:
+            old_lm = old_by_qualname.get(lm.qualname)
+            if old_lm is None or old_lm.manifest.identity == lm.manifest.identity:
+                continue
+            old_desc = old_lm.manifest.identity.describe() if old_lm.manifest.identity else "no proposal"
+            new_desc = lm.manifest.identity.describe() if lm.manifest.identity else "no proposal"
+            errors.append(
+                CompileError(
+                    "REIDENTIFICATION_UNSUPPORTED",
+                    f"manifests/{lm.dataset}.py",
+                    f"{lm.qualname} identity changed: {old_desc} -> {new_desc}. Mass "
+                    "re-identification of existing nodes is not supported in v0; the "
+                    "oracle-defined semantics are roadmap (SPEC §3.3, §12).",
+                )
+            )
+        if errors:
+            return list(_sorted_errors(errors))
+
+    try:
+        new_snap = materialize(repo, new_ref)
+    except CompileFailed as exc:
+        return list(exc.errors)
+    return diff_snapshots(prev, new_snap)
 
 
-def diff_snapshots(prev: Snapshot, new: Snapshot) -> list[Op]:
-    raise NotImplementedError("milestone M3")
+def _compile_incremental(
+    prev: Snapshot, repo, old_ref, new_ref, delta: GitDelta
+) -> Changeset:
+    old_tree = TreeView(repo, old_ref)
+    new_tree = TreeView(repo, new_ref)
+    try:
+        manifests = load_manifests(repo, new_tree)
+    except ManifestLoadError as exc:
+        return [CompileError("MANIFEST_LOAD_ERROR", exc.path, exc.detail)]
+
+    resolver = _EdgeResolver(manifests, new_tree)
+    errors: list[CompileError] = list(resolver.rule_target_errors())
+    warnings: list[CompileWarning] = []
+    pending_out: list[PendingEdge] = []
+
+    # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
+    # For every M or D entry the OLD key comes from identity resolution on
+    # the file's OLD content; for A and M the NEW key comes from new content.
+    # Reconciling per KEY (not per path) is what makes B1 compile to nothing
+    # under FieldIdentity: the D and the A meet on the same key.
+    old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
+    new_claimants: dict[Key, list[FileFacts]] = {}
+
+    for status, path in sorted(delta):
+        if not is_data_path(path):
+            continue
+        old_facts = new_facts = None
+        if status in ("M", "D"):
+            old_text = old_tree.read(path)
+            if old_text is None:
+                raise ValueError(f"delta lists {status} {path!r} but old tree has no such file")
+            try:
+                old_facts = _facts_for(manifests, FileContext(path, old_text))
+            except _FactProblem as problem:
+                errors.append(problem.op)
+            if old_facts is not None:
+                if old_facts.key not in prev.nodes:
+                    raise ValueError(
+                        f"ledger drift: old content of {path!r} resolves to key "
+                        f"{old_facts.key!r}, which is absent from the previous state"
+                    )
+                old_side[old_facts.key] = old_facts
+        if status in ("A", "M"):
+            try:
+                new_facts = _facts_for(manifests, FileContext(path, new_tree.read(path)))
+            except _FactProblem as problem:
+                errors.append(problem.op)
+            if new_facts is not None:
+                new_claimants.setdefault(new_facts.key, []).append(new_facts)
+        if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
+            warnings.append(
+                CompileWarning(
+                    "REIDENTIFICATION",
+                    path,
+                    f"identity key edited in place: {old_facts.key!r} -> {new_facts.key!r}; "
+                    f"the node keyed {old_facts.key!r} is destroyed and {new_facts.key!r} "
+                    "created (fixture B2's sharp edge, loudly)",
+                )
+            )
+
+    # --- duplicate keys (B4): the silent dict merge, made loud ---------------
+    new_side: dict[Key, FileFacts] = {}
+    for key in sorted(new_claimants):
+        candidates = sorted(new_claimants[key], key=lambda f: f.path)
+        if len(candidates) > 1:
+            detail = "; ".join(f"{f.path} (via {f.identity_used()})" for f in candidates)
+            errors.append(CompileError("DUPLICATE_KEY", key, f"two files, one key: {detail}"))
+        elif key in prev.nodes and key not in old_side:
+            # Collides with a file NOT in this delta. Finding the other
+            # claimant costs one tree scan — error path only.
+            claimant = candidates[0]
+            others = []
+            for other_path in new_tree.data_paths():
+                if other_path == claimant.path:
+                    continue
+                other = resolver.facts_at(other_path)
+                if other is not None and other.key == key:
+                    others.append(f"{other.path} (via {other.identity_used()})")
+            detail = "; ".join([f"{claimant.path} (via {claimant.identity_used()})", *others])
+            errors.append(CompileError("DUPLICATE_KEY", key, f"two files, one key: {detail}"))
+        else:
+            new_side[key] = candidates[0]
+
+    arriving = set(new_side)
+    deleted = set(old_side) - arriving
+
+    ops: list[Op] = []
+
+    # --- node ops for arriving keys ------------------------------------------
+    # Old PROPS come from prev state — the ledger is authoritative — never
+    # from re-parsing the old blob.
+    for key in sorted(arriving):
+        facts = new_side[key]
+        if key in prev.nodes:
+            old_record = prev.nodes[key]
+            set_ = {
+                k: v
+                for k, v in facts.props.items()
+                if k not in old_record.props or old_record.props[k] != v
+            }
+            unset = tuple(sorted(old_record.props.keys() - facts.props.keys()))
+            if set_ or unset:
+                ops.append(SetProps(key, set_, unset))
+            for label in sorted(facts.labels - old_record.labels):
+                ops.append(AddLabel(key, label))
+            for label in sorted(old_record.labels - facts.labels):
+                ops.append(RemoveLabel(key, label))
+        else:
+            ops.append(CreateNode(key, facts.labels, facts.props))
+
+    # --- deletions, expanded by policy (E1 cascade, E2 block) ----------------
+    for key in sorted(deleted):
+        facts = old_side[key]
+        policy = (
+            "block"
+            if any(lm.manifest.on_delete == "block" for lm in facts.matched)
+            else "cascade"
+        )
+        # Dependent edges: incoming edges that would survive this changeset's
+        # other work (their src is neither deleted nor recompiled here).
+        dependents = sorted(
+            e for e in prev.edges if e[2] == key and e[0] not in deleted and e[0] not in arriving
+        )
+        if policy == "block" and dependents:
+            listing = ", ".join(f"({s})-[{t}]->({d})" for s, t, d in dependents)
+            errors.append(
+                CompileError(
+                    "BLOCKED_DELETE",
+                    key,
+                    f"{facts.path}: on_delete=block refuses the delete; dependent edges: {listing}",
+                )
+            )
+            continue
+        for edge in dependents:  # cascade: explicit, in the plan (SPEC §4)
+            ops.append(DeleteEdge(*edge))
+        for edge in sorted(e for e in prev.edges if e[0] == key):
+            ops.append(DeleteEdge(*edge))  # a node's own edges follow the node
+        ops.append(DeleteNode(key))
+
+    # --- edge reconciliation for arriving keys (§1.1) ------------------------
+    # The view a reference resolves against: prev state minus everything
+    # withdrawn, plus this changeset's creates and updates.
+    effective: dict[Key, NodeRecord] = dict(prev.nodes)
+    for key in old_side:
+        effective.pop(key, None)
+    for key, facts in new_side.items():
+        effective[key] = NodeRecord(facts.labels, facts.props)
+
+    for key in sorted(arriving):
+        desired, node_pending, edge_errors = _resolve_edges(new_side[key], effective, resolver)
+        errors.extend(edge_errors)
+        pending_out.extend(node_pending)
+        previous = {e for e in prev.edges if e[0] == key}
+        for edge in sorted(desired - previous):
+            ops.append(CreateEdge(*edge))
+        for edge in sorted(previous - desired):
+            ops.append(DeleteEdge(*edge))
+
+    # --- the derived views (§1.2), consulted for nodes NOT in the delta ------
+    # Pending index (A3): declared-rule fields, derived from state by LABEL
+    # (Snapshot stores no paths; a node's labels are exactly the manifests
+    # that matched it when its file last compiled).
+    manifests_by_label: dict[str, list[LoadedManifest]] = {}
+    for lm in manifests:
+        manifests_by_label.setdefault(lm.manifest.label, []).append(lm)
+
+    untouched = [k for k in sorted(prev.nodes) if k not in arriving and k not in old_side]
+    for src_key in untouched:
+        record = prev.nodes[src_key]
+        seen_rules: set[tuple[str, str, str]] = set()
+        for label in sorted(record.labels):
+            for lm in manifests_by_label.get(label, []):
+                for rule in lm.manifest.edges:
+                    rule_id = (rule.field, rule.type, rule.target)
+                    if rule_id in seen_rules or rule.field not in record.props:
+                        continue
+                    seen_rules.add(rule_id)
+                    dst = str(record.props[rule.field])
+                    if (src_key, rule.type, dst) in prev.edges:
+                        continue  # already stitched
+                    target = effective.get(dst)
+                    target_labels = resolver.dataset_labels.get(rule.target, frozenset())
+                    if target is not None and (target_labels & target.labels):
+                        ops.append(CreateEdge(src_key, rule.type, dst))
+
+        # Reverse candidate index (C3): unresolved path-like props, re-checked
+        # against the NEW tree.
+        declared_fields = {
+            rule.field
+            for label in record.labels
+            for lm in manifests_by_label.get(label, [])
+            for rule in lm.manifest.edges
+        }
+        for field_name in sorted(record.props):
+            if field_name in declared_fields:
+                continue
+            value = record.props[field_name]
+            if not isinstance(value, str) or not PATH_REF_RE.match(value):
+                continue
+            rel = canon(field_name)
+            if any(e[0] == src_key and e[1] == rel for e in prev.edges):
+                continue  # resolved in some earlier compile; state already true
+            target_facts = resolver.facts_at(value)
+            if target_facts is not None and target_facts.key in effective:
+                ops.append(CreateEdge(src_key, rel, target_facts.key))
+
+    # --- assembly -------------------------------------------------------------
+    if errors:
+        # No partial plans: an unappliable changeset carries only its report.
+        return [*_sorted_errors(errors), *warnings, *pending_out]
+
+    seen_edge_ops: set[Op] = set()
+    deduped: list[Op] = []
+    for op in ops:
+        if isinstance(op, (CreateEdge, DeleteEdge)):
+            if op in seen_edge_ops:
+                continue
+            seen_edge_ops.add(op)
+        deduped.append(op)
+    return [*deduped, *warnings, *pending_out]
