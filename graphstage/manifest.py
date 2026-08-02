@@ -1,0 +1,212 @@
+"""The manifest surface: what rule authors import.
+
+YAML files are DATA (one file = one node); Python files under manifests/ are
+RULES. A NodeManifest subclass carries up to three strategies — a label
+predicate `matches(ctx)`, an optional `identity` proposal, and declared
+`edges` rules — every one a pure function of one git tree, seen through a
+FileContext.
+
+Purity rule (R-purity, SPEC §2): predicates, identity strategies, and edge
+logic are pure functions of FileContext — no filesystem, clock, network,
+randomness. Not mechanically enforced in v0; enforced by review and by this
+sentence.
+
+Framework defaults are LOUD (SPEC §0.1, ratified 2026-08-01): an unresolved
+declared reference FAILS the compile unless the rule explicitly says
+`on_missing="defer"`, and a delete with dependents is BLOCKED unless the
+manifest explicitly says `on_delete="cascade"`. Quiet is a choice you write
+down.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import ClassVar, Mapping, Sequence
+
+import yaml
+
+from .errors import DataFileError, MissingIdentityFieldError
+from .model import Scalar
+
+# Reserved names (SPEC §1.3): the compiler's own addressing scheme.
+RESERVED_PROP = "_key"
+RESERVED_LABELS = ("_Staged", "_StagingMeta")
+
+# Cypher-safe unquoted identifier — labels, edge types, property names that
+# get interpolated into emitted text must match this.
+IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+# Auto-hydration candidates (manifest-spec §5): a relative path-like string
+# ending in a data-file extension. Looked up against the tree, never the
+# filesystem, so a weird value simply fails to resolve and stays inert.
+PATH_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*\.(?:ya?ml|json)$")
+
+
+def canon(field: str) -> str:
+    """The convention layer's edge-type canonicalization — snake/kebab/camel
+    to UPPER_SNAKE. One fixed, deterministic mapping, frozen forever:
+
+        canon("mentor")     == "MENTOR"
+        canon("reportsTo")  == "REPORTS_TO"
+        canon("works-with") == "WORKS_WITH"
+    """
+    s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)
+    s = re.sub(r"[^A-Za-z0-9]+", "_", s)
+    return s.strip("_").upper()
+
+
+@dataclass(frozen=True)
+class FileContext:
+    """One data file, as seen by manifest code: the repo-relative `path` and
+    the parsed `data()`. Both come from a git tree — never the working
+    directory — which is what keeps strategies pure and rules versioned."""
+
+    path: str
+    text: str
+
+    def data(self) -> dict[str, Scalar]:
+        """The file's fields: a flat mapping of str -> scalar, parsed once and
+        cached. Enforces the input discipline (SPEC §1.3) loudly:
+        unparseable content, a non-mapping top level, non-string field names,
+        non-scalar values (lists/maps/null), or the reserved `_key` field all
+        raise, and the compile reports PARSE_ERROR for this file."""
+        cached = self.__dict__.get("_data")
+        if cached is None:
+            cached = _parse_data(self.path, self.text)
+            object.__setattr__(self, "_data", cached)
+        return cached
+
+
+def _parse_data(path: str, text: str) -> dict[str, Scalar]:
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise DataFileError(path, f"unparseable YAML/JSON: {exc}") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise DataFileError(path, f"top level must be a mapping, got {type(raw).__name__}")
+    data: dict[str, Scalar] = {}
+    for field, value in raw.items():
+        if not isinstance(field, str):
+            raise DataFileError(path, f"field names must be strings, got {field!r}")
+        if field == RESERVED_PROP:
+            raise DataFileError(path, f"{RESERVED_PROP!r} is reserved for the compiler")
+        if not isinstance(value, (str, int, float, bool)) or value is None:
+            raise DataFileError(
+                path,
+                f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
+            )
+        data[field] = value
+    return data
+
+
+# --- identity strategies ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FieldIdentity:
+    """The node's key is a field inside the file. Survives renames (fixture
+    B1); the sharp edge is that editing the field re-keys the node — a typo
+    fix destroys history, loudly (fixture B2)."""
+
+    field: str
+
+    def key_for(self, ctx: FileContext) -> str:
+        data = ctx.data()
+        if self.field not in data:
+            raise MissingIdentityFieldError(self.field)
+        return str(data[self.field])
+
+    def describe(self) -> str:
+        return f'FieldIdentity("{self.field}")'
+
+
+@dataclass(frozen=True)
+class PathIdentity:
+    """The node's key is the file's tree path. The repo-wide default when no
+    matching manifest proposes anything: tree-unique by construction, zero
+    configuration — and a file rename is a delete plus a create (fixture B1,
+    the documented tradeoff)."""
+
+    def key_for(self, ctx: FileContext) -> str:
+        return ctx.path
+
+    def describe(self) -> str:
+        return "PathIdentity"
+
+
+IdentityStrategy = FieldIdentity | PathIdentity
+
+# The repo-wide default, applied only when NO matching manifest proposes.
+DEFAULT_IDENTITY = PathIdentity()
+
+
+# --- edge rules ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EdgeRule:
+    """A declared edge: `field`'s value is a KEY of a node in the `target`
+    dataset (the manifest module manifests/<target>.py). Resolution is
+    label-gated — a global key of the wrong type never satisfies the rule
+    (SPEC §1.1).
+
+    on_missing: "fail" (framework default — unresolved reference is a
+    CompileError DANGLING_REF) or "defer" (node lands, the obligation is
+    reported as a visible PendingEdge and re-checked on every later compile).
+    """
+
+    field: str
+    type: str
+    target: str
+    on_missing: str = "fail"
+
+    def __post_init__(self) -> None:
+        if self.on_missing not in ("fail", "defer"):
+            raise ValueError(
+                f'EdgeRule(field={self.field!r}): on_missing must be "fail" or "defer", '
+                f"got {self.on_missing!r}"
+            )
+        if not IDENTIFIER_RE.match(self.type):
+            raise ValueError(
+                f"EdgeRule(field={self.field!r}): type {self.type!r} is not a safe "
+                "relationship identifier"
+            )
+
+
+# --- the manifest base class --------------------------------------------------
+
+
+class NodeManifest:
+    """One rule-set: which files this manifest matches, what label they get,
+    how they are keyed, and which of their fields are edges.
+
+    Subclass in a Python file under manifests/ — the compiler loads manifest
+    code from the git tree of the commit it compiles, never the working
+    directory, so rules are versioned with the data they govern.
+
+    Class attributes:
+        label      REQUIRED. The label stamped on matching nodes. Labels
+                   stack: a file matched by several manifests is ONE node
+                   carrying every matching label (fixture D1).
+        identity   An identity proposal (FieldIdentity/PathIdentity), or None
+                   to propose nothing. All proposals for one file must agree
+                   (the unanimity rule) — conflict fails the compile; zero
+                   proposals fall to the repo default, PathIdentity.
+        edges      Declared EdgeRules over this manifest's files.
+        on_delete  "block" (framework default — deleting a node with
+                   dependent incoming edges fails the compile with
+                   BLOCKED_DELETE) or "cascade" (dependent edges are deleted
+                   with the node, explicitly, in the plan).
+    """
+
+    label: ClassVar[str]
+    identity: ClassVar[IdentityStrategy | None] = None
+    edges: ClassVar[Sequence[EdgeRule]] = ()
+    on_delete: ClassVar[str] = "block"
+
+    def matches(self, ctx: FileContext) -> bool:
+        """The label predicate: a pure function of one FileContext."""
+        raise NotImplementedError(f"{type(self).__name__} must implement matches(ctx)")

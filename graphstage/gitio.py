@@ -1,0 +1,139 @@
+"""Git plumbing: trees in, raw deltas out.
+
+Two disciplines live here, both load-bearing:
+
+- Candidate discovery (SPEC §1.3): data files are tree paths matching
+  `\\.(ya?ml|json)$` outside manifests/. Everything else is invisible to the
+  compiler — no node, no error. A stray README cannot detonate a path-based
+  predicate.
+
+- Raw deltas (SPEC §3): statuses old_ref -> new_ref with rename detection
+  OFF — `find_similar()` is never called. Renames MUST arrive as D+A;
+  fixture B1 tests exactly this, and pygit2's similarity heuristic would
+  helpfully break the test if allowed.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+import pygit2
+
+DATA_FILE_RE = re.compile(r"\.(ya?ml|json)$")
+MANIFEST_DIR = "manifests/"
+
+GitDelta = list[tuple[Literal["A", "M", "D"], str]]
+
+
+def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
+    """A commit from whatever callers hold: a rev string ('main', a SHA), an
+    Oid, or a Commit."""
+    if isinstance(ref, pygit2.Commit):
+        return ref
+    if isinstance(ref, pygit2.Oid):
+        return repo[ref].peel(pygit2.Commit)
+    return repo.revparse_single(str(ref)).peel(pygit2.Commit)
+
+
+def is_data_path(path: str) -> bool:
+    return bool(DATA_FILE_RE.search(path)) and not path.startswith(MANIFEST_DIR)
+
+
+def is_manifest_path(path: str) -> bool:
+    return path.startswith(MANIFEST_DIR) and path.endswith(".py")
+
+
+def tree_paths(repo: pygit2.Repository, tree: pygit2.Tree) -> list[str]:
+    """Every blob path in the tree, sorted."""
+    out: list[str] = []
+
+    def walk(node: pygit2.Tree, prefix: str) -> None:
+        for entry in node:
+            path = f"{prefix}{entry.name}"
+            if entry.type_str == "tree":
+                walk(repo[entry.id], f"{path}/")
+            else:
+                out.append(path)
+
+    walk(tree, "")
+    return sorted(out)
+
+
+def read_blob(repo: pygit2.Repository, tree: pygit2.Tree, path: str) -> str | None:
+    """One blob's text as of one tree, or None if absent."""
+    if path not in tree:
+        return None
+    entry = tree[path]
+    if entry.type_str != "blob":
+        return None
+    return repo[entry.id].data.decode()
+
+
+class TreeView:
+    """One commit's tree, seen the way the compiler needs it: manifest sources
+    by sorted path, candidate data files on demand, single-blob reads."""
+
+    def __init__(self, repo: pygit2.Repository, ref):
+        self.repo = repo
+        self.commit = resolve_commit(repo, ref)
+        self.tree = self.commit.tree
+
+    @property
+    def sha(self) -> str:
+        return str(self.commit.id)
+
+    def manifest_sources(self) -> list[tuple[str, str]]:
+        """[(path, source)] for manifests/*.py, in sorted-path (discovery)
+        order."""
+        return [
+            (path, read_blob(self.repo, self.tree, path))
+            for path in tree_paths(self.repo, self.tree)
+            if is_manifest_path(path)
+        ]
+
+    def data_paths(self) -> list[str]:
+        """Every candidate data-file path, sorted."""
+        return [p for p in tree_paths(self.repo, self.tree) if is_data_path(p)]
+
+    def has_data_file(self, path: str) -> bool:
+        """Existence-gate for auto-hydration: is this exact path a candidate
+        data file in THIS tree? (One tree lookup; no walk.)"""
+        return is_data_path(path) and path in self.tree and self.tree[path].type_str == "blob"
+
+    def read(self, path: str) -> str | None:
+        return read_blob(self.repo, self.tree, path)
+
+
+def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
+    """Raw A/M/D statuses old_ref -> new_ref, rename detection OFF.
+
+    `old_ref=None` means "before the first commit": every file arrives as an
+    add (the same swap trick the fixture's diff_for uses — diffing a first
+    commit against the empty tree the wrong way round reports everything as
+    deleted).
+    """
+    new_commit = resolve_commit(repo, new_ref)
+    if old_ref is None:
+        diff = new_commit.tree.diff_to_tree(swap=True)
+    else:
+        old_commit = resolve_commit(repo, old_ref)
+        diff = repo.diff(old_commit.tree, new_commit.tree)
+    # NEVER diff.find_similar(): the compiler must see renames as D+A.
+
+    out: GitDelta = []
+    for delta in diff.deltas:
+        status = delta.status_char()
+        if status == "A":
+            out.append(("A", delta.new_file.path))
+        elif status == "M":
+            out.append(("M", delta.new_file.path))
+        elif status == "D":
+            out.append(("D", delta.old_file.path))
+        else:
+            raise ValueError(
+                f"unexpected git delta status {status!r} for "
+                f"{delta.old_file.path} -> {delta.new_file.path}; "
+                "the compiler only speaks raw A/M/D"
+            )
+    return out
