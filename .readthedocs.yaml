@@ -1,0 +1,15 @@
+# Read the Docs configuration — the alternative to the GitHub Pages workflow.
+# Import this repo at readthedocs.org and it builds with no further setup.
+#
+# build.commands (rather than the sphinx: key) because our source directory
+# is the repository root with conf.py in docs/ — see docs/README.md.
+
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    python: "3.12"
+  commands:
+    - pip install -e ".[docs]"
+    - python -m sphinx -b html -c docs . $READTHEDOCS_OUTPUT/html

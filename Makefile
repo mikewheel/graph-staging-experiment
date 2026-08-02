@@ -4,7 +4,7 @@ COMPOSE = docker compose
 RUN     = $(COMPOSE) run --rm dev
 FILE   ?= scripts/hello_diffdelta.py
 
-.PHONY: help build shell test test-diff test-compiler test-neo4j fixture hello check-neo4j neo4j neo4j-down notebook nb-exec debug
+.PHONY: help build shell test test-diff test-compiler test-neo4j fixture hello check-neo4j neo4j neo4j-down notebook nb-exec docs debug
 
 help:  ## List available targets
 	@grep -E '^[a-z0-9-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -48,6 +48,10 @@ notebook:  ## Jupyter Lab at http://localhost:8888 (token: graphstage)
 
 nb-exec:  ## Execute the notebook top to bottom, saving outputs in place
 	$(RUN) jupyter nbconvert --to notebook --execute --inplace notebooks/explore_diffdeltas.ipynb
+
+docs:  ## Build the Sphinx docs site into docs/_build/html
+	$(RUN) sphinx-build -b html -c docs . docs/_build/html
+	@echo "open docs/_build/html/index.html"
 
 debug:  ## Start FILE under debugpy and wait for VS Code to attach on :5678
 	@echo "Waiting for VS Code to attach (Run and Debug -> 'Attach to Docker (port 5678)')..."

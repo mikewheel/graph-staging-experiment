@@ -221,7 +221,8 @@ class NodeManifest:
     code from the git tree of the commit it compiles, never the working
     directory, so rules are versioned with the data they govern.
 
-    Class attributes:
+    Class attributes::
+
         label      REQUIRED. The label stamped on matching nodes. Labels
                    stack: a file matched by several manifests is ONE node
                    carrying every matching label (fixture D1).

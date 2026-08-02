@@ -43,8 +43,8 @@ class LoadedManifest:
 
 
 def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
-    """Every manifest declared in manifests/*.py at `ref`, in discovery order
-    (sorted module paths, then definition order within a module).
+    """Every manifest declared in ``manifests/*.py`` at `ref`, in discovery
+    order (sorted module paths, then definition order within a module).
 
     Raises ManifestLoadError on the first module that fails to exec or
     declares something invalid — callers turn that into CompileError

@@ -17,6 +17,8 @@ dependencies = [
 # The database is only needed to APPLY plans (and for the M7 tests);
 # compiling and planning are pure git-and-Python.
 apply = ["neo4j>=5.28"]
+# The Sphinx docs site — see docs/README.md.
+docs = ["sphinx>=8", "furo>=2024.8", "myst-parser>=4"]
 
 [project.scripts]
 gse = "graphstage.cli:main"

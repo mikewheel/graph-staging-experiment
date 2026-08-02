@@ -220,3 +220,5 @@ __marimo__/
 # --- graph-staging-experiment ---
 # Generated fixture repos. Never edit them by hand; rebuild with `make fixture`.
 fixtures/
+# The built docs site; rebuild with `make docs`.
+docs/_build/

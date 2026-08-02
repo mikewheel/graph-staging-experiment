@@ -88,14 +88,35 @@ obligations, warnings, errors) and exits nonzero if the plan is unappliable.
 Installing the package (`pip install -e .`) gives you a real `gse` entry point
 outside the container, if you want one.
 
-## 5. Explore
+## 5. Installing the library elsewhere (pip, straight from git)
+
+The container workflow above needs no installation. To use `graphstage` from
+another project or machine, install it directly from the git repository:
+
+```bash
+# the compiler + planner (pure git-and-Python)
+pip install "graphstage @ git+https://github.com/mikewheel/graph-staging-experiment.git@main"
+
+# with the Neo4j driver, for `gse apply`
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@main"
+
+# a specific branch, tag, or commit: swap what follows the @
+pip install "graphstage @ git+https://github.com/mikewheel/graph-staging-experiment.git@feat/docs-site"
+```
+
+Installation gives you a real `gse` entry point (`gse plan …`, `gse apply …`)
+instead of the `python -m graphstage` spelling. For hacking on the library
+itself, clone and `pip install -e ".[apply,docs]"`.
+
+## 6. Explore
 
 ```bash
 make hello          # print the raw DiffDeltas for every fixture commit
 make notebook       # Jupyter Lab at http://localhost:8888 (token: graphstage)
+make docs           # build the Sphinx docs site -> docs/_build/html/index.html
 ```
 
-## 6. Debug from VS Code
+## 7. Debug from VS Code
 
 Two routes, both with real breakpoints:
 
@@ -106,7 +127,7 @@ Two routes, both with real breakpoints:
   the **Attach to Docker (port 5678)** config. Path mappings in
   `.vscode/launch.json` translate container paths back to your checkout.
 
-## 7. Regenerating generated artifacts
+## 8. Regenerating generated artifacts
 
 Two kinds of generated files are checked against, and both are regenerated
 only deliberately:

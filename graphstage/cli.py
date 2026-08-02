@@ -1,4 +1,4 @@
-"""The gse CLI. (SPEC §10.)
+"""The gse CLI. (SPEC §10.) ::
 
     gse plan <from_ref> <to_ref>    human-readable changeset (phases,
                                     annotations, errors), then plan.json;
