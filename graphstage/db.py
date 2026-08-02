@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .plan import Plan
+from .plan import Plan, build_init_plan
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
@@ -64,18 +64,79 @@ def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings
     return Neo4jSettings(uri=uri, user=user, password=password, rewritten=rewritten)
 
 
+def _run_statements(tx, plan: Plan) -> None:
+    from .emit import emit
+    from .order import order_state_ops
+
+    for statement in emit(order_state_ops(plan.changeset)):
+        # consume() forces server-side execution NOW, so a failing statement
+        # (e.g. plain DELETE hitting a foreign edge) aborts this transaction
+        # with 1:1 error attribution instead of surfacing at commit.
+        tx.run(statement.cypher, statement.params).consume()
+
+
 def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
     """`gse apply --init <ref>`: bootstrap the ledger / cold start.
 
-    Creates the `_key`-uniqueness constraint on :_Staged, materializes `ref`,
-    emits the whole graph as creates, applies it, and stamps the
-    (:_StagingMeta) singleton with applied_ref = <sha of ref>. Refuses if a
-    ledger already exists."""
-    raise NotImplementedError("milestone M7")
+    Creates the `_key`-uniqueness constraint on :_Staged (the ONLY database
+    constraint the ordering contract assumes, SPEC §5), then in one
+    transaction: refuses if a ledger already exists, creates the
+    (:_StagingMeta) singleton stamped with applied_ref = <sha of ref>, and
+    replays the cold-start plan (materialize + emit-all). Returns the plan
+    it applied."""
+    from .errors import LedgerError
+
+    plan = build_init_plan(repo, ref)  # raises CompileFailed on a broken tree
+    with driver.session(database=database) as session:
+        # Schema operations cannot share a transaction with data operations.
+        session.run(
+            "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
+            "FOR (n:_Staged) REQUIRE n._key IS UNIQUE"
+        ).consume()
+        with session.begin_transaction() as tx:
+            existing = tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]
+            if existing:
+                raise LedgerError(
+                    "a (:_StagingMeta) ledger already exists; refusing to re-init "
+                    "(wipe the database first if a cold start is really what you want)"
+                )
+            tx.run("CREATE (m:_StagingMeta {applied_ref: $ref})", {"ref": plan.to_ref}).consume()
+            _run_statements(tx, plan)
+            tx.commit()
+    return plan
 
 
 def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
-    """CAS + transaction (SPEC §7). Refuses any plan containing a
-    CompileError (PlanUnappliable), and any plan whose from_ref does not
-    match the ledger (StalePlanError). On refusal nothing is written."""
-    raise NotImplementedError("milestone M7")
+    """One transaction, per SPEC §7:
+
+    1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref;
+       update count != 1 -> StalePlanError, nothing written.
+    2. Execute the plan's statements in phase order.
+    3. Commit — graph and ledger move together, or neither moves.
+
+    Refuses a plan containing CompileError ops (PlanUnappliable) before
+    opening a session at all."""
+    from .errors import LedgerError, PlanUnappliable, StalePlanError
+    from .ops import compile_errors
+
+    errors = tuple(compile_errors(plan.changeset))
+    if errors:
+        raise PlanUnappliable(errors)
+    if plan.from_ref is None:
+        raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
+
+    with driver.session(database=database) as session:
+        with session.begin_transaction() as tx:
+            updated = tx.run(
+                "MATCH (m:_StagingMeta) WHERE m.applied_ref = $from_ref "
+                "SET m.applied_ref = $to_ref RETURN count(m) AS n",
+                {"from_ref": plan.from_ref, "to_ref": plan.to_ref},
+            ).single()["n"]
+            if updated != 1:
+                raise StalePlanError(
+                    f"ledger is not at {plan.from_ref[:7]} (CAS matched {updated} rows); "
+                    "the graph moved since this plan was compiled — re-plan from the "
+                    "current applied_ref"
+                )
+            _run_statements(tx, plan)
+            tx.commit()

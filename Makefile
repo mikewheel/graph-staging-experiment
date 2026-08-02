@@ -33,6 +33,12 @@ hello:  ## Print every fixture commit's DiffDeltas
 check-neo4j:  ## Confirm the container can reach your local Neo4j
 	$(RUN) python scripts/check_neo4j.py
 
+neo4j:  ## Start the bundled blank-slate Neo4j (for apply tests / gse apply)
+	$(COMPOSE) --profile db up -d --wait neo4j
+
+neo4j-down:  ## Stop the bundled Neo4j and discard its data
+	$(COMPOSE) --profile db down -v
+
 notebook:  ## Jupyter Lab at http://localhost:8888 (token: graphstage)
 	$(COMPOSE) run --rm --service-ports -e JUPYTER_TOKEN=graphstage dev \
 		jupyter lab --ip 0.0.0.0 --port 8888 --no-browser --allow-root
