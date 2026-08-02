@@ -106,7 +106,7 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
         if strategy is None:
             continue
         try:
-            proposals.append((lm, strategy.key_for(ctx)))
+            proposals.append((lm, strategy.key(ctx)))
         except MissingIdentityFieldError as exc:
             raise _FactProblem(
                 CompileError(
@@ -126,7 +126,7 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
         raise _FactProblem(
             CompileError("IDENTITY_CONFLICT", ctx.path, f"identity proposals disagree: {detail}")
         )
-    key = keys.pop() if keys else DEFAULT_IDENTITY.key_for(ctx)
+    key = keys.pop() if keys else DEFAULT_IDENTITY.key(ctx)
 
     labels = frozenset(lm.manifest.label for lm in matched)
     return FileFacts(path=ctx.path, key=key, labels=labels, props=props, matched=matched)
@@ -156,7 +156,7 @@ class _EdgeResolver:
             if not self.tree.has_data_file(path):
                 self._facts_cache[path] = None
             else:
-                ctx = FileContext(path, self.tree.read(path))
+                ctx = FileContext(path, self.tree.read(path), tree=self.tree)
                 try:
                     self._facts_cache[path] = _facts_for(self.manifests, ctx)
                 except _FactProblem:
@@ -270,7 +270,7 @@ def materialize(repo: pygit2.Repository, ref) -> Snapshot:
 
     claimants: dict[Key, list[FileFacts]] = {}
     for path in tree.data_paths():
-        ctx = FileContext(path, tree.read(path))
+        ctx = FileContext(path, tree.read(path), tree=tree)
         try:
             facts = _facts_for(manifests, ctx)
         except _FactProblem as problem:
@@ -502,7 +502,7 @@ def _compile_incremental(
             if old_text is None:
                 raise ValueError(f"delta lists {status} {path!r} but old tree has no such file")
             try:
-                old_facts = _facts_for(manifests, FileContext(path, old_text))
+                old_facts = _facts_for(manifests, FileContext(path, old_text, tree=old_tree))
             except _FactProblem as problem:
                 errors.append(problem.op)
             if old_facts is not None:
@@ -514,7 +514,7 @@ def _compile_incremental(
                 old_side[old_facts.key] = old_facts
         if status in ("A", "M"):
             try:
-                new_facts = _facts_for(manifests, FileContext(path, new_tree.read(path)))
+                new_facts = _facts_for(manifests, FileContext(path, new_tree.read(path), tree=new_tree))
             except _FactProblem as problem:
                 errors.append(problem.op)
             if new_facts is not None:

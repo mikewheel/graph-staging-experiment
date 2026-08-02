@@ -59,12 +59,40 @@ def canon(field: str) -> str:
 
 @dataclass(frozen=True)
 class FileContext:
-    """One data file, as seen by manifest code: the repo-relative `path` and
-    the parsed `data()`. Both come from a git tree — never the working
-    directory — which is what keeps strategies pure and rules versioned."""
+    """One data file, as seen by manifest code (manifest-spec §2): the
+    repo-relative `path`, the parsed `data()`, the `raw()` blob, and two
+    tree-level queries for predicates on structure — `exists(path)` and
+    `children(path)`. Every read is of one git tree (one commit) — never the
+    working directory — which is what keeps strategies pure and rules
+    versioned."""
 
     path: str
     text: str
+    tree: object | None = None  # the TreeView this file was read from
+
+    def raw(self) -> bytes:
+        return self.text.encode("utf-8")
+
+    def exists(self, path: str) -> bool:
+        """Does any path (blob or directory) exist in this file's tree?"""
+        if self.tree is None:
+            return False
+        return path in self.tree.tree
+
+    def children(self, path: str) -> list[str]:
+        """Immediate child paths of a directory in this tree, sorted
+        (repo-relative; empty for a missing or non-directory path). For
+        folder-node mode later."""
+        if self.tree is None:
+            return []
+        try:
+            entry = self.tree.tree if path in ("", ".") else self.tree.tree[path]
+        except KeyError:
+            return []
+        if not hasattr(entry, "__iter__"):
+            return []
+        prefix = "" if path in ("", ".") else f"{path.rstrip('/')}/"
+        return sorted(f"{prefix}{child.name}" for child in entry)
 
     def data(self) -> dict[str, Scalar]:
         """The file's fields: a flat mapping of str -> scalar, parsed once and
@@ -119,7 +147,7 @@ class FieldIdentity:
 
     field: str
 
-    def key_for(self, ctx: FileContext) -> str:
+    def key(self, ctx: FileContext) -> str:
         data = ctx.data()
         if self.field not in data:
             raise MissingIdentityFieldError(self.field)
@@ -136,7 +164,7 @@ class PathIdentity:
     configuration — and a file rename is a delete plus a create (fixture B1,
     the documented tradeoff)."""
 
-    def key_for(self, ctx: FileContext) -> str:
+    def key(self, ctx: FileContext) -> str:
         return ctx.path
 
     def describe(self) -> str:
