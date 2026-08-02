@@ -24,8 +24,8 @@ test-diff:  ## Only the green suite — facts about what git reports
 test-red:  ## Only the red suite — the unwritten compiler's contract
 	$(RUN) pytest -m compiler
 
-fixture:  ## (Re)build the demo repo at fixtures/people-and-teams
-	$(RUN) python -m tests.support.fixture_repo
+fixture:  ## (Re)build both demo repo variants under fixtures/
+	$(RUN) python tools/make_fixture.py
 
 hello:  ## Print every fixture commit's DiffDeltas
 	$(RUN) python scripts/hello_diffdelta.py

@@ -180,6 +180,21 @@ def test_b_commits_produce_identical_deltas_in_both_regimes(fixture_repo, path_i
     )
 
 
+def test_b4_duplicate_key_is_one_added_file(fixture_repo, path_identity_repo):
+    """b4 adds people/ivan.yaml, whose `id: bob` collides with robert.yaml's —
+    under FieldIdentity the compile must fail (DUPLICATE_KEY, SPEC §0.1);
+    under PathIdentity the same tree compiles clean. Git sees one added file
+    in both regimes: the collision lives entirely in content plus rules."""
+    assert (
+        shapes(fixture_repo.deltas("B4-DUP"))
+        == shapes(path_identity_repo.deltas("B4-DUP"))
+        == {("A", "people/ivan.yaml", "people/ivan.yaml")}
+    )
+    ivan = yaml.safe_load(fixture_repo.file_at("B4-DUP", "people/ivan.yaml"))
+    robert = yaml.safe_load(fixture_repo.file_at("B4-DUP", "people/robert.yaml"))
+    assert ivan["id"] == robert["id"] == "bob"
+
+
 def test_b3_branches_differ_in_content_not_shape(fixture_repo):
     """b3-conflict must fail compile; b3-agree must compile clean. To git they
     are the same event — two added files at the same paths. The difference is
