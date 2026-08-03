@@ -1,97 +1,107 @@
 # Setup
 
-Everything runs inside Docker for runtime consistency — no system Python, no
-virtualenv. The only host prerequisites are **Docker Desktop** (or Docker
-Engine + Compose v2) and `make`.
+From `git clone` to green tests and an applied plan. Everything runs inside
+a Docker container, so the only things you need on your machine are **Docker
+Desktop** (or Docker Engine with Compose v2) and **`make`** — no Python
+installation, no virtualenv.
 
 ## 1. Clone and build
 
 ```bash
-git clone <this-repo>
+git clone https://github.com/mikewheel/graph-staging-experiment.git
 cd graph-staging-experiment
-make build          # builds the dev image: Python 3.14 + pygit2 + neo4j driver + jupyter
+make build
 ```
 
-## 2. Configure the database connection (optional at first)
+`make build` creates the development image: Python 3.14 with git bindings
+(pygit2), the Neo4j driver, Jupyter, and the docs toolchain. Every other
+`make` target runs inside this container.
 
-Compiling and planning are pure git-and-Python — you only need a database to
-*apply* plans and to run the `neo4j`-marked tests. Those tests **wipe the
-configured database**, so point them at a dedicated, blank-slate instance.
+## 2. Run the tests
+
+```bash
+make test
+```
+
+No database needed for this — compiling and planning are pure git-and-Python,
+and the database-touching tests skip politely (with a message saying why)
+when nothing is reachable. Expected result: everything passes, and two tests
+report **xfail** ("expected failure"). Those two are deliberate: they pin
+the intended future behavior of a feature v0 refuses on purpose (mass
+re-identification — see the [tutorial](docs/tutorial.md), commit F2), so
+they'll start failing loudly the day someone implements it.
+
+Useful narrower runs:
+
+```bash
+make test-diff      # only the facts-about-git suite
+make test-compiler  # only the compiler's contract
+make test-neo4j     # only the live-database tests — WIPES the configured database
+```
+
+## 3. Get a database (only needed to *apply* plans)
+
+The `neo4j`-marked tests and `gse apply` **wipe and write the database they
+point at**, so give them one that holds nothing you care about. Two ways:
+
+**The bundled disposable instance — recommended.**
+
+```bash
+make neo4j          # starts a blank neo4j:5 container alongside the dev container
+```
+
+Then create your `.env` from the template and use the bundled credentials:
 
 ```bash
 cp .env.example .env
 ```
 
-Two routes:
-
-- **Bundled instance (recommended):**
-
-  ```bash
-  make neo4j          # starts a blank neo4j:5 in compose (profile "db")
-  ```
-
-  and set in `.env`:
-
-  ```
-  LOCAL_NEO4J_USER=neo4j
-  LOCAL_NEO4J_PASSWORD=graphstage
-  LOCAL_NEO4J_URI=neo4j://neo4j:7687
-  ```
-
-  `make neo4j-down` stops it and discards its data.
-
-- **Your own local instance:** fill `.env` with its credentials. Inside the
-  container, `localhost` means the container itself, so a `127.0.0.1`/
-  `localhost` URI is automatically rewritten to `host.docker.internal`
-  (see `graphstage/db.py`). Verify with:
-
-  ```bash
-  make check-neo4j
-  ```
-
-## 3. Run the tests
-
-```bash
-make test           # the whole suite
-make test-diff      # only the green git-facts suite (no library involved)
-make test-red       # only the compiler-contract suite
+```
+LOCAL_NEO4J_USER=neo4j
+LOCAL_NEO4J_PASSWORD=graphstage
+LOCAL_NEO4J_URI=neo4j://neo4j:7687
 ```
 
-Expected: everything passes; two tests report **xfail** (F2's oracle-defined
-target semantics — v0 refuses mass re-identification on purpose, see
-SPEC §0.1/§3.3). The `neo4j`-marked tests skip politely, with an explanation,
-when no database is reachable.
+`make neo4j-down` stops it and discards its data. The Neo4j browser is at
+http://localhost:7474 while it runs.
 
-## 4. Try the CLI
-
-`gse` runs as `python -m graphstage` inside the container (the bind mount makes
-the repo importable without installation):
+**Your own local instance.** Put its details in `.env` instead. One wrinkle:
+inside a container, `localhost` means the container itself — so graphstage
+automatically rewrites local-host URIs to Docker's `host.docker.internal`
+alias, which points back at your machine. Prove the whole path works with:
 
 ```bash
-make fixture        # build the demo repos under fixtures/
-make shell          # a bash shell inside the container
+make check-neo4j
+```
+
+## 4. Do something with it
+
+```bash
+make fixture        # generate the demo repository (a tiny org chart with a story)
+make shell          # open a shell inside the container
 ```
 
 then, inside the shell:
 
 ```bash
 cd fixtures/people-and-teams
-git log --oneline           # pick two SHAs, e.g. A0 -> D2
+git log --oneline                                        # pick two commits
 
-python -m graphstage plan <from_sha> <to_sha> --repo . --out plan.json
-python -m graphstage apply --init <from_sha> --repo .     # cold start (needs Neo4j)
-python -m graphstage apply plan.json                      # CAS + transaction
+python -m graphstage plan <from_sha> <to_sha> --repo .   # compile a reviewable plan
+python -m graphstage apply --init <from_sha> --repo .    # cold-start a database at a commit
+python -m graphstage apply plan.json                     # apply the plan, transactionally
 ```
 
-`gse plan` prints the changeset like a reviewable diff (phases, pending
-obligations, warnings, errors) and exits nonzero if the plan is unappliable.
-Installing the package (`pip install -e .`) gives you a real `gse` entry point
-outside the container, if you want one.
+`gse plan` prints the changes like a diff — phases, warnings, anything
+deferred, anything refused — writes `plan.json`, and exits nonzero if the
+plan can't be applied (so CI can gate on it). The
+[tutorial](docs/tutorial.md) walks this exact flow with real output at every
+step.
 
 ## 5. Installing the library elsewhere (pip, straight from git)
 
-The container workflow above needs no installation. To use `graphstage` from
-another project or machine, install it directly from the git repository:
+The container workflow needs no installation. To use `graphstage` from
+another project or machine, install it directly from the repository:
 
 ```bash
 # the compiler + planner (pure git-and-Python)
@@ -104,53 +114,55 @@ pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-
 pip install "graphstage @ git+https://github.com/mikewheel/graph-staging-experiment.git@feat/docs-site"
 ```
 
-Installation gives you a real `gse` entry point (`gse plan …`, `gse apply …`)
-instead of the `python -m graphstage` spelling. For hacking on the library
+Installing gives you a real `gse` command (`gse plan …`, `gse apply …`)
+instead of the `python -m graphstage` spelling. To hack on the library
 itself, clone and `pip install -e ".[apply,docs]"`.
 
 ## 6. Explore
 
 ```bash
-make hello          # print the raw DiffDeltas for every fixture commit
+make hello          # print the raw git diffs for every demo commit — the compiler's input
 make notebook       # Jupyter Lab at http://localhost:8888 (token: graphstage)
-make docs           # build the Sphinx docs site -> docs/_build/html/index.html
+make docs           # build the documentation site -> docs/_build/html/index.html
 ```
 
 ## 7. Debug from VS Code
 
 Two routes, both with real breakpoints:
 
-- **Dev Container (recommended):** install the "Dev Containers" extension,
-  run *Dev Containers: Reopen in Container*, pick a launch config (e.g.
-  **Hello DiffDelta**), F5.
-- **Attach from outside:** `make debug FILE=scripts/hello_diffdelta.py`, then
-  the **Attach to Docker (port 5678)** config. Path mappings in
-  `.vscode/launch.json` translate container paths back to your checkout.
+- **Dev Container (recommended).** Install the "Dev Containers" extension
+  and run *Dev Containers: Reopen in Container*. VS Code now lives inside
+  the image; pick a launch configuration (a good first one: **Hello
+  DiffDelta**) and press F5.
+- **Attach from outside.** `make debug FILE=scripts/hello_diffdelta.py`
+  starts the file under a debug server and waits; attach with the
+  **Attach to Docker (port 5678)** configuration. Path mappings translate
+  container paths back to your checkout, so breakpoints land where you set
+  them.
 
-## 8. Regenerating generated artifacts
+## 8. Regenerating generated things
 
-Two kinds of generated files are checked against, and both are regenerated
-only deliberately:
+Two kinds of generated files are pinned by the test suite, and both are
+regenerated only on purpose:
 
 ```bash
-make fixture                       # rebuild fixtures/ (gitignored; byte-reproducible SHAs)
-docker compose run --rm dev python tools/regen_goldens.py   # rewrite tests/golden/
+make fixture                                                # the demo repos (gitignored)
+docker compose run --rm dev python tools/regen_goldens.py   # tests/golden/ (committed)
 ```
 
-Golden plan files are reviewed artifacts: regenerate, read the diff, and say
-in your commit message why the wire format or the compiled plans changed. If
-fixture *content* changes, the pinned SHAs in `tests/test_diff_layer.py` and
-the README's commit graph must be updated in the same commit, and the commit
-message must say so.
+The demo repos rebuild byte-identically — same commit ids on any machine —
+which is what lets the docs quote real output. The golden files are
+committed, reviewed artifacts: if regenerating changes them, the diff is the
+review, and your commit message should say why they moved. Details in
+[tools/README.md](tools/README.md).
 
 ## Troubleshooting
 
-- **`make check-neo4j` fails** — is the database running? Do `.env` values
-  match? From inside Docker, `localhost` cannot reach your host: the rewrite
-  to `host.docker.internal` only happens when `IN_CONTAINER=1` is set
-  (docker-compose.yml sets it).
-- **`neo4j`-marked tests skip** — that's the designed behavior when the
-  database is unreachable; start one (`make neo4j`) to run them.
-- **Permission errors on fixtures/** — the fixture repos are generated inside
-  the container as root; `make fixture` wipes and rebuilds them, or remove the
-  directory and rebuild.
+- **`make check-neo4j` fails.** Is the database actually running? Do the
+  `.env` values match it? Remember the `localhost` wrinkle above — the
+  rewrite only happens inside the container (`IN_CONTAINER=1`, which
+  docker-compose sets).
+- **The `neo4j`-marked tests skip.** That's the designed behavior with no
+  reachable database; `make neo4j` starts one.
+- **Permission trouble under `fixtures/`.** The demo repos are generated
+  inside the container; `make fixture` wipes and rebuilds them cleanly.

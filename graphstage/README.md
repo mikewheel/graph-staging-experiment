@@ -1,52 +1,74 @@
 # graphstage — the library
 
-Compiles the git history of YAML data files, interpreted by Python strategy
-manifests, into reviewable, oracle-verified openCypher migration plans. This
-README is the module tour; the deep story is in
-[ARCHITECTURE.md](../ARCHITECTURE.md), and [SPEC.md](../SPEC.md) is normative.
+This folder is the tool itself: everything that turns "two commits of a
+data repository" into "a reviewable, appliable migration plan." If you're
+new to the project, read the [overview](../README.md) and the
+[tutorial](../docs/tutorial.md) first; this page is your map once you're
+ready to read code. The deep design story is in
+[ARCHITECTURE.md](../ARCHITECTURE.md).
 
-## Module map, in data-flow order
+## The journey of one commit
 
-| Module | Role |
-|---|---|
-| `gitio.py` | Git plumbing. Candidate-file discipline (`.ya?ml/.json` outside `manifests/`), `TreeView` over one commit, and `git_delta` — raw A/M/D statuses with rename detection permanently OFF (renames must arrive as D+A; identity strategies decide what they mean). |
-| `manifest.py` | What rule authors import: `NodeManifest`, `FileContext`, `FieldIdentity` / `PathIdentity`, `EdgeRule`, `canon()`. Input discipline (scalars only, `_key` reserved) enforced in `FileContext.data()`. Framework defaults are LOUD: `on_missing="fail"`, `on_delete="block"`. |
-| `loader.py` | Executes manifest code **from the git tree of the ref being compiled** — never the working directory — and validates what it declares. |
-| `model.py` | The state model: `Scalar`, `Key`, `NodeRecord`, `Snapshot`. Snapshots are frozen values; the oracle invariant is value equality. |
-| `ops.py` | The IR: seven state ops + three annotation ops, changeset views (`state_ops`, `compile_errors`, …), and deterministic dict serialization. |
-| `compile.py` | The heart. `materialize` (the oracle / full-refresh / cold-start compiler), `compile_delta` (the incremental system under test: keyed reconciliation, policies, derived views), `apply_changeset` (the strict pure fold), `diff_snapshots` (the keyed differ). |
-| `order.py` | Five-phase ordering — a topological sort done once, at design time, on op *types*. Deterministic lexicographic tiebreak. |
-| `emit.py` | The SPEC §6 Cypher templates, verbatim. Interpolated names render bare when identifier-safe, backtick-quoted otherwise (legal data never crashes emission). `DeleteNode` is plain `DELETE`, never `DETACH` — foreign edges failing loudly is a feature. |
-| `plan.py` | `Plan` + `build_plan` / `build_init_plan`, byte-deterministic `plan.json` (ops + annotations + emitted Cypher), and the human rendering `gse plan` prints. |
-| `db.py` | Neo4j settings (.env + in-container host rewrite), `init_ledger` (cold start + `_key` constraint), `apply_plan` (one transaction: CAS on `(:_StagingMeta)`, then statements in phase order). |
-| `cli.py` / `__main__.py` | `gse plan` / `gse apply` — run as `python -m graphstage` in the container. |
-| `errors.py` | Exceptions: `CompileFailed` (materialize), `PlanUnappliable`, `StalePlanError`, `LedgerError`, plus internal plumbing. Compile problems inside changesets travel in-band as `CompileError` *ops*, not exceptions. |
+When you run `gse plan`, a commit's changes travel through the modules in
+this order:
 
-## The two entry points that matter
+1. **`gitio.py`** reads the git side: which files exist at a commit, and the
+   raw list of adds/modifies/deletes between two commits. Rename detection
+   is permanently off — a rename must arrive as a delete plus an add,
+   because deciding what a rename *means* belongs to identity policy, not
+   to git's similarity heuristic.
+2. **`loader.py`** executes the manifest classes found under `manifests/`
+   *in the commit's own tree* — never your checkout — so the rules in force
+   are always the rules as of the commit being compiled.
+3. **`manifest.py`** is what those rule authors import: `NodeManifest`,
+   `FileContext` (the only window rule code gets onto the repo),
+   `FieldIdentity` / `PathIdentity`, `EdgeRule`, and `canon()` (field name →
+   edge type). The input discipline lives here too: files must be flat
+   mappings of scalars, loudly.
+4. **`compile.py`** is the heart, four functions:
+   `materialize` (the from-scratch rebuild — **the oracle**),
+   `compile_delta` (the incremental compiler — the actual product),
+   `apply_changeset` (advance a state by a changeset, strictly), and
+   `diff_snapshots` (the keyed differ between two states).
+5. **`model.py`** and **`ops.py`** define what flows between them: the
+   frozen `Snapshot` value (nodes + edges) and the instruction set (seven
+   state operations, three annotations).
+6. **`order.py`** sorts a changeset into the five fixed execution phases —
+   create nodes, update, create edges, delete edges, delete nodes.
+7. **`emit.py`** renders each operation as openCypher text, as dumbly as
+   possible; **`plan.py`** wraps it all as byte-deterministic `plan.json`
+   plus the human rendering you see in the terminal.
+8. **`db.py`** applies a plan to Neo4j in one transaction, guarded by the
+   compare-and-swap ledger; **`cli.py`** / **`__main__.py`** are the `gse`
+   command; **`errors.py`** holds the exceptions.
+
+## The two functions that matter
 
 ```python
 from graphstage import materialize, compile_delta, apply_changeset, git_delta
 
-snapshot  = materialize(repo, ref)                       # the oracle
+snapshot  = materialize(repo, ref)                       # the long way (the oracle)
 changeset = compile_delta(prev, repo, old, new,
-                          git_delta(repo, old, new))     # the system under test
-next_state = apply_changeset(prev, changeset)            # the fold
+                          git_delta(repo, old, new))     # the shortcut (the product)
 
-assert next_state == materialize(repo, new)              # the whole promise
+assert apply_changeset(prev, changeset) == materialize(repo, new)   # the promise
 ```
 
-Everything else — plans, Cypher, the ledger — is packaging around that
-equation.
+Everything else in this folder is packaging around that assertion.
 
-## Rules of the house
+## House rules
 
-- **Purity (R-purity, SPEC §2).** Predicates, identity strategies, and edge
-  logic are pure functions of `FileContext`. No filesystem, clock, network,
-  randomness. Enforced by review.
-- **Determinism is a test, not an aspiration.** Sort every collection you
+- **Purity.** Predicates, identity strategies, and edge logic are pure
+  functions of a `FileContext`. No filesystem, clock, network, or
+  randomness in rule evaluation.
+- **Determinism is tested, not aspired to.** Sort every collection you
   serialize; the suite asserts byte-identical plans across independent
   rebuilds.
-- **Keep emit dumb.** If emit is getting clever, the bug is upstream.
-- **Errors are data.** A changeset with a `CompileError` op is a valid value
-  that is *unappliable*; it carries no state ops. Only `materialize` raises
-  (`CompileFailed`), because it has no changeset to report through.
+- **Keep `emit` dumb.** If emission is getting clever, the bug is upstream.
+- **Errors are data.** A changeset containing a `CompileError` is a valid
+  value that is *unappliable*, and it carries no state operations at all.
+  Only `materialize` raises (`CompileFailed`) — it has no changeset to
+  report through.
+- **Loud beats quiet.** The framework defaults are `on_missing="fail"` and
+  `on_delete="block"`; anything softer is an explicit, versioned line in a
+  manifest.

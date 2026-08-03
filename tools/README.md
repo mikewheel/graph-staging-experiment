@@ -1,42 +1,49 @@
-# tools — generators for the repo's two kinds of pinned artifacts
+# tools — the generators
 
-Both tools regenerate things the test suite pins. Running them is cheap;
-*committing* their output is a reviewed act.
+Two small programs that regenerate things the test suite (and the
+documentation) pin down. Running them is always safe; *committing* what they
+produce is a reviewed act.
 
-## `make_fixture.py`
-
-Builds every fixture-repo variant the test plan needs (SPEC §9, milestone M0):
+## `make_fixture.py` — build the demo repository
 
 ```bash
 make fixture                      # or: python tools/make_fixture.py [dest_root]
 ```
 
-- `fixtures/people-and-teams` — the default regime: People proposes
-  `FieldIdentity("id")`.
-- `fixtures/people-and-teams-path-identity` — the Phase-B variant: People
-  proposes nothing, so people fall to the repo default, `PathIdentity`.
+Generates the demo repo the whole project revolves around — a tiny org
+chart whose 21 commits each demonstrate one behavior — in **two variants**
+side by side under `fixtures/`:
 
-The commit plan itself lives in `tests/support/fixture_repo.py` (where the
-suites import it); this tool is the human-facing entry point. Builds are
-byte-reproducible — same SHAs on any machine, any day — and a green test pins
-them. Never edit `fixtures/` by hand; it is generated and gitignored.
+- `people-and-teams` — people are keyed by the `id` field inside each file
+  (`FieldIdentity`);
+- `people-and-teams-path-identity` — people are keyed by file path instead
+  (the repo-wide default when no manifest proposes anything).
 
-If you change fixture *content*: append new commits at the end of the spec
-list so existing timestamps (and therefore SHAs) survive; if pinned SHAs must
-change anyway, update `tests/test_diff_layer.py` and the README's commit graph
-in the same commit and say so in the message.
+Both variants stage the same commits; the only file that ever differs is
+`manifests/people.py`. That's the point: identity is a *policy*, and the
+test suite asserts both columns of the resulting behavior table.
 
-## `regen_goldens.py`
+The commit plan itself lives in `tests/support/fixture_repo.py`, where the
+suites import it — this tool is the human-facing entry point. Commits are
+built from in-memory tree snapshots with fixed timestamps, so every rebuild
+produces **byte-identical SHAs on any machine** (a test pins them, and the
+[tutorial](../docs/tutorial.md) quotes them). Never edit `fixtures/` by
+hand: it's generated and gitignored; edit the builder and rerun.
 
-Rewrites `tests/golden/*.json` — full serialized plans (ops in phase order,
-annotations, emitted Cypher) for selected fixture ranges plus the A3 cold
-start:
+Changing the story? Append new commits at the *end* of the plan so existing
+timestamps — and therefore existing SHAs — survive. If pinned SHAs must
+change anyway, update `tests/test_diff_layer.py` and the quoted output in
+the docs in the same commit, and say why in the message.
+
+## `regen_goldens.py` — rewrite the golden plan files
 
 ```bash
 docker compose run --rm dev python tools/regen_goldens.py
 ```
 
-On an unchanged compiler this is a no-op (fixture builds are reproducible and
-plan serialization is byte-deterministic). If files change, the diff IS the
-review: explain in the commit message why the wire format or the compiled
-plans moved.
+Rewrites `tests/golden/*.json`: complete serialized plans (operations in
+execution order, annotations, and the emitted Cypher) for selected demo
+commits plus a cold start. Because both the fixture and plan serialization
+are deterministic, an unchanged compiler makes this a no-op. If files *do*
+change, the diff is the review — explain in your commit message why the
+wire format or the compiled plans moved.

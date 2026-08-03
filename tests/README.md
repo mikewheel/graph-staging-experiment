@@ -1,57 +1,60 @@
-# tests — four kinds of truth
+# tests — how we know it works
 
-The suite is organized so that *what kind of claim a test makes* is always
-visible. Run everything with `make test`; markers below select subsets.
+The suite's central trick: **almost nothing here says what the right answer
+is.** Instead, the demo repository's files are the input, and two
+independent computations — rebuilding the graph from scratch, and updating
+it incrementally — must agree on the output, after every commit. That
+agreement (we call the rebuild **the oracle**) replaces hand-written
+expectations, so a bug in the compiler can't be quietly mirrored by a bug
+in the test.
 
-## The suites
+Run everything with `make test`. Four bands, selected by pytest markers:
 
-| File | Marker | What it pins |
+| Files | Marker | What they establish |
 |---|---|---|
-| `test_diff_layer.py` | `diff` | **Green facts about git**: the DiffDeltas pygit2 reports for every fixture commit, what rename detection changes, what git *cannot* see, reproducible SHAs, the regime variants differing in exactly one blob. Nothing here tests our code. |
-| `test_compiler_contract.py` | `compiler` | **The contract**: the oracle invariant per mainline commit in both identity regimes, and one test per fixture behavior, phases A–F. Docstrings are the contract; bodies are the proof. F2's target semantics are strict-xfail (v0 refuses, by ratified decision). |
-| `test_input_discipline.py` | `compiler` | SPEC §1.3 boundaries on synthetic mini-repos: what is a candidate file, what is loudly refused (PARSE_ERROR, MANIFEST_LOAD_ERROR, DANGLING_REF, DUPLICATE_KEY), what is silently ignored, the loud framework defaults, label-gated resolution. |
-| `test_ir_and_ordering.py` | `compiler` | SPEC §4/§5: exclusivity asserted over every fixture changeset, phase stratification, deterministic ordering under input shuffling. |
-| `test_emit.py` | `compiler` | SPEC §6 templates as **exact hand-written text** (one of the three places goldens are licensed), backtick quoting of non-identifier names, DELETE-never-DETACH. |
-| `test_derived_views.py` | `compiler` | The regression suite from the adversarial audit (2026-08-02): re-pointing on target rekey, edge drop on gate-label loss, DANGLING_REF for untouched sources, no rule leakage across shared labels, key swaps, emission of awkward-but-legal names. Each is a plain §8 oracle check on a synthetic two-commit repo. |
-| `test_plan_cli.py` | `compiler` | Golden plan files, byte-determinism across independent rebuilds, plan.json round-trip, squash ≡ fold over incremental and manifest-touching ranges, `gse plan` exit codes. |
-| `test_apply_neo4j.py` | `compiler neo4j` | SPEC §7 against a real database: cold start == materialize, the incremental chain == wipe-and-rebuild after every commit, CAS/stale/unappliable refusals with rollback, the foreign-data contract. **Wipes the configured database**; skips politely when none is reachable. |
-| `test_neo4j_connectivity.py` | `neo4j` | The environment can reach the database at all. |
+| `test_diff_layer.py` | `diff` | **Facts about git**, not about our code: exactly which raw deltas each demo commit produces, what rename detection would change, and what git *cannot* see (a name edit, an identity edit, an edge repoint, and a label change all look like "one modified file" — everything that distinguishes them lives in file content, which is where the compiler's job begins). These pin the ground the design stands on. |
+| `test_compiler_contract.py` | `compiler` | **The contract.** The oracle equation after every mainline commit, in both identity regimes, plus one test per demo behavior with its story in the docstring. The two F2 tests are strict expected-failures: v0 refuses mass re-identification on purpose, and these pin the intended future semantics so they demand attention the day someone implements it. |
+| `test_input_discipline.py`, `test_ir_and_ordering.py`, `test_emit.py`, `test_plan_cli.py` | `compiler` | The edges the story has no room for: what counts as a data file and what's loudly refused; per-key exclusivity and the five-phase ordering; the exact Cypher templates; plan determinism, golden files, squash≡fold, and the CLI's exit codes. |
+| `test_derived_views.py` | `compiler` | **The audit's legacy.** Each test here began as a confirmed way the incremental compiler could silently drift from the rebuild (targets re-keyed, gate labels lost, dangling `fail` references, rules leaking across shared labels). Every one is a plain oracle check on a small synthetic two-commit repo. See [ARCHITECTURE.md §10](../ARCHITECTURE.md). |
+| `test_apply_neo4j.py`, `test_neo4j_connectivity.py` | `neo4j` | The same promises **against a real database**: cold start equals rebuild, the incremental chain equals wipe-and-rebuild after every commit, stale and broken plans are refused with full rollback, and foreign data is respected in both directions. These *wipe the configured database* and skip politely when none is reachable. |
 
-Two tests are expected to report **xfail** (strict): the F2 oracle row and the
-F2 mass-rekey semantics. They start failing — demanding attention — the moment
-someone implements real re-identification.
+Hand-written expectations are allowed in exactly three places, by design:
+the *wording* of errors and warnings, the Cypher *text* (unit templates plus
+the golden plans), and three direct spot-checks (A1, C1, D1) that keep the
+oracle from only ever agreeing with itself.
 
-## Support code
+## The support machinery (`support/`)
 
-- `support/fixture_repo.py` — **the commit stager**. Every test-case commit is
-  declared here as a complete tree snapshot; git derives the deltas. Fixed
-  author/timestamps make SHAs byte-reproducible (pinned in the green suite).
-  The `people_identity` knob builds the two Phase-B regime variants.
-- `support/compiler_harness.py` — the measuring rig: the cached per-commit
-  fold along the fixture graph (`state_at` / `changeset_at` / `oracle_at`),
-  order-independent op comparison (`as_bag`), and `mini_repo` for synthetic
-  one-commit repos.
-- `support/graph_snapshot.py` — reads a whole Neo4j graph into one comparable
+- **`fixture_repo.py` — the demo repository, as code.** Every commit is
+  declared as a complete file-tree snapshot; git derives the diffs, exactly
+  as it will for real data. Fixed author and timestamps make every rebuild
+  byte-identical — same SHAs on any machine, pinned by a test — which is
+  why the documentation can quote real output. A knob builds the second
+  identity-regime variant, which differs in exactly one file.
+- **`compiler_harness.py`** — the measuring rig: fold the per-commit
+  changesets along the demo history (`state_at`, `changeset_at`,
+  `oracle_at`), compare changesets order-independently (`as_bag`), and
+  build small synthetic repos (`mini_repo`) for cases the story doesn't
+  cover.
+- **`graph_snapshot.py`** — reads an entire Neo4j graph into one comparable
   value; the measuring instrument for the database-level oracle.
-- `support/neo4j_env.py` — thin shim over `graphstage.db` settings resolution,
+- **`neo4j_env.py`** — thin shim over the library's settings resolution,
   pointed at the repo's `.env`.
 
-## Goldens
+## Golden files (`golden/`)
 
-`golden/*.json` are full serialized plans (ops in phase order + annotations +
-emitted Cypher) for selected fixture ranges and the A3 cold start. They are
-regenerated **only** by `python tools/regen_goldens.py`; regeneration is a
-reviewed act — read the diff, explain it in the commit message. Because
-fixture builds are byte-reproducible, an unchanged compiler regenerates
-identical files.
+Complete serialized plans — operations in execution order, annotations, and
+the emitted Cypher — for selected demo commits plus a cold start. They are
+regenerated only by `python tools/regen_goldens.py`; regenerating is a
+reviewed act, like editing the fixture. On an unchanged compiler the script
+is a no-op, because both the fixture and the serialization are
+deterministic.
 
-## Conventions
+## Conventions for new tests
 
-- Never hand-write an expected graph. The fixture files plus
-  `materialize` are the arbiter; hand-written goldens exist only for
-  error/warning content, Cypher text, and the A1/C1/D1 spot-pins (SPEC §8).
-- Compare changesets with `as_bag` (order-independent) unless the test is
-  specifically about ordering.
-- New behaviors get a fixture commit (edit `support/fixture_repo.py`, append
-  so existing SHAs survive; update the pinned SHAs deliberately if content
-  must change) or a `mini_repo` synthetic tree — not an ad-hoc mock.
+- Don't hand-write an expected graph; assert oracle equality, or extend the
+  demo story / build a `mini_repo`.
+- Compare changesets with `as_bag` unless the test is *about* ordering.
+- New demo commits go at the end of the plan in `fixture_repo.py`, so
+  existing SHAs survive; if pinned SHAs must change, update them and the
+  quoted outputs in the docs deliberately, in the same commit, and say so.

@@ -1,59 +1,74 @@
 # Architecture
 
-**graphstage** compiles the git history of YAML data files, interpreted by Python
-strategy manifests, into reviewable, oracle-verified openCypher migration plans.
-Terraform's plan/apply discipline; git as the state file; the full rebuild as the
-oracle.
+How `graphstage` actually works, and why it's shaped the way it is.
 
-This document explains how the implementation works and why it is shaped the way
-it is. The normative source remains [SPEC.md](SPEC.md); where this document and
-the spec disagree, the spec wins.
+**Reading order.** If you're new, read the [overview](README.md) and do the
+[tutorial](docs/tutorial.md) first — this document assumes you've seen a
+plan and know the demo story's moments (the rename, the identity trap, the
+refused delete). The [glossary](docs/glossary.md) defines every term used
+here. The normative source of truth remains [SPEC.md](SPEC.md); where this
+document and the spec disagree, the spec wins.
+
+## 1. The system on one page
 
 ```
 YAML data + Python rules, in git
         │
-        │  git diff (raw A/M/D, rename detection OFF)        gitio.py
+        │  git diff — raw adds/modifies/deletes, rename detection OFF   (gitio.py)
         ▼
    compile_delta ──── mode selection ────┐
-        │  incremental                   │  full-refresh (any manifests/ change)
-        │  (delta files + derived views) │  materialize(new) ⋄ keyed differ
-        ▼                                ▼
-   Changeset = [state ops + annotations]                     ops.py
+        │  incremental:                  │  full-refresh (a rules file changed):
+        │  changed files + derived views │  rebuild from the tree, diff against
+        ▼                                ▼  the current state
+   Changeset  =  a list of operations + annotations                     (ops.py)
         │
-        │  five-phase ordering (design-time topological sort) order.py
+        │  five-phase ordering — fixed at design time                   (order.py)
         ▼
-   plan.json  =  ops + annotations + emitted Cypher          plan.py / emit.py
+   plan.json  =  operations + annotations + the emitted Cypher    (plan.py, emit.py)
         │
-        │  one transaction: CAS on (:_StagingMeta) + statements
+        │  one transaction: ledger check-and-move, then the statements
         ▼
-   Neo4j  (managed nodes: :_Staged {_key})                   db.py
+   Neo4j — managed nodes carry the :_Staged label and a _key property   (db.py)
 ```
 
-Correctness is a single equation, checked after every fixture commit and again
-at the database level:
+Everything rests on one equation, checked after every commit of the demo
+story — in both identity regimes, in memory, and again against a live
+database:
 
+```python
+apply_changeset(prev, compile_delta(prev, repo, old_ref, new_ref, delta)) \
+    == materialize(repo, new_ref)
 ```
-apply_changeset(state_{n-1}, compile_delta(prev, repo, ref_{n-1}, ref_n, delta))
-    == materialize(repo, ref_n)
-```
 
-The incremental compiler (the local train) must land where the from-scratch
-rebuild (the express) lands, at every station. No expected graph state is ever
-hand-written; the fixture files plus the oracle do the judging.
+In words: **taking the shortcut must land exactly where the long way lands.**
+`materialize` is the long way — read the whole tree at a commit, apply all
+the rules, produce the complete graph. `compile_delta` is the shortcut —
+look only at what changed. The shortcut is the product; the long way is the
+judge. We call the long way **the oracle**, and no expected result in the
+test suite is ever written by hand: the files and the oracle do the judging.
 
----
+Three design commitments follow from that equation, and the rest of this
+document keeps returning to them:
 
-## 1. The state model (`model.py`)
+- **State is a value.** A graph snapshot is a plain, frozen, comparable
+  value; "correct" literally means `==`.
+- **Everything is derived.** Labels, edges, pending obligations — all
+  recomputed from (tree, state) rather than stored, so no bookkeeping can
+  drift.
+- **Loud by default.** Anything ambiguous or destructive stops the compile
+  with a named error; softer behavior must be written into a manifest.
+
+## 2. The state model (`model.py`)
 
 ```python
 Scalar = str | int | float | bool
 Key    = str
-Edge   = tuple[Key, str, Key]          # (src_key, REL_TYPE, dst_key)
+Edge   = tuple[Key, str, Key]          # (source key, RELATIONSHIP_TYPE, target key)
 
 @dataclass(frozen=True)
 class NodeRecord:
-    labels: frozenset[str]             # derived adjectives, never identity
-    props:  dict[str, Scalar]          # the totality of the file's fields
+    labels: frozenset[str]             # derived adjectives — never identity
+    props:  dict[str, Scalar]          # the file's fields, all of them
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -61,386 +76,421 @@ class Snapshot:
     edges: frozenset[Edge]
 ```
 
-Three decisions carry most of the design:
+Three decisions here carry most of the design:
 
-- **One global key namespace.** `Key = str`, no `(dataset, key)` tuples. The
-  same key proposed for one file by several manifests is one node with stacked
-  labels (fixture D1). The same key from *different* files would be a silent
-  merge in the `nodes` dict — so it is a loud `DUPLICATE_KEY` compile error
-  instead (fixture B4). Authors who want namespacing prefix their ids.
-- **Every YAML field is a property, including reference fields** like `team`
-  and `mentor`. Edges are *views over props*. Because the raw datum is
-  retained, the pending index and the reverse candidate index can be recomputed
-  from state alone (§4 below) — state can never drift from its own bookkeeping,
-  because there is no bookkeeping to drift.
+- **One global key namespace.** A key is just a string — no `(dataset, key)`
+  pairs. If several manifests match the *same file* and agree on the key,
+  that's one node with stacked labels (demo commit D1). If two *different
+  files* produce the same key, that would be a silent merge inside the
+  `nodes` dict — so it's a loud `DUPLICATE_KEY` error instead (demo branch
+  b4). Authors who want namespacing prefix their ids.
+- **Every field is a property, including reference fields** like `team` and
+  `mentor`. Edges are *views over properties*. Keeping the raw datum on the
+  node is what lets the compiler re-derive "which obligations are still
+  open" from state alone (§6), and keeps the author's file the honest
+  record.
 - **Snapshots are values.** Frozen, compared with `==`. `materialize` and
-  `apply_changeset` are two producers of the same type; the oracle invariant is
-  literally value equality.
+  `apply_changeset` are just two producers of the same type.
 
-## 2. Rules: manifests (`manifest.py`, `loader.py`)
+## 3. Rules: manifests (`manifest.py`, `loader.py`)
 
-A manifest is a Python class staged *inside the data repository*:
+A manifest is a small Python class committed *inside the data repository*:
 
 ```python
 class People(NodeManifest):
     label = "Person"
     identity = FieldIdentity("id")
-    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer")]
+    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams",
+                      on_missing="defer")]
 
-    def matches(self, ctx):                      # ctx: FileContext
+    def matches(self, ctx):                      # ctx is a FileContext
         return ctx.path.startswith("people/") or "email" in ctx.data()
 ```
 
-- `FileContext(path, text)` is the only lens rule code gets: `ctx.path` and
-  `ctx.data()` (parsed, validated, cached). `data()` enforces the input
-  discipline (SPEC §1.3): flat string-keyed mapping, scalar values only, the
-  reserved `_key` refused — violations become `PARSE_ERROR`.
-- **Identity strategies**: `FieldIdentity(field)` (key = a field inside the
-  file; survives renames, but editing the field re-keys the node) and
-  `PathIdentity()` (key = the tree path; rename = delete+create). The
-  **unanimity rule**: every matching manifest that proposes an identity must
-  yield the same key, or the compile fails `IDENTITY_CONFLICT` naming the file
-  and all strategies. Zero proposals fall to the repo default, `PathIdentity`.
-  There is no precedence ordering anywhere.
-- **Framework defaults are loud** (SPEC §0.1): `EdgeRule.on_missing="fail"`,
-  `NodeManifest.on_delete="block"`. The fixture's quiet policies (`defer`,
-  `cascade`) are always written explicitly in the manifest.
-- **Loading is from the git tree, never the working directory**
-  (`loader.load_manifests(repo, ref)`): blob text is exec'd into an isolated
-  module namespace, `NodeManifest` subclasses are collected in sorted-path,
-  then definition order. This is load-bearing: the e2-block branch gives the
-  same file delta a different meaning purely through rule content at the target
-  commit, and F1/F2 are commits that touch *only* rules.
-- **R-purity** (SPEC §2): predicates, identity strategies, and edge logic are
-  pure functions of FileContext. Enforced by review, not machinery, in v0.
-  Manifest code runs with the compiler's privileges — v0's security posture is
-  single-author repos, compiles inside the container (SPEC §2).
+What rule code gets to see is deliberately tiny: a `FileContext` — the
+file's repo-relative `path`, its parsed `data()`, its `raw()` bytes, and two
+tree-level queries (`exists`, `children`) for predicates on structure.
+Every read is of one git tree. **The purity rule (SPEC §2):** predicates,
+identity strategies, and edge logic are pure functions of that context — no
+filesystem, no clock, no network, no randomness. Enforced by review, not
+machinery, in v0.
 
-## 3. The IR (`ops.py`, `order.py`)
+The pieces of a manifest:
 
-Seven **state ops** — one elementary move per degree of freedom:
+- **The predicate** (`matches`) decides which files are this manifest's
+  business, by path, by content, or both. Predicates stack: one file can
+  match several manifests and carries every matching label.
+- **Identity** is a declared strategy: `FieldIdentity("id")` (the key lives
+  inside the file; renames are free, but editing the field re-keys the
+  node) or `PathIdentity()` (the key is the path; zero configuration, but a
+  rename is a delete plus a create). **The unanimity rule:** all proposals
+  for one file must agree or the compile fails naming everyone involved;
+  zero proposals fall back to the repo-wide default, `PathIdentity`. There
+  is no precedence ordering anywhere — ambiguity is never resolved by
+  position.
+- **Edge rules** declare which fields are references, and with what policy.
+  The framework defaults are the loud ones — `on_missing="fail"`,
+  `on_delete="block"` — so the demo's gentler choices (`defer`, `cascade`)
+  are always visible lines in its manifests.
+- **`data()` enforces the input discipline** (SPEC §1.3): a flat mapping
+  with string field names and scalar values; lists, nested maps, nulls,
+  non-finite floats, and the reserved `_key` field are all `PARSE_ERROR`.
+  Loud beats lossy.
+
+**Loading is from the git tree of the commit being compiled — never your
+checkout** (`loader.load_manifests`). Blob text is executed in an isolated
+module namespace and `NodeManifest` subclasses are collected in sorted-path
+order. This is load-bearing, not a nicety: the demo's `e2-block` branch
+gives the *same file deletion* a different outcome purely through rule
+content at the target commit, and the F commits are rules-only changes.
+The flip side: manifest code runs with the compiler's privileges, which is
+why v0 calls itself a single-author tool and runs compiles inside the
+container.
+
+## 4. The instruction set (`ops.py`, `order.py`)
+
+A compile produces a **changeset**: a plain list of operations. Seven
+*state operations* — one elementary move per degree of freedom of the state
+model:
 
 ```python
-CreateNode(key, labels, props)   DeleteNode(key)
-SetProps(key, set, unset)        # delta in BOTH directions (D2 forces unset)
-AddLabel(key, label)             RemoveLabel(key, label)
-CreateEdge(src, type, dst)       DeleteEdge(src, type, dst)
+CreateNode(key, labels, props)    DeleteNode(key)
+SetProps(key, set, unset)         # both directions: write fields, remove fields
+AddLabel(key, label)              RemoveLabel(key, label)
+CreateEdge(src, type, dst)        DeleteEdge(src, type, dst)
 ```
 
-Three **annotation ops** — no state change, no Cypher:
+and three *annotations*, which change nothing and emit no Cypher but make
+the plan honest to read:
 
 ```python
-PendingEdge(src_key, type, dst_key_ref)   # visible deferred obligation (A2)
-CompileWarning(code, subject, detail)     # loud, non-blocking (B2)
-CompileError(code, subject, detail)       # any present -> plan unappliable
+PendingEdge(src, type, dst_ref)   # a visible deferred obligation
+CompileWarning(code, subject, detail)   # loud but non-blocking (the rekey warning)
+CompileError(code, subject, detail)     # any present -> the plan cannot be applied
 ```
 
-A `Changeset` is a plain `list[Op]` — unordered facts straight from compile.
-**Exclusivity** holds by construction (asserted over every fixture changeset in
-`tests/test_ir_and_ordering.py`): per key, exactly one of {CreateNode |
-DeleteNode | mutations | nothing}; edge ops arise from disjoint set
-differences. **Completeness**: any Snapshot→Snapshot transition is expressible
-— the constructive proof is `diff_snapshots` itself.
+Worth noticing:
 
-Policies live in **compile, not ops**: `cascade` expands to explicit
-`DeleteEdge`+`DeleteNode` in the plan; `block` replaces the delete with a
-`BLOCKED_DELETE` error listing the dependent edges. An op never carries policy.
+- `SetProps` carries an `unset` list because properties can *leave* a file
+  (demo commit D2 removes `employee_no`); a props-only update op cannot
+  express that, and the oracle equation fails without it.
+- Label operations are first-class, not property tricks, because labels are
+  derived adjectives with their own Cypher syntax, and D1/D2 flip them
+  independently of everything else.
+- Policies live in *compile*, never in ops: a cascade is expanded into
+  explicit `DeleteEdge`s in the plan you review; a block becomes a
+  `BLOCKED_DELETE` error listing the dependent edges. No operation carries
+  hidden behavior.
+- Per key, a changeset contains exactly one of {create | delete |
+  mutations | nothing} — asserted over every demo changeset, not assumed.
+- The keyed differ (§6) is a constructive proof that these seven ops can
+  express *any* snapshot-to-snapshot transition.
 
-### Ordering: five phases, no runtime DAG
+### Ordering: five phases, no runtime dependency graph
+
+Every plan executes in a fixed order:
 
 ```
-P1 CreateNode → P2 SetProps/AddLabel/RemoveLabel → P3 CreateEdge
-→ P4 DeleteEdge → P5 DeleteNode
+P1 create nodes → P2 set props / flip labels → P3 create edges
+→ P4 delete edges → P5 delete nodes
 ```
 
-Ops carry *existence preconditions*, never *data-value dependencies* — no op
-consumes another op's output. Existence stratifies exactly by op type, so the
-five phases are a **topological sort performed at design time on five types**,
-instead of at runtime on N ops. (Terraform walks a DAG per plan because its
-resources pass values to each other; we proved once what it must re-derive
-every run.) Within a phase, ops sort lexicographically by their canonical
-serialized form — a total, iteration-order-immune tiebreak — so plans are
-deterministic to the byte.
+Why this works with no per-plan analysis: our operations have *existence
+preconditions* ("both endpoints must exist") but never *data dependencies*
+("use the id that operation produced") — no op consumes another op's
+output. Existence needs stratify exactly by operation type, so the
+topological sort was done **once, at design time, on five types** rather
+than at runtime on every plan. Terraform has to walk a dependency graph per
+plan because its resources pass values to each other; we proved once what
+it re-derives every run. The tripwire is named in `order.py`: the first
+future op that consumes another op's output (database-generated ids,
+computed cross-record fields) ends this regime, and then you hire the DAG
+walker.
 
-**Tripwire** (documented in `order.py`): the first future op that consumes
-another op's output — DB-generated IDs, computed cross-record fields — ends
-this regime; hire the DAG walker.
+Within each phase, operations sort by their canonical serialized form — a
+total, iteration-order-proof tiebreak — so plans are deterministic to the
+byte.
 
-## 4. Compilation (`compile.py`)
+## 5. The oracle: `materialize` (`compile.py`)
 
-### Shared machinery
+The from-scratch compiler, and the definition of correctness. For one
+commit: load the manifests from its tree, evaluate every candidate data
+file (anything matching `.yaml/.yml/.json` outside `manifests/` — all other
+files are invisible, so a stray README can't detonate a path predicate),
+and for each file derive its **facts**: matched manifests, stacked labels,
+unanimous key, properties. Then resolve every edge:
 
-- `FileFacts` — what one data file contributes: `path`, unanimous `key`,
-  stacked `labels`, `props`, and the matched manifests (edge rules and delete
-  policy live there). Produced by `_facts_for(manifests, ctx)`, a pure
-  function used by every compile mode.
-- `_EdgeResolver` — resolution context for one target tree: the
-  dataset→labels map for declared-rule gating, plus cached identity resolution
-  of auto-hydration target files (`facts_at(path)` — one file read; pure).
-- `_resolve_edges(facts, nodes_view, resolver)` — SPEC §1.1 verbatim:
-  - **Declared rules**: the field value is a KEY; it resolves iff a node with
-    that key exists in the view AND carries the target dataset's label —
-    global keys must not cross-stitch types. Unresolved → `PendingEdge`
-    (defer) or `DANGLING_REF` (fail).
-  - **Auto-hydration**: the field value is a PATH-LIKE string (`PATH_REF_RE`);
-    it resolves iff that path is a data file in the new tree *and* that file is
-    a node; the edge target key comes from identity resolution on the target's
-    own FileContext, and the type from `canon(field)` (mentor → MENTOR,
-    reportsTo → REPORTS_TO, works-with → WORKS_WITH; frozen forever).
-    Unresolved → inert prop, no obligation — the compiler doesn't gamble on
-    guesses it cannot verify against the tree.
+- **Declared references** (SPEC §1.1): the field value is a KEY, and it
+  resolves only against a node *of the target dataset* — the resolution is
+  gated on the target's label, so a global key of the wrong kind can never
+  cross-stitch datasets together.
+- **Auto-hydration**: a field value that looks like a repo path resolves
+  only if that exact path is a data file *in this tree* and that file is a
+  node; the edge's target key comes from running identity resolution on the
+  target's own file, and its type from canonicalizing the field name
+  (`mentor` → `MENTOR`, `reportsTo` → `REPORTS_TO` — one fixed mapping,
+  frozen forever). Anything unresolved stays inert data: the compiler
+  doesn't gamble on guesses it can't verify against the tree.
 
-### `materialize(repo, ref) -> Snapshot` — the oracle
+Errors — parse failures, identity conflicts, missing identity fields,
+duplicate keys, dangling `fail`-policy references, broken manifests — are
+collected (not first-one-wins) and raised together as `CompileFailed`.
+Pure: `(repo, ref)` fully determine the output. `materialize` is also the
+engine behind cold starts (`gse apply --init`) and full-refresh mode.
 
-Full walk: load manifests at ref, evaluate every candidate data file to
-FileFacts (collecting errors rather than fail-fast), detect cross-file key
-collisions in the very dict a silent merge would corrupt, then resolve all
-edges. Raises `CompileFailed` (carrying sorted `CompileError` ops) for a tree
-that cannot compile. Pure: `(repo, ref)` fully determine the output — also the
-full-refresh engine and the cold-start path.
+## 6. The product: `compile_delta` (`compile.py`)
 
-### `compile_delta(prev, repo, old_ref, new_ref, delta) -> Changeset`
+The incremental compiler — "the system under test", as the test suite
+calls it. First, **mode selection** (SPEC §3.3): an empty diff returns an
+empty changeset; any change under `manifests/` (or a cold compile with no
+old commit) routes to **full-refresh mode**; everything else compiles
+incrementally. That split buys a guarantee the incremental path leans on:
+in incremental mode, the manifests are identical at both commits, so they
+are loaded once.
 
-**Mode selection** (SPEC §3.3): an empty delta returns `[]`; any `manifests/`
-path in the delta — or a cold compile with `old_ref=None` — routes to
-full-refresh; everything else compiles incrementally. In incremental mode the
-manifests are therefore guaranteed identical at both refs and are loaded once,
-from `new_ref`.
+**Full-refresh mode** is honest about what a rules change means: any file's
+meaning may have changed, so run the oracle at the new commit and let the
+keyed differ emit the minimal delta against the current state — demo commit
+F1 (a new manifest, zero data changes) compiles to exactly two `AddLabel`
+operations this way. One refusal lives here: if a manifest present at both
+commits *changed its identity strategy*, every node in that dataset would
+re-key, and v0 stops with `REIDENTIFICATION_UNSUPPORTED` rather than
+perform silent surgery (demo commit F2; the intended semantics are pinned
+as expected-failure tests).
 
-**Full-refresh mode**: if an identity strategy changed on a manifest present at
-both refs (compared by qualname), v0 refuses with
-`REIDENTIFICATION_UNSUPPORTED` (F2) — the strict-xfail oracle test documents
-the target semantics. Otherwise: `materialize(new_ref)`, and the keyed differ
-emits the minimal delta against `prev` (F1: two `AddLabel` ops from a
-rules-only commit). A `CompileFailed` from materialize converts to in-band
-errors (this is how the b3-conflict branch reports `IDENTITY_CONFLICT`).
+**Incremental mode** is a pipeline of six steps:
 
-**Incremental mode**, step by step:
+1. **Keyed reconciliation.** For every modified or deleted file, compute
+   the OLD key by running identity resolution on the file's *old content*;
+   for added and modified files, the NEW key from the new content. Then
+   reconcile per *key*, not per path. This one move is what makes the demo's
+   B phase fall out naturally: a rename (delete+add, same `id`) meets
+   itself on the key and compiles to nothing; an in-place `id` edit
+   splits into destroy-plus-create and picks up the loud
+   `REIDENTIFICATION` warning. Old *property values* for updates come from
+   the previous state — the ledger is authoritative — never from re-parsing
+   old blobs.
+2. **Duplicate-key detection.** A new key colliding with another delta file,
+   or with an untouched file's key, is `DUPLICATE_KEY` — including the one
+   tree scan it takes to *name* the other claimant (error path only).
+3. **Node operations.** Surviving keys diff against their previous record
+   (property sets/unsets, label flips); new keys become `CreateNode`;
+   vacated keys expand by policy — dependent incoming edges either block
+   the delete or cascade as explicit `DeleteEdge`s, and a node's own
+   outgoing edges always follow it.
+4. **Edge reconciliation for changed nodes.** Each arriving node's full
+   outgoing edge set is recomputed against the *effective view* (previous
+   state minus everything withdrawn, plus everything arriving) and diffed
+   against its previous edges. A name-only change yields zero edge ops; a
+   repointed reference yields exactly one delete and one create.
+5. **The derived views** (SPEC §1.2) — the step that earns the oracle
+   equation. Nodes whose files are *not* in the diff can still be affected:
+   their deferred target may have just arrived (A3), their path-reference
+   may finally resolve (C3), their target may have re-keyed or lost the
+   label that made the reference valid, their `fail`-policy reference may
+   have just gone dangling. So every untouched file is re-evaluated against
+   the new tree (one cached parse per file) and its desired edge set is
+   diffed exactly like an arriving node's. Nothing is stored between
+   compiles — these views are recomputed from scratch each time, which is
+   why they cannot drift.
+6. **Assembly.** Deterministic order throughout (every loop sorted), edge
+   ops deduplicated, and one rule with teeth: **a changeset containing an
+   error carries no state operations at all.** There is no such thing as a
+   partially-appliable failed plan.
 
-1. **Keyed reconciliation.** For every M/D entry, the OLD key comes from
-   identity resolution on the file's *old content* (delta files only — cheap);
-   for A/M, the NEW key from new content. Old and new sides then meet per KEY,
-   not per path — which is why B1's rename (D+A, same `id`) compiles to
-   *nothing* under FieldIdentity, and why an M whose keys differ compiles to
-   destroy+create plus a loud `REIDENTIFICATION` warning (B2). Old PROPS for
-   SetProps come from `prev` — **the ledger is authoritative** — never from
-   re-parsing the old blob.
-2. **Duplicate keys** (B4): collisions between two delta files, or between a
-   delta file and an unchanged claimant (`key ∈ prev.nodes` but not vacated by
-   this delta). Naming the other claimant costs one tree scan — error path
-   only.
-3. **Node ops.** Arriving keys diff against `prev` (SetProps/label flips for
-   survivors, CreateNode for new keys). Vacated keys expand by policy:
-   dependent incoming edges (those whose source survives this changeset)
-   either block the delete or cascade as explicit DeleteEdges; a node's own
-   outgoing edges always follow the node.
-4. **Edge reconciliation.** Each arriving node's full outgoing edge set is
-   recomputed against the *effective view* (prev − vacated + arriving) and
-   diffed against its previous outgoing edges — A4 yields no edge ops, C4
-   yields exactly one delete and one create.
-5. **Derived views** (SPEC §1.2) — the commutation-forcers, recomputed each
-   compile, never stored. Every untouched file is re-evaluated against the
-   new tree (one cached parse per file; manifests are identical at both refs
-   in this mode) and its full desired outgoing edge set is recomputed against
-   the effective view, then diffed against its previous edges — the same
-   treatment arriving nodes get. This subsumes the pending index (A3: a
-   deferred obligation's target arrives → CreateEdge) and the reverse
-   candidate index (C3: an unresolved path-like prop starts resolving →
-   CreateEdge), *and* their inverses, which an adversarial audit proved
-   necessary: an edge is **dropped** when its target is re-keyed or loses the
-   gating label, the obligation visibly reopens as a PendingEdge, and a
-   fail-policy reference whose target vacated refuses the compile exactly as
-   the oracle does. (An earlier draft derived "which rules govern this node"
-   from its labels alone; that is unsound — labels are not injective to
-   manifests — so predicates are re-run on real FileContexts.)
-6. **Assembly.** An erroring changeset carries *no state ops* — there is no
-   partial plan to mis-apply. Every loop iterates in sorted order; edge ops
-   are deduped; output order is deterministic.
+### The other two functions
 
-### `apply_changeset(prev, cs) -> Snapshot` — the fold with teeth
+`apply_changeset(prev, changeset)` is the pure fold that advances a
+snapshot — and it is deliberately strict: creating a key that exists,
+unsetting a property that isn't there, deleting a node that still has
+edges — any violated precondition raises, because a violation is a
+*compiler* bug, and this strictness is what gives the oracle tests teeth.
 
-Refuses changesets containing errors (`PlanUnappliable`), applies state ops in
-phase order, and checks every existence precondition (create of an existing
-key, unset of an absent prop, delete leaving dangling edges…) — a violation is
-a *compiler* bug, and the fold raising loudly is what makes the oracle tests
-able to catch it.
+`diff_snapshots(prev, new)` is the keyed differ: create what's only in
+`new`, fix the overlap, delete what's only in `prev`. It's simultaneously
+the full-refresh engine, the cold-start plan builder, and the constructive
+proof that the seven ops are complete.
 
-### `diff_snapshots(prev, new) -> list[Op]` — the keyed differ
+## 7. Plans and Cypher (`plan.py`, `emit.py`)
 
-v1's two-snapshot diff, alive and well: create B-only nodes, fix overlap
-props/labels, create B-only edges, delete A-only edges, delete A-only nodes.
-It is simultaneously the full-refresh engine, the cold-start plan builder, and
-the constructive completeness proof for the IR.
+`build_plan(repo, from_ref, to_ref)` packages a compile: previous state =
+`materialize(from_ref)` (legitimate *because* of the oracle equation —
+the ledger state at a commit and the rebuild of that commit are the same
+value), then `compile_delta` over the whole range. Multi-commit ranges are
+the expected production pattern, and the suite proves **squash ≡ fold**:
+planning A0→D2 in one bite, folding the sixteen per-commit plans, and
+rebuilding from scratch all land on the same snapshot.
 
-## 5. Plans and emission (`plan.py`, `emit.py`)
+`plan.json` is the reviewable artifact: format version, the two commit ids,
+operations in execution order, annotations, and the emitted Cypher
+statements — all sorted, all byte-deterministic. The golden files under
+`tests/golden/` pin complete serialized plans, so the wire format and the
+Cypher text can't drift unreviewed.
 
-`build_plan(repo, from_ref, to_ref)` compiles a range: `prev =
-materialize(from_ref)` (legitimate because the oracle invariant makes the
-ledger state at a ref and the full rebuild the same value), then
-`compile_delta` over the raw range delta. Multi-commit ranges are the
-production usage pattern and are tested (**squash ≡ fold**, SPEC §8): the plan
-for A0→D2 applied from empty equals the fold of per-commit plans equals
-`materialize(D2)` — over both an incremental and a manifest-touching range.
-
-`plan.json` is byte-deterministic and self-contained: format version, refs,
-ops in five-phase order, sorted annotations, and the emitted Cypher — so one
-golden file pins the IR *and* the §6 harness contract at once. Golden files in
-`tests/golden/` are regenerated only by `tools/regen_goldens.py`; regenerating
-is a reviewed act, like editing a fixture.
-
-Emission is deliberately the dumbest code in the repo. Managed nodes are
-addressed uniformly as `(n:_Staged {_key: $key})`:
+Emission is deliberately the dumbest code in the repository. Managed nodes
+are addressed uniformly as `(n:_Staged {_key: $key})`:
 
 ```
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
-             SET n:{L1}:{L2}...
-SetProps   : MATCH … SET n += $set            / MATCH … REMOVE n.{p1}, n.{p2}
-AddLabel   : MATCH … SET n:{L}                RemoveLabel: MATCH … REMOVE n:{L}
-CreateEdge : MATCH (a…), (b…) MERGE (a)-[:{T}]->(b)
-DeleteEdge : MATCH (a…)-[r:{T}]->(b…) DELETE r
-DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n      # never DETACH
+             SET n:{Label1}:{Label2}
+SetProps   : MATCH … SET n += $set     /     MATCH … REMOVE n.{p1}, n.{p2}
+AddLabel   : MATCH … SET n:{L}         RemoveLabel: MATCH … REMOVE n:{L}
+CreateEdge : MATCH (a…), (b…) MERGE (a)-[:{TYPE}]->(b)
+DeleteEdge : MATCH (a…)-[r:{TYPE}]->(b…) DELETE r
+DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n      ← never DETACH
 ```
 
-Values travel as parameters; only labels, relationship types, and REMOVEd
-property names are interpolated — bare when identifier-safe, backtick-quoted
-otherwise, refused (`EmitError`) only when empty, so legal data can never
-crash plan emission. One statement per op (SetProps: its SET and REMOVE halves)
-gives 1:1 error attribution. Portability: `SET n += $map` is the one dialect
-risk (fallback: per-property statements — a one-function swap); UNWIND
-batching is both the performance roadmap and the Neptune transaction-model
-path. openCypher-targeted, Neo4j-verified, Neptune-intended.
+Values always travel as query parameters. Only labels, relationship types,
+and REMOVEd property names are interpolated into the text — rendered bare
+when they're plain identifiers, backtick-quoted otherwise, refused only
+when empty — so legal data can never crash plan emission. One statement per
+operation keeps error attribution 1:1. Portability: `SET n += $map` is the
+one dialect risk (the fallback is per-property statements — a one-function
+swap); UNWIND batching is both the future performance path and the Neptune
+compatibility path. openCypher-targeted, Neo4j-verified, Neptune-intended.
 
-## 6. Apply: the ledger (`db.py`)
+## 8. Apply and the ledger (`db.py`)
 
-A singleton `(:_StagingMeta {applied_ref})` is the deployment ledger. Apply is
-one transaction:
+A single bookkeeping node, `(:_StagingMeta {applied_ref})`, records which
+commit the graph currently reflects. Applying a plan is one transaction:
 
-1. `MATCH (m:_StagingMeta) WHERE m.applied_ref = $from SET m.applied_ref = $to`
-   — update count ≠ 1 → `StalePlanError`, transaction aborted. A stale plan
-   *physically cannot fire*; there is no window between check and set.
-2. The plan's statements execute in phase order, each `consume()`d so a
+1. **Compare-and-swap the ledger**: `MATCH (m:_StagingMeta) WHERE
+   m.applied_ref = $from SET m.applied_ref = $to`. If that didn't update
+   exactly one row, the graph has moved since the plan was compiled —
+   abort. There is no window between checking and setting; a stale plan
+   physically cannot fire.
+2. **Run the statements** in phase order, each executed eagerly so a
    failure aborts at its own statement.
-3. Commit — graph and ledger move together, or neither moves.
+3. **Commit** — the graph and the ledger move together, or neither moves.
 
-`init_ledger` (= `gse apply --init <ref>`) bootstraps a cold start: the
-`_key`-uniqueness constraint on `:_Staged` (the only DB constraint the
-ordering contract assumes — created outside the transaction, as Neo4j
-requires), refusal if a ledger already exists, then meta + the
-materialize-emitted creates in one transaction.
+`gse apply --init <ref>` bootstraps a cold start: the one database
+constraint the design assumes (uniqueness of `_key` on `:_Staged` — created
+outside the transaction, as Neo4j requires), a refusal if a ledger already
+exists, then the ledger and the materialized graph in one transaction.
 
-**Foreign-data contract** (deliberately asymmetric): properties the compiler
-never wrote are *preserved and ignored* — `SET n += $set` merges, enrichment
-pipelines can cohabit. Foreign *edges* **block managed deletes loudly** —
-DeleteNode is plain `DELETE`, never `DETACH DELETE`, so an edge the compiler
-doesn't know about fails the transaction and rolls everything back: a free
-drift alarm.
+**The foreign-data contract** is deliberately asymmetric. Properties the
+compiler never wrote are *preserved and ignored* — updates merge (`SET n +=
+$set`), so enrichment pipelines can decorate managed nodes freely. But
+foreign *relationships* **block managed deletes loudly**: plans use plain
+`DELETE`, never `DETACH DELETE`, so an edge graphstage doesn't know about
+fails the transaction and rolls everything back. That failure is a feature —
+a free drift alarm telling you the graph and the repository have diverged.
 
-## 7. The test architecture
+## 9. How the testing works
 
-Four kinds of truth, kept deliberately distinct:
+Four kinds of truth, kept deliberately separate — the full guide is
+[tests/README.md](tests/README.md):
 
-- **Green facts** (`pytest -m diff`): what pygit2 actually reports for every
-  fixture commit — the ground the design stands on, including what git *cannot*
-  see (A4/B2/C4/D2 are all just "one modified file").
-- **The oracle** (`pytest -m compiler`): the headline invariant, one test per
-  mainline commit per identity regime, measured on Snapshot values. Nothing
-  hand-writes an expected graph.
-- **Hand-written goldens**, allowed in exactly three places (SPEC §8):
-  error/warning *content* (B2, B3, B4, E2), Cypher *text* (§6 templates +
-  golden plan files), and a few oracle spot-pins (A1, C1, D1 asserted
-  directly, so oracle bugs cannot hide behind agreeing-with-themselves).
-- **The database-level restatement** (`tests/test_apply_neo4j.py`, marked
-  `neo4j`; skips politely when the DB is down; **wipes the configured
-  database**): cold start equals materialize; the incremental chain equals
-  wipe-and-rebuild after every commit; CAS/stale/unappliable refusals; the
-  foreign-data contract.
+- **Facts about git** (`pytest -m diff`): what the diff layer actually
+  reports for every demo commit, including what git *cannot* see (a name
+  change, an identity change, an edge repoint, and a label change are all
+  just "one modified file" to git — everything that distinguishes them
+  lives in file content, which is where the compiler's job begins).
+- **The oracle** (`pytest -m compiler`): the headline equation after every
+  demo commit, in both identity regimes, on plain snapshot values.
+- **Hand-written goldens**, allowed in exactly three places: error and
+  warning *wording*, Cypher *text*, and three direct spot-checks (A1, C1,
+  D1) that keep the oracle from only ever agreeing with itself.
+- **The database restatement** (`pytest -m neo4j`): cold start equals
+  rebuild; the incremental chain equals wipe-and-rebuild after every
+  commit *in the database*; stale and broken plans are refused with full
+  rollback; both halves of the foreign-data contract hold. These wipe the
+  configured database and skip politely when none is reachable.
 
-The fixture repo is *code* (`tests/support/fixture_repo.py`, built by
-`tools/make_fixture.py`): every commit a complete tree snapshot, fixed
-author/timestamps, byte-reproducible SHAs, both Phase-B identity-regime
-variants differing in exactly one blob. The commits are the test plan.
+The demo repository itself is code (`tests/support/fixture_repo.py`):
+every commit declared as a complete file-tree snapshot, committed with
+fixed timestamps so the SHAs are byte-reproducible on any machine. The
+commits *are* the test plan — and the reason this documentation can quote
+real output.
 
-F2 (mass re-identification) is the one declared stretch: v0 refuses with
-`REIDENTIFICATION_UNSUPPORTED` (tested green), and the oracle-defined target
-semantics are pinned as **strict xfail** — the tests start failing the moment
-someone implements it, demanding the xfail be removed.
+## 10. What we learned the hard way
 
-## 8. Selling points
+After the first fully-green implementation, an adversarial audit — five
+independent reviewers hunting for oracle violations, each confirmed finding
+re-verified by a skeptic running reproductions — found **four real ways the
+incremental compiler could silently drift from the rebuild.** All four hid
+in the same place: nodes *outside* the diff, whose world changed around
+them (a target re-keyed, a gating label lost, a `fail`-policy target
+vacated, and rules leaking between manifests that shared a label). The
+shared root cause was an optimization that derived "which rules govern this
+untouched node" from stored state instead of re-evaluating its file.
 
-- **The oracle makes incrementality safe to optimize.** Every shortcut the
-  incremental compiler takes is proven equal to a from-scratch rebuild at
-  every fixture commit, in two identity regimes, in memory and against a live
-  database. Future optimizations (persisted indexes, scoped refresh) inherit
-  the same net.
-- **Identity is policy, not accident.** Renames, in-place key edits, and
-  conflicting proposals each have a *declared* outcome (empty plan, loud
-  destroy+create, compile failure) instead of an emergent one.
-- **Reviewable migrations.** A plan is a deterministic JSON artifact with the
-  Cypher inline; the human rendering reads like a diff. Two people compiling
-  the same range get byte-identical files.
-- **Derived everything.** Labels, edges, pending obligations, and reverse
-  candidates are all views over (tree, state). There is no sidecar store to
-  corrupt and no cache to invalidate in v0.
-- **Loud by default.** Unresolved references fail unless a rule says defer;
-  deletes block unless a rule says cascade; ambiguity (identity conflicts,
-  duplicate keys) never resolves by coin flip; foreign edges make deletes
-  fail. Quiet behavior is always a visible, versioned choice in a manifest.
-- **Design-time ordering.** Five phases replace a per-plan DAG walk, with the
-  regime's end condition named in the code.
-- **Schema and data share one commit log.** A rules change is a commit; the
-  compiler reads rules from the tree it compiles; `git log` answers "who
-  changed the graph, when, and why" for the schema too.
+The fix is §6 step 5 as described above — re-evaluate every untouched file
+against the new tree, every compile — and each finding became a permanent
+regression test (`tests/test_derived_views.py`). Two morals worth keeping:
+the oracle equation is the safety net that makes optimizations *provably*
+safe or provably wrong, nothing in between; and every cheaper approximation
+of the derived views that was tried broke on legal inputs. O(tree) per
+compile is the price of soundness in v0, exactly as SPEC §1.2 budgets it;
+persisted indexes are a future optimization to be adopted *behind* the
+oracle, not instead of it.
 
-## 9. Tradeoffs and known sharp edges
+## 11. Why this design — the selling points
 
-- **Re-keying a node with dependents refuses under the default `block`
-  policy.** A B2-style in-place key edit deletes the old node; if other nodes
-  hold edges into it and the manifest's `on_delete` is the default `block`,
-  the compile refuses — v0 chooses loud refusal over silent history surgery.
+- **Incrementality that's safe to optimize.** Every shortcut is proven
+  equal to a from-scratch rebuild at every commit of the story, in two
+  identity regimes, in memory and against a live database. Future
+  optimizations inherit the same net.
+- **Identity as policy, not accident.** Renames, in-place key edits, and
+  conflicting proposals each have a *declared* outcome — empty plan, loud
+  destroy-and-create, refusal — instead of an emergent one.
+- **Reviewable migrations.** A plan is a small deterministic artifact with
+  the Cypher inline; the human rendering reads like a diff; two people
+  compiling the same range get byte-identical files.
+- **Derived everything.** No sidecar stores, no caches to invalidate, no
+  bookkeeping that can lie. State is nodes and edges; everything else is
+  recomputed.
+- **Loud by default.** Ambiguity and destruction are plan-time errors that
+  name the files involved; quiet behavior is always a visible, versioned
+  choice in a manifest; even at the database, foreign edges make deletes
+  fail rather than letting drift pass silently.
+- **One commit log for schema and data.** The rules travel with the data
+  they govern, the compiler reads rules from the commit it compiles, and
+  `git log` answers "who changed the graph, when, and why" for both.
+- **Design-time ordering.** Five fixed phases replace a per-plan dependency
+  walk, with the regime's end condition named in the code.
+
+## 12. Tradeoffs and sharp edges, in the open
+
+- **Re-keying a node that others point at refuses under the default
+  policy.** An in-place key edit deletes the old node; if other nodes hold
+  edges into it and its manifest's `on_delete` is the default `block`, the
+  compile refuses. v0 chooses loud refusal over silent history surgery.
   Under an explicit `cascade`, incoming references from untouched files
-  re-point to the new key correctly (regression-tested in
-  `tests/test_derived_views.py`). (On the fixture main line neither fires —
-  B2 happens before carol's mentor edge exists.)
-- **Derived views re-evaluate every untouched file per compile.** The
-  incremental compiler parses each data file at most once per compile (cached
-  in the resolver) to recompute untouched nodes' desired edges — O(tree) ≈
-  O(state), exactly the price SPEC §1.2 declares for v0. The payoff is
-  soundness: the adversarial audit showed that every cheaper approximation
-  tried (derive rules by label, trust `prev.edges`, only ever add) breaks the
-  oracle invariant on legal inputs. Persisted incremental indexes are adopted
-  only when profiling demands, with the oracle as the net.
-- **`materialize(from_ref)` as the plan baseline** re-walks the from-tree per
-  plan instead of consulting a stored state. Correct by the oracle invariant,
-  O(tree) per plan; a persisted ledger snapshot is an optimization the CAS
-  design already accommodates.
-- **Manifest exec is trusted.** Rule code runs with the compiler's privileges;
-  v0 is for single-author repos, run inside the container. Multi-tenant
-  sandboxing is roadmap, not a promise (SPEC §2).
-- **Scalars only; no edge properties; no parallel duplicate edges.** Declared
-  boundaries (SPEC §1), enforced loudly. Edge properties arrive via
-  reification collapse, later.
-- **Single-writer ledger.** The CAS serializes appliers but there is no lease;
-  two concurrent applies race benignly (one loses with `StalePlanError`).
-- **Merge commits are out of scope** — the fixture history is linear; `gse
-  plan` ranges assume first-parent-style linearity (SPEC §12).
+  re-point correctly (regression-tested).
+- **Untouched files are re-evaluated every compile.** O(tree) per compile —
+  one cached parse per file — is the declared v0 price of the soundness
+  story in §10. Persisted incremental indexes come later, behind the
+  oracle.
+- **`materialize(from_ref)` is the plan baseline.** Correct by the oracle
+  equation, O(tree) per plan; a persisted ledger snapshot is an
+  optimization the CAS design already accommodates.
+- **Manifest code is trusted.** It executes with the compiler's privileges;
+  v0 is a single-author tool, run inside the container. Multi-tenant
+  sandboxing is roadmap, not a promise.
+- **Scalars only; no edge properties; no parallel duplicate edges.**
+  Declared boundaries, enforced loudly at parse time rather than serialized
+  lossily. Edge properties arrive later via reification.
+- **Single-writer ledger.** The CAS serializes appliers; two concurrent
+  applies race benignly — one loses, loudly.
+- **Linear history.** Merge commits are out of scope in v0; ranges assume
+  the demo's kind of linear story.
 
-## 10. Next steps
+## 13. Next steps, in rough order of leverage
 
-In rough order of leverage:
-
-1. **Real F2**: mass re-identification via explicit migration tooling — a
-   Terraform `moved`-block analog for identity strategy changes, turning the
-   refusal into a reviewed rename map. The strict-xfail tests are already
-   waiting.
-2. **Incoming-edge re-pointing on re-key** (the §9 sharp edge), which real F2
-   subsumes.
-3. **Scoped full-refresh**: recompute only datasets whose manifests changed.
-4. **Persisted incremental indexes** for pending/reverse lookups, behind the
-   oracle net, when profiling demands.
+1. **Real re-identification (F2)**: an explicit migration file — a
+   Terraform-`moved` analog for identity changes — turning today's refusal
+   into a reviewed rename map. The expected-failure tests are already
+   waiting to flip.
+2. **Incoming-edge re-pointing under `block`** — subsumed by (1).
+3. **Scoped full-refresh**: recompute only the datasets whose manifests
+   changed.
+4. **Persisted incremental indexes** for the derived views, behind the
+   oracle, when profiling demands them.
 5. **UNWIND batching** in emit — the performance path and the Neptune
-   compatibility path in one.
-6. **Streaming**: both batch and streaming reduce to "a sequence of tree
-   states"; a Flink-style source is a producer of (old_ref, new_ref) pairs.
+   transaction-model path in one change.
+6. **Streaming**: batch and streaming both reduce to "a sequence of tree
+   states"; a stream source is a producer of (old_ref, new_ref) pairs.
 7. **Key namespacing conventions** and prefix tooling for multi-dataset
-   FieldIdentity repos.
+   field-identity repositories.
 8. **Merge-commit semantics** and `plan` ref sugar (`gse plan HEAD~3..HEAD`).
