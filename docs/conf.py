@@ -31,6 +31,7 @@ extensions = [
     "myst_parser",
     "sphinx.ext.autodoc",
     "sphinx.ext.viewcode",
+    "sphinx.ext.githubpages",  # writes .nojekyll into the output
 ]
 
 # The landing page lives under docs/; everything else is the repo's own
@@ -64,6 +65,11 @@ autodoc_default_options = {
     "undoc-members": True,
     "show-inheritance": True,
 }
+
+# The master doc renders at docs/index.html, not at the output root; this
+# copies docs/_extra/index.html (a relative redirect) into the root so the
+# bare site URL resolves. Paths are relative to this conf.py's directory.
+html_extra_path = ["_extra"]
 
 html_theme = "furo"
 html_title = f"graphstage {release}"
