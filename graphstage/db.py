@@ -1,0 +1,142 @@
+"""The database side: settings, the ledger, and transactional apply. (SPEC §7.)
+
+The ledger is a singleton `(:_StagingMeta {applied_ref})`. Apply is one
+transaction:
+
+1. Compare-and-swap: `MATCH (m:_StagingMeta) WHERE m.applied_ref = $from
+   SET m.applied_ref = $to` — update count != 1 -> abort. A stale plan
+   physically cannot fire.
+2. Execute the plan's statements in phase order.
+3. Commit — graph and ledger move together, or neither moves.
+
+Foreign-data contract: properties the compiler never wrote are preserved and
+ignored (SetProps is `SET n += $set`); foreign EDGES block managed deletes
+loudly (DeleteNode is plain DELETE, never DETACH). The asymmetry is
+intentional and documented.
+
+Settings come from .env / the environment (LOCAL_NEO4J_URI / _USER /
+_PASSWORD). Inside a container, "localhost" means the container itself, so a
+local-host URI is rewritten to Docker's host alias.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+from dotenv import load_dotenv
+
+from .plan import Plan, build_init_plan
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
+DOCKER_HOST_ALIAS = "host.docker.internal"
+
+
+@dataclass(frozen=True)
+class Neo4jSettings:
+    uri: str
+    user: str
+    password: str
+    rewritten: bool  # True when the host was swapped for Docker's alias
+
+
+def in_container() -> bool:
+    return os.environ.get("IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
+
+
+def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings:
+    """Read Neo4j settings from the environment, falling back to `env_file`
+    (or ./.env). Real environment variables win over the file."""
+    load_dotenv(env_file or Path.cwd() / ".env")
+    uri = os.environ.get("LOCAL_NEO4J_URI", "neo4j://127.0.0.1:7687")
+    user = os.environ.get("LOCAL_NEO4J_USER", "neo4j")
+    password = os.environ.get("LOCAL_NEO4J_PASSWORD", "")
+
+    rewritten = False
+    parts = urlsplit(uri)
+    if in_container() and parts.hostname in LOCAL_HOSTS:
+        netloc = f"{DOCKER_HOST_ALIAS}:{parts.port or 7687}"
+        uri = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        rewritten = True
+
+    return Neo4jSettings(uri=uri, user=user, password=password, rewritten=rewritten)
+
+
+def _run_statements(tx, plan: Plan) -> None:
+    from .emit import emit
+    from .order import order_state_ops
+
+    for statement in emit(order_state_ops(plan.changeset)):
+        # consume() forces server-side execution NOW, so a failing statement
+        # (e.g. plain DELETE hitting a foreign edge) aborts this transaction
+        # with 1:1 error attribution instead of surfacing at commit.
+        tx.run(statement.cypher, statement.params).consume()
+
+
+def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
+    """`gse apply --init <ref>`: bootstrap the ledger / cold start.
+
+    Creates the `_key`-uniqueness constraint on :_Staged (the ONLY database
+    constraint the ordering contract assumes, SPEC §5), then in one
+    transaction: refuses if a ledger already exists, creates the
+    (:_StagingMeta) singleton stamped with applied_ref = <sha of ref>, and
+    replays the cold-start plan (materialize + emit-all). Returns the plan
+    it applied."""
+    from .errors import LedgerError
+
+    plan = build_init_plan(repo, ref)  # raises CompileFailed on a broken tree
+    with driver.session(database=database) as session:
+        # Schema operations cannot share a transaction with data operations.
+        session.run(
+            "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
+            "FOR (n:_Staged) REQUIRE n._key IS UNIQUE"
+        ).consume()
+        with session.begin_transaction() as tx:
+            existing = tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]
+            if existing:
+                raise LedgerError(
+                    "a (:_StagingMeta) ledger already exists; refusing to re-init "
+                    "(wipe the database first if a cold start is really what you want)"
+                )
+            tx.run("CREATE (m:_StagingMeta {applied_ref: $ref})", {"ref": plan.to_ref}).consume()
+            _run_statements(tx, plan)
+            tx.commit()
+    return plan
+
+
+def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
+    """One transaction, per SPEC §7:
+
+    1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref;
+       update count != 1 -> StalePlanError, nothing written.
+    2. Execute the plan's statements in phase order.
+    3. Commit — graph and ledger move together, or neither moves.
+
+    Refuses a plan containing CompileError ops (PlanUnappliable) before
+    opening a session at all."""
+    from .errors import LedgerError, PlanUnappliable, StalePlanError
+    from .ops import compile_errors
+
+    errors = tuple(compile_errors(plan.changeset))
+    if errors:
+        raise PlanUnappliable(errors)
+    if plan.from_ref is None:
+        raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
+
+    with driver.session(database=database) as session:
+        with session.begin_transaction() as tx:
+            updated = tx.run(
+                "MATCH (m:_StagingMeta) WHERE m.applied_ref = $from_ref "
+                "SET m.applied_ref = $to_ref RETURN count(m) AS n",
+                {"from_ref": plan.from_ref, "to_ref": plan.to_ref},
+            ).single()["n"]
+            if updated != 1:
+                raise StalePlanError(
+                    f"ledger is not at {plan.from_ref[:7]} (CAS matched {updated} rows); "
+                    "the graph moved since this plan was compiled — re-plan from the "
+                    "current applied_ref"
+                )
+            _run_statements(tx, plan)
+            tx.commit()

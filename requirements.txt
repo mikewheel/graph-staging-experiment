@@ -18,3 +18,8 @@ debugpy>=1.8.16
 
 # Notebook fallback for exploring DiffDeltas interactively.
 jupyterlab>=4.4
+
+# The docs site (Sphinx + Furo + MyST) — `make docs`; see docs/README.md.
+sphinx>=8
+furo>=2024.8
+myst-parser>=4

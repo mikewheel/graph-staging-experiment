@@ -1,0 +1,130 @@
+{
+  "errors": [],
+  "from_ref": null,
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "key": "alice",
+      "labels": [
+        "Person"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "email": "alice@acme.example",
+        "id": "alice",
+        "name": "Alice Nguyen",
+        "team": "analytics"
+      }
+    },
+    {
+      "key": "analytics",
+      "labels": [
+        "Team"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "id": "analytics",
+        "name": "Analytics"
+      }
+    },
+    {
+      "key": "bob",
+      "labels": [
+        "Person"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "email": "bob@acme.example",
+        "id": "bob",
+        "name": "Bob Okafor",
+        "team": "mna"
+      }
+    },
+    {
+      "key": "mna",
+      "labels": [
+        "Team"
+      ],
+      "op": "CreateNode",
+      "props": {
+        "id": "mna",
+        "name": "Mergers & Acquisitions"
+      }
+    },
+    {
+      "dst": "analytics",
+      "op": "CreateEdge",
+      "src": "alice",
+      "type": "MEMBER_OF"
+    },
+    {
+      "dst": "mna",
+      "op": "CreateEdge",
+      "src": "bob",
+      "type": "MEMBER_OF"
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Person",
+      "params": {
+        "key": "alice",
+        "props": {
+          "email": "alice@acme.example",
+          "id": "alice",
+          "name": "Alice Nguyen",
+          "team": "analytics"
+        }
+      }
+    },
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Team",
+      "params": {
+        "key": "analytics",
+        "props": {
+          "id": "analytics",
+          "name": "Analytics"
+        }
+      }
+    },
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Person",
+      "params": {
+        "key": "bob",
+        "props": {
+          "email": "bob@acme.example",
+          "id": "bob",
+          "name": "Bob Okafor",
+          "team": "mna"
+        }
+      }
+    },
+    {
+      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Team",
+      "params": {
+        "key": "mna",
+        "props": {
+          "id": "mna",
+          "name": "Mergers & Acquisitions"
+        }
+      }
+    },
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})\nMERGE (a)-[:MEMBER_OF]->(b)",
+      "params": {
+        "dst": "analytics",
+        "src": "alice"
+      }
+    },
+    {
+      "cypher": "MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})\nMERGE (a)-[:MEMBER_OF]->(b)",
+      "params": {
+        "dst": "mna",
+        "src": "bob"
+      }
+    }
+  ],
+  "to_ref": "f944a7f856b6c6c63f8bace8b391a4f3c86e52d7",
+  "warnings": []
+}

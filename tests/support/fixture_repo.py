@@ -160,6 +160,11 @@ ERIN_V1 = "id: erin\nname: Erin Kowalski\nemail: erin@acme.example\nagency: Vand
 FRANK_V1 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\nemployee_no: 7401\n"
 FRANK_V2 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\n"  # D2: employee_no removed
 GRACE_V1 = "id: grace\nname: Grace Unruh\nemail: grace@acme.example\nprobe: unanimity\n"  # b3-* only
+# b4 only: a DIFFERENT file claiming robert.yaml's id. Under FieldIdentity both
+# files resolve to the key 'bob' — a silent merge in any keyed dict — so the
+# compile must fail loudly (DUPLICATE_KEY, SPEC §0.1, ratified 2026-08-02).
+# Under PathIdentity, paths are tree-unique and the same tree compiles clean.
+IVAN_V1 = "id: bob\nname: Ivan Petrov\nemail: ivan@acme.example\n"
 ANALYTICS = "id: analytics\nname: Analytics\n"
 MNA = "id: mna\nname: Mergers & Acquisitions\n"
 
@@ -211,6 +216,7 @@ def specs(people_identity: str | None = "id") -> list[CommitSpec]:
         "manifests/identity_probe.py": identity_probe_py("id"),
         "people/grace.yaml": GRACE_V1,
     }
+    s_b4 = s_b2 | {"people/ivan.yaml": IVAN_V1}
 
     # Phase C — auto-hydrated edges.
     s_c1 = s_b2 | {"people/carol.yaml": CAROL_V1}
@@ -253,6 +259,8 @@ def specs(people_identity: str | None = "id") -> list[CommitSpec]:
         CommitSpec("B3-AGREE", "b3-agree", "B2", "b3-agree: grace matches two manifests that agree on identity", s_b3_agree),
         CommitSpec("E2-BLOCK-1", "e2-block", "D2", "e2-block 1/2: switch teams to on_delete: block", s_e2_1),
         CommitSpec("E2-BLOCK-2", "e2-block", "E2-BLOCK-1", "e2-block 2/2: delete analytics — compile must refuse", s_e2_2),
+        # Appended last so every earlier commit keeps its timestamp (and SHA).
+        CommitSpec("B4-DUP", "b4-duplicate-key", "B2", "b4: ivan claims id bob — two files, one key under FieldIdentity", s_b4),
     ]
 
 

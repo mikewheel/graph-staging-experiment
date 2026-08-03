@@ -1,0 +1,34 @@
+{
+  "errors": [],
+  "from_ref": "35777583cac6591254ab6b73226f5720fd43b6a5",
+  "graphstage_plan": 1,
+  "ops": [
+    {
+      "key": "dave",
+      "label": "Contractor",
+      "op": "AddLabel"
+    },
+    {
+      "key": "erin",
+      "label": "Contractor",
+      "op": "AddLabel"
+    }
+  ],
+  "pending": [],
+  "statements": [
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) SET n:Contractor",
+      "params": {
+        "key": "dave"
+      }
+    },
+    {
+      "cypher": "MATCH (n:_Staged {_key: $key}) SET n:Contractor",
+      "params": {
+        "key": "erin"
+      }
+    }
+  ],
+  "to_ref": "41aa24c490e8b70b57475d0259703a7d889fd64e",
+  "warnings": []
+}

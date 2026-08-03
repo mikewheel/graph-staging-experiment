@@ -1,235 +1,194 @@
-# Graph staging experiment
+# graphstage
 
-**The idea in one sentence:** keep your graph data as plain files in a git repository, and turn `git diff` into your migration engine.
+**Keep your graph data as plain text files in a git repository. Let git
+history drive your graph database.**
 
-## What is this?
-
-This repo is a design experiment for a reusable library that stages data from many different sources into a graph database (Neo4j first). The working name for the library is `graphstage`. That name is provisional.
-
-The core premise, in four steps:
-
-1. You lay your graph data out on disk as small, human-readable files — "dehydrated" data, one YAML file per node.
-2. Python manifest classes — versioned in the same repo, under `manifests/` — declare how files become graph data: a label predicate says which files a manifest matches, an identity strategy says what a node's key is (a field inside the file, or the file's path), and edge rules say which fields point at other nodes (those become edges).
-3. When the files change, `git diff` tells us exactly what changed.
-4. A compiler turns that diff into a set of Cypher queries — a migration — that applies only those changes to the live graph.
-
-In other words: the graph database becomes a materialized view of a git repository.
+`graphstage` is a compiler. It reads the difference between two commits of a
+repository full of small YAML files, and produces a *migration plan* — the
+exact set of graph-database changes (in openCypher, Neo4j's query language)
+that brings the database in line with the new commit. You review the plan
+like you'd review a diff, then apply it. That's the whole loop:
 
 ```
-YAML data + Python rules, in git ──git diff──▶ changed files ──compile──▶ Cypher migration ──apply──▶ Neo4j
+YAML data + Python rules, in git ──git diff──▶ compile ──▶ plan.json ──▶ apply ──▶ Neo4j
 ```
 
-The split matters: **YAML files are data** (one file = one node), **Python files are rules**. Because the rules are classes, they compose by the strategy pattern — a manifest carries up to three strategies (label predicate, identity, edge rules), every one a pure function of one git tree. And because the rules live in the same commit history as the data, schema evolution and data evolution are one commit log.
+If you have used Terraform: it's that workflow, for graph data. Git is the
+source of truth, the plan is the reviewable artifact, and applying is
+transactional. If you haven't used Terraform: the point is that **nobody
+writes migration scripts.** You edit data files, commit, and the tool works
+out what changed and what to do about it.
 
-What this buys you, all on top of tools that are already battle-tested:
+## The idea in one example
 
-- **Declarative nodes.** A manifest class says what its files mean. Adding a whole new dataset means adding a small class, not writing staging code.
-- **Declarative edges.** Relationships come from fields inside files — declared rules (`team: analytics`) plus a convention layer that auto-hydrates path-like references (`mentor: people/alice.yaml`) when the target exists. There are no edge files to maintain.
-- **Identity as policy.** Whether a node is keyed by a field or by its path is a declared choice with documented tradeoffs, not an accident of implementation. Conflicting proposals fail the compile loudly.
-- **Auditability.** The git history *is* the load history — for the schema too. `git log` answers "who changed the graph, when, and why."
-- **Transparency.** Every graph change is reviewable as an ordinary diff before it ships.
-- **Incremental updates from day one.** No full reloads, no hand-rolled delta logic. Batch and streaming loads both reduce to "apply this diff."
+One file is one node. Here is a person:
 
-## What exists today — and what deliberately doesn't
+```yaml
+# people/alice.yaml
+id: alice
+name: Alice Nguyen
+email: alice@acme.example
+team: analytics
+```
 
-This is the exploration phase. **There is no compiler yet.** Everything here exists so we can study the raw material first: the `DiffDelta` objects that pygit2 produces when you diff two commits.
+Files say *what*; small Python classes called **manifests** — versioned in
+the same repository, under `manifests/` — say *what it means*:
 
-What's in the box:
+```python
+# manifests/people.py
+class People(NodeManifest):
+    label = "Person"                      # files I match become :Person nodes
+    identity = FieldIdentity("id")        # a node's key is its `id` field
+    edges = [EdgeRule(field="team", type="MEMBER_OF",
+                      target="teams", on_missing="defer")]
 
-- A Docker dev environment: latest Python, pygit2, the Neo4j driver, Jupyter.
-- A **fixture repo builder** that generates a small git repository whose commits each demonstrate one staging behavior, organized as phases A–F: adds and edge stitching, identity regimes, auto-hydrated edges, label stacking, delete policy, and manifest evolution. The test suite, the demo script, and the notebook all study this repo.
-- A **green test suite** (`pytest -m diff`) that pins down what git actually reports for each of those commits. These pass today. They are facts, not goals.
-- A **red test suite** (`pytest -m compiler`) that states what the compiler must eventually do. These fail today, on purpose. They are the design contract.
-- A script (`scripts/hello_diffdelta.py`) and a notebook (`notebooks/explore_diffdeltas.ipynb`) for inspecting DiffDeltas by hand, plus VS Code configurations for stepping through with a real debugger.
+    def matches(self, ctx):
+        return ctx.path.startswith("people/") or "email" in ctx.data()
+```
 
-## Quick start
+Three declarations, three questions answered: which files are mine
+(`matches`), what is a node's identity (`identity`), and which fields point
+at other nodes (`edges` — alice's `team: analytics` line becomes a
+`MEMBER_OF` relationship; there is no separate "edges file" to maintain).
 
-You need Docker Desktop running, and a `.env` file (copy `.env.example` and fill in your local Neo4j details). Then:
+Now commit alice and her team, and ask for a plan. This is real output:
+
+```
+$ gse plan f678f65 6ca9758
+Plan: f678f65 -> 6ca9758
+Phase 1 — create nodes:
+  + (alice :Person) props: email, id, name, team
+  + (analytics :Team) props: id, name
+Phase 3 — create edges:
+  + (alice)-[MEMBER_OF]->(analytics)
+Summary: 3 op(s), 0 pending, 0 warning(s), 0 error(s)
+```
+
+Rename a file? Nothing happens to the graph — identity lives in the `id`
+field, not the filename, because the manifest said so. Change a reference?
+The plan is exactly one edge deleted and one created. Delete a team that
+still has members, under a manifest that forbids it? **The compile refuses,**
+and tells you why — again, real output:
+
+```
+Errors (plan is UNAPPLIABLE):
+  x BLOCKED_DELETE analytics: teams/analytics.yaml: on_delete=block refuses
+    the delete; dependent edges: (alicia)-[MEMBER_OF]->(analytics)
+```
+
+A failing compile is a feature. Nothing has touched the database yet.
+
+## Why you might want this
+
+- **Every graph change is reviewable.** A plan is a small, deterministic,
+  human-readable artifact. Two people compiling the same commits get
+  byte-identical files.
+- **The git history *is* the load history.** `git log` answers who changed
+  the graph, when, and why — for the schema too, because the rules live in
+  the same commits as the data.
+- **Incremental from day one.** No full reloads and no hand-rolled delta
+  logic; batch and streaming both reduce to "apply what changed between two
+  trees."
+- **Nothing quiet ever goes wrong.** Unresolved references, ambiguous
+  identities, duplicate keys, and destructive deletes all stop the compile
+  with an error that names the files involved. Quieter behavior (defer the
+  edge, cascade the delete) is always an explicit, versioned line in a
+  manifest.
+- **It is provably correct — in a specific, checkable sense.** After every
+  commit of the test story, rebuilding the whole graph from scratch and
+  updating it incrementally must produce *identical* results. That check —
+  we call it **the oracle** — runs after all 16 story commits, in two
+  identity configurations, in memory and against a live Neo4j. No expected
+  result in the test suite is ever written by hand.
+
+## Try it in five minutes
+
+You need Docker and `make`. [SETUP.md](SETUP.md) is the full walkthrough;
+the short version:
 
 ```bash
-make build        # build the dev image
-make test         # run everything: green facts pass, red contract fails (by design)
-make hello        # print the DiffDeltas for every fixture commit
-make fixture      # build the demo repo at fixtures/people-and-teams so you can browse it
-make notebook     # Jupyter Lab at http://localhost:8888 (token: graphstage)
-make check-neo4j  # confirm the container can reach your local Neo4j
-make shell        # a bash shell inside the container
-```
+make build          # build the dev container
+make test           # everything green (172 tests; 2 expected-fail markers)
+make fixture        # generate the demo repo: a tiny org chart with a story
+make shell          # then, inside the container:
 
-`make help` lists everything. Right now, `make test` should end with exactly:
-
-```
-======================== 40 failed, 29 passed ========================
-```
-
-The 29 passing are the green suite (facts about git) plus the Neo4j round-trip. The 40 failing are the red suite, every one with `ModuleNotFoundError: No module named 'graphstage'` — the library that doesn't exist yet. When that line changes, it should be because red is turning green.
-
-## Debugging from VS Code
-
-There are two routes. Both give you breakpoints, stack traces, variable inspection, and the debug console.
-
-**Route 1 — Dev Container (recommended).** Install the "Dev Containers" extension. Open this folder and run **Dev Containers: Reopen in Container** from the command palette. VS Code now lives inside the Docker image. Set a breakpoint (a good first one: the delta loop in `scripts/hello_diffdelta.py`), open Run and Debug, pick **Hello DiffDelta**, and press F5. The Jupyter extension runs the notebook on the container's kernel, too.
-
-**Route 2 — attach from outside.** If you'd rather keep VS Code on your machine:
-
-```bash
-make debug FILE=scripts/hello_diffdelta.py
-```
-
-The container starts, listens on port 5678, and waits. In VS Code, pick **Attach to Docker (port 5678)** and press F5. Path mappings in `.vscode/launch.json` translate container paths back to your local files, so breakpoints land where you set them.
-
-## Connecting to your local Neo4j
-
-Your credentials live in `.env` (gitignored) as `LOCAL_NEO4J_USER`, `LOCAL_NEO4J_PASSWORD`, and `LOCAL_NEO4J_URI`. One wrinkle worth knowing: inside a container, `localhost` means the container itself, not your machine. The helper in `tests/support/neo4j_env.py` notices when it's running inside Docker and rewrites the URI host to `host.docker.internal`, which Docker points back at your machine. `make check-neo4j` proves the whole path works.
-
-Nothing writes to your database today. The red tests describe a future that will (the oracle wipes and rebuilds the graph), which is why this project wants a dedicated, blank-slate instance.
-
-## The fixture repo: six phases, one behavior per commit
-
-The demo repository (`make fixture`, then look in `fixtures/people-and-teams`) holds a tiny org chart. YAML files are the data, one node per file; Python classes under `manifests/` are the rules:
-
-```
-manifests/
-  people.py        # label Person — matches files under people/ OR with an 'email' field;
-                   #   proposes FieldIdentity("id"); declares team -> MEMBER_OF -> teams
-  teams.py         # label Team — matches files under teams/; on_delete policy lives here
-  employees.py     # label Employee — matches files with 'employee_no'; STACKS with Person
-people/*.yaml      # data: alice, bob, carol, dave, erin, frank...
-teams/*.yaml       # data: analytics, mna
-```
-
-Two reference styles appear inside the data, on purpose. `team: analytics` is a **key** reference — meaningful only because an `EdgeRule` in `people.py` says so. `mentor: people/alice.yaml` is a **path** string — picked up by the auto-hydration convention layer only because it resolves to a real file in the same tree.
-
-The commit sequence is the actual test plan. Linear history on `main`, phases A–F, one behavior per commit:
-
-| Commit | What changes | What it proves |
-|---|---|---|
-| A0 | manifests only, no data | The base case: an empty graph — and that rules are loaded from the commit's own tree. |
-| A1 | add alice + analytics | Adds, and edge stitching — alice's file names her team; no edge file exists anywhere. |
-| A2 | add bob, whose team `mna` doesn't exist yet | The dangling reference. `on_missing: defer` means bob's node lands and the edge waits, as a *visible* pending obligation. |
-| A3 | add teams/mna.yaml | The pending edge materializes — although the diff only mentions the team file. The first commutation-forcer. |
-| A4 | change alice's name | A property update touches no edges. |
-| B1 | rename bob.yaml → robert.yaml, same `id` inside | FieldIdentity: the graph doesn't move. PathIdentity: delete + create. Identity is a declared policy; the regimes differ *by design*. |
-| B2 | alice's `id` changes *in place*, same file | **The trap.** Git says "modified"; under FieldIdentity a node dies and another is born — with a loud warning. Under PathIdentity it's a plain update. |
-| C1 | add carol, whose `mentor:` names alice's file | Auto-hydration: a path that resolves becomes a `MENTOR` edge. Zero configuration. |
-| C2 | add dave, whose `buddy:` names a file that doesn't exist | No edge, no pending obligation — the string stays inert. The compiler doesn't gamble on guesses. |
-| C3 | add erin | Dave's `BUDDY` edge appears, though dave's file isn't in the diff. The second commutation-forcer — what makes existence-gating honest. |
-| C4 | carol's mentor moves to robert's file | A reference update is edge churn: one auto-edge deleted, one created. |
-| D1 | add frank, who has `email` *and* `employee_no` | One node, labels `:Person:Employee` stacked; the two identity proposals agree, so the compile stays silent. |
-| D2 | frank loses `employee_no` | The `:Employee` label comes off the existing node. Labels are adjectives, not tattoos. |
-| E1 | delete teams/analytics.yaml | The cascade decision: `on_delete: cascade` removes the node and edges into it; members remain. |
-| F1 | add manifests/contractors.py — zero data files change | Manifest evolution: full-refresh mode recomputes from the tree but emits a minimal delta — two `:Contractor` labels, for people whose `agency` fields predate the rule. |
-| F2 | people.py switches identity to `FieldIdentity("email")` | Mass re-identification of a whole dataset from a one-line schema diff. The stretch goal — naming the trap is worth nearly as much as passing it. |
-
-And a few side branches for behaviors that don't fit on the main line:
-
-| Branch | What it stages | Why |
-|---|---|---|
-| `b3-conflict` | grace matches People (`FieldIdentity("id")`) *and* a probe manifest proposing `FieldIdentity("email")` — keys differ | The unanimity rule: conflicting identity proposals must fail the compile, naming the file and both strategies. Never a coin flip. |
-| `b3-agree` | same two files, but the probe proposes `FieldIdentity("id")` too | Agreement is the common case and must compile in silence. Same delta shapes as `b3-conflict` — the difference is one line of rule content. |
-| `e2-block` | flip teams to `on_delete: block`, then delete analytics | The same delete delta as E1, but compiling it must *fail*, listing the dependent edges. A failing compile is a feature. |
-
-**The identity-regime variants.** Phase B runs twice. `build_fixture_repo` takes a knob: in the default variant `people.py` proposes `FieldIdentity("id")`; in the second variant it proposes nothing, so people fall to the repo-wide default, `PathIdentity`. Both variants stage the same commit plan, and at every commit the only blob that differs is `manifests/people.py` (a green test pins this). Expected graph outcomes for B1/B2 differ between regimes on purpose — the comparison table is the artifact.
-
-## How the fixture commits are staged
-
-This matters enough to spell out, because the commits *are* the test cases.
-
-Every commit is declared in [tests/support/fixture_repo.py](tests/support/fixture_repo.py) as a **complete snapshot of the file tree** — a plain Python dict mapping file paths to file contents. The builder turns each snapshot into a git tree and commits it, one snapshot per commit, parents wired up explicitly. We never tell git "this was a rename" or "this file was deleted" — git *derives* that by comparing trees, exactly the way it will derive diffs from real data drops later. What we stage is states; what git gives back is deltas. That's the whole thesis in miniature.
-
-Three details worth knowing:
-
-- **No working directory, no `git add`.** Commits are built straight from in-memory trees (pygit2's `TreeBuilder`). The files you see after `make fixture` come from a single checkout done at the end, purely so you can browse.
-- **The commit ids are reproducible.** Author, email, and timestamps are fixed constants, so rebuilding produces byte-identical commits — same SHAs on any machine, any day, in both identity-regime variants. A green test pins this.
-- **Never edit `fixtures/` by hand.** It's generated and gitignored. Edit the builder and rerun `make fixture`.
-
-To browse the story:
-
-```bash
-make fixture
 cd fixtures/people-and-teams
-git log --oneline --graph --all
+python -m graphstage plan <sha1> <sha2> --repo .   # pick any two SHAs from git log
 ```
 
-Because the builds are deterministic, you will see precisely this — same SHAs and all:
+The demo repository is a twenty-one-commit story in which every commit
+demonstrates one behavior — renames, deferred references, label changes,
+refused deletes, schema evolution. The [tutorial](docs/tutorial.md) walks it
+commit by commit, with real output at every step. To apply plans to an
+actual database, `make neo4j` starts a disposable one.
 
-```
-* 1782eae e2-block 2/2: delete analytics — compile must refuse
-* 247ca62 e2-block 1/2: switch teams to on_delete: block
-| * c5379bd b3-agree: grace matches two manifests that agree on identity
-| | * 0f9d557 b3-conflict: grace matches two manifests that disagree on identity
-| |/  
-| | * 9b3dd74 F2: people.py switches identity to email — mass re-identification
-| | * 41aa24c F1: add manifests/contractors.py — schema change, zero data files
-| | * 3577758 E1: delete teams/analytics.yaml — cascade
-| |/  
-|/|   
-* | 2e0a503 D2: frank loses employee_no — a label comes off
-* | 678ac64 D1: frank has email and employee_no — labels stack
-* | 6187f86 C4: carol's mentor moves to people/robert.yaml — edge churn
-* | 4b56006 C3: add erin — dave's auto-edge can now land
-* | b43cf94 C2: dave's buddy names a file that does not exist
-* | 1957588 C1: carol's mentor names people/alice.yaml — an auto-edge
-|/  
-* 88480e1 B2: alice's id becomes alicia in place — the identity trap
-* a556a6c B1: rename bob.yaml to robert.yaml, same id inside
-* 747d650 A4: change alice's name — a property update, nothing else
-* f944a7f A3: add teams/mna.yaml — the pending edge can now land
-* 773115c A2: add bob, whose team mna does not exist yet
-* 6ca9758 A1: add alice and analytics — two nodes, one declared edge
-* f678f65 A0: manifests only — empty graph
+You can also install the library straight from git, no clone needed:
+
+```bash
+pip install "graphstage @ git+https://github.com/mikewheel/graph-staging-experiment.git@main"
 ```
 
-And here is what the diff layer hands us for B1, the rename commit (from `make hello`):
+## What's in the box
+
+| Piece | What it does |
+|---|---|
+| `graphstage/` | The library: the compiler, the plan format, the Cypher emitter, and the transactional apply step. [Tour](graphstage/README.md), [deep design](ARCHITECTURE.md). |
+| `gse` (CLI) | `gse plan <from> <to>` writes a reviewable plan; `gse apply plan.json` applies it under a ledger check so a stale plan physically cannot fire; `gse apply --init <ref>` cold-starts an empty database. |
+| The demo repo | A generated git repository whose commits are the test cases, in two identity configurations. Byte-reproducible: same SHAs on any machine. |
+| The test suite | 172 tests in three bands: facts about git, the compiler's contract, and live-database checks. [How the testing works](tests/README.md). |
+| The docs site | Everything you're reading, plus an API reference generated from the code, as a website. [Building and deploying it](docs/README.md). |
+
+## How it stays honest
+
+Two design commitments do most of the work, and the rest of the
+documentation keeps coming back to them:
+
+1. **One equation.** `apply(previous_state, compile(diff))` must equal
+   `rebuild_from_scratch(new_commit)` — after *every* commit. The incremental
+   path is only ever a shortcut for a full rebuild, and the test suite holds
+   it to that.
+2. **Loud by default.** The compiler never guesses. Anything ambiguous or
+   destructive is a named error at *plan* time, before the database is
+   involved; softer behavior must be written down in a manifest, where it is
+   versioned and reviewable like everything else.
+
+When an adversarial audit of this codebase found four ways the incremental
+compiler could silently drift from the rebuild, each became a regression
+test and a fix — the full story is in
+[ARCHITECTURE.md](ARCHITECTURE.md) and [tests/README.md](tests/README.md).
+
+## Status and boundaries
+
+Version 0.1. The full specified feature set is implemented and green;
+deliberate v0 boundaries are documented rather than hidden:
+
+- Node properties are scalars (strings, numbers, booleans) — no lists or
+  nested maps yet, and edges don't carry properties.
+- Changing a manifest's *identity rule* re-keys a whole dataset; v0 refuses
+  this loudly rather than doing silent surgery (the intended future
+  semantics are pinned as expected-failure tests).
+- Targets openCypher: verified against Neo4j 5, written with Neptune in
+  mind.
+- Manifests are executed as trusted code from your own repository — this is
+  a single-author tool for now.
+
+The design documents that produced all this are in the repo and on the docs
+site: [SPEC.md](SPEC.md) (normative), plus the
+[manifest/interface spec](git-graph-manifest-spec.md) and the
+[fixture story](git-graph-fixture-v2.md) it builds on.
+
+## Repository map
 
 ```
-a556a6c  B1: rename bob.yaml to robert.yaml, same id inside
-    D  DELETED    similarity=0    old=people/bob.yaml (5ee01cc)  new=people/bob.yaml (0000000)
-    A  ADDED      similarity=0    old=people/robert.yaml (0000000)  new=people/robert.yaml (5ee01cc)
-    ...but after diff.find_similar() — rename detection:
-    R  RENAMED    similarity=100  old=people/bob.yaml (5ee01cc)  new=people/robert.yaml (5ee01cc)
+README.md                    you are here
+SETUP.md                     from git clone to an applied plan
+ARCHITECTURE.md              the design, in depth: structures, algorithms, tradeoffs
+docs/                        the Sphinx site: landing page, tutorial, glossary, API reference
+graphstage/                  the library
+tests/                       the suite and its support machinery (incl. the fixture builder)
+tools/                       generators for the demo repo and the golden test files
+scripts/                     small hands-on entry points (diff explorer, DB check)
+notebooks/                   a guided Jupyter tour of the raw git diffs
+SPEC.md + companions         the normative design documents
+Dockerfile, docker-compose.yml, Makefile     the dev environment
 ```
-
-Renames don't exist until you ask for them: git stores states, and everything else is derived. That's the raw material the compiler gets to work with.
-
-## The two test suites
-
-**Green — facts (`pytest -m diff`, 28 tests, all passing).** These pin down what pygit2 reports for every fixture commit: which deltas appear, their status letters, what rename detection (`diff.find_similar()`) changes, and — most importantly — what git *cannot* see. Example: A4 (a name change), B2 (an identity change), C4 (an edge move), and D2 (a label change) are all just "one modified file" to git. Everything that makes them different lives in file content. That boundary line is where the compiler's job begins, and the green suite draws it precisely. The suite also pins the v2 split itself: every manifest blob ever staged is syntactically valid Python, the two regime variants differ in exactly one blob, and the `b3-*` branches are indistinguishable by delta shape. (A 29th green test, marked `neo4j`, round-trips against your local database and skips politely when it's down.)
-
-**Red — the contract (`pytest -m compiler`, 40 tests, all failing on purpose).** Every red test fails today with `ModuleNotFoundError: graphstage`, because the first line of each test imports the library that doesn't exist. Each docstring states one behavior the compiler must have, in plain language — phase by phase, A through F. The heart of the suite is the **oracle**: for any commit, wiping the database and loading the full tree from scratch must produce exactly the same graph as incrementally applying each compiled diff up to that commit — sixteen main-line commits in the default regime, plus the Phase B commits again in the PathIdentity regime. So we never hand-write an expected graph — we only hand-write fixture files, and the oracle does the judging. `tests/support/graph_snapshot.py` is the measuring instrument.
-
-When implementation starts, the red suite is the to-do list, and progress is literally red turning green. If the week collapses, Phase A alone is the POC floor; each later phase is independently demoable.
-
-## Repo layout
-
-There is no library code yet — that's the point of this phase. What there is:
-
-```
-.devcontainer/               VS Code "Reopen in Container" definition
-.vscode/                     launch configs (debugging), test integration, extension picks
-notebooks/
-  explore_diffdeltas.ipynb   the guided tour, committed with its outputs
-scripts/
-  hello_diffdelta.py         the first debug target
-  check_neo4j.py             connectivity proof
-tests/
-  support/
-    fixture_repo.py          the commit stager — every test-case commit is declared here
-    neo4j_env.py             .env reader + Docker host rewrite
-    graph_snapshot.py        whole-graph snapshots, for the future oracle
-  test_diff_layer.py         green: what git actually reports
-  test_neo4j_connectivity.py green: the database is reachable
-  test_compiler_contract.py  red: what the compiler must do
-Dockerfile, docker-compose.yml, Makefile, requirements.txt, pyproject.toml
-```
-
-## Questions the red tests are asking
-
-Good whiteboard prompts, straight from the failing cases:
-
-- Where do **deferred edges** live while their target doesn't exist — in the graph as properties, in a sidecar store, or recomputed from the tree every time? And where does auto-hydration's **reverse index of unresolved candidates** (C3) live — same place, or somewhere else, since it explicitly carries no obligation?
-- The compiler needs the **rules as of the target commit** (the `e2-block` branch: same delta, different law; F1/F2: the rules *are* the diff). That means loading and executing Python manifest classes from a git tree, never the working directory. What else is "context" rather than "delta"?
-- B2 proves node identity is a declared strategy's output, never the file path by accident. What's the cheapest way to notice an in-place key change — always parse both sides of every modified file?
-- Is a migration a **transaction**? (The `b3-conflict` and `e2-block` cases say compile-time failures must leave the graph untouched.)
-- F1's **full-refresh mode** recomputes wholesale but must emit a minimal delta. Is refresh a different compiler, or the same compiler pointed at a synthetic "everything changed" diff?
-- What does the **streaming story** (Flink someday) share with the batch story? Both should reduce to "a sequence of tree states."

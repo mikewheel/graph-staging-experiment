@@ -1,9 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "graphstage"
+version = "0.1.0"
+description = "Compile git history of YAML data files, via Python strategy manifests, into oracle-verified openCypher migration plans"
+requires-python = ">=3.12"
+dependencies = [
+    "pygit2>=1.18",
+    "PyYAML>=6.0.2",
+    "python-dotenv>=1.1",
+]
+
+[project.optional-dependencies]
+# The database is only needed to APPLY plans (and for the M7 tests);
+# compiling and planning are pure git-and-Python.
+apply = ["neo4j>=5.28"]
+# The Sphinx docs site — see docs/README.md.
+docs = ["sphinx>=8", "furo>=2024.8", "myst-parser>=4"]
+
+[project.scripts]
+gse = "graphstage.cli:main"
+
+[tool.setuptools]
+packages = ["graphstage"]
+
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
     "diff: facts about what git/pygit2 reports for the fixture commits (these pass today)",
-    "compiler: the contract the future migration compiler must honor (these fail today, on purpose)",
-    "neo4j: needs a reachable Neo4j database",
+    "compiler: the contract the migration compiler must honor (red until its milestone lands)",
+    "neo4j: needs a reachable Neo4j database (skips politely when it is down)",
 ]
