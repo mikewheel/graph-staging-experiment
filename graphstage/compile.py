@@ -1289,7 +1289,8 @@ def _compile_incremental(
     for status, path in entries:
         old_facts = new_facts = None
 
-        if status in ("M", "D"):
+        # A submodule at a data path is no data file, in either tree.
+        if status in ("M", "D") and old_tree.kind(path) != "submodule":
             old_text = old_tree.read(path)
 
             if old_text is None:

@@ -18,6 +18,7 @@ from graphstage import (
     CompileFailed,
     MissingObjectError,
     TreeView,
+    apply_changeset,
     build_plan,
     compile_delta,
     compile_errors,
@@ -145,6 +146,67 @@ def test_links_and_submodules_no_manifest_claims_are_ignored(tmp_path):
 
     assert cs == []
     assert set(materialize(repo, new).nodes) == {"a", "b"}
+
+
+B_COMMIT = b"\x22" * 20
+WITH_A_SUBMODULE = {
+    b"manifests": {b"things.py": THINGS.encode()},
+    b"things": DATA,
+    b"vendor": {b"lib.yaml": (SUBMODULE, A_COMMIT)},
+}
+
+
+@pytest.mark.parametrize(
+    "vendor",
+    [
+        {},
+        {b"lib.yaml": (SUBMODULE, B_COMMIT)},
+        {b"kit.yaml": (SUBMODULE, A_COMMIT)},
+        {b"lib.yaml": b"id: lib\n"},
+        {b"lib.yaml": (LINK, b"../things/a.yaml")},
+    ],
+    ids=["removed", "moved to another commit", "renamed", "now a file", "now a link"],
+)
+def test_a_plan_passes_over_a_submodule_that_leaves_a_data_path(
+    tmp_path,
+    vendor,
+):
+    """The old commit holds a submodule where a data file could be. It was no
+    node, so whatever the range does to it changes nothing in the graph."""
+    child = WITH_A_SUBMODULE | {b"vendor": vendor, b"things": DATA | {b"c.yaml": b"id: c\n"}}
+    repo, old, new = raw_repo(tmp_path, child, parent_entries=WITH_A_SUBMODULE)
+
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert compile_errors(cs) == []
+    assert [op.key for op in state_ops(cs)] == ["c"]
+
+
+@pytest.mark.parametrize(
+    "now, kind",
+    [
+        ((SUBMODULE, A_COMMIT), "a submodule"),
+        ((LINK, b"b.yaml"), "a link"),
+    ],
+)
+def test_a_node_file_replaced_by_a_submodule_or_a_link(tmp_path, now, kind):
+    """A submodule where a node's file was deletes the node, as the rebuild
+    has it. A link there is refused, as any claimed link is."""
+    parent = {b"manifests": {b"things.py": THINGS.encode()}, b"things": DATA}
+    child = parent | {b"things": {b"a.yaml": now, b"b.yaml": b"id: b\n"}}
+    repo, old, new = raw_repo(tmp_path, child, parent_entries=parent)
+
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    if kind == "a link":
+        assert [
+            (e.code, e.subject)
+            for e in compile_errors(cs)
+        ] == [("PARSE_ERROR", "things/a.yaml")]
+    else:
+        assert compile_errors(cs) == []
+        assert apply_changeset(materialize(repo, old), cs) == materialize(repo, new)
+        assert set(materialize(repo, new).nodes) == {"b"}
 
 
 def without(repo, *objects: pygit2.Oid) -> pygit2.Repository:
