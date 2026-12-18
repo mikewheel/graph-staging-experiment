@@ -244,6 +244,97 @@ def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
 # --- loud refusals: MANIFEST_LOAD_ERROR (§2) ----------------------------------
 
 
+def test_manifests_init_py_may_be_empty(tmp_path):
+    """An `__init__.py` makes manifests/ a package for editors and linters. It
+    is the one module there that may define no manifest."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/__init__.py": "",
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
+def test_a_module_that_defines_no_manifest_is_a_load_error(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/helpers.py": "LIMIT = 3\n",
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/helpers.py"
+
+
+def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
+    """matches() raises KeyError on a file with no `kind`. The compile fails
+    with one error that names the manifest module, the method, the exception
+    and the file being read, in both compile modes."""
+    source = THINGS_PY.replace(
+        'return ctx.path.startswith("things/")',
+        'return ctx.data()["kind"] == "thing"',
+    )
+    files = {
+        "manifests/things.py": source,
+        "things/a.yaml": "id: a\nkind: thing\n",
+        "things/b.yaml": "id: b\n",
+    }
+    repo, _, head = mini_repo(tmp_path / "one", files)
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/things.py"
+    assert "things.Things.matches()" in error.detail
+    assert "KeyError" in error.detail and "things/b.yaml" in error.detail
+
+    parent = {path: text for path, text in files.items() if path != "things/b.yaml"}
+    repo, old, new = mini_repo(tmp_path / "two", files, parent_files=parent)
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert [(e.code, e.subject) for e in compile_errors(cs)] == [
+        ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+    ]
+    assert state_ops(cs) == []
+
+
+def test_an_identity_strategy_must_return_a_string_key(tmp_path):
+    source = """\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Numbered(FieldIdentity):
+    def key(self, ctx):
+        return ctx.data()[self.field]
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Numbered("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+"""
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": source, "things/a.yaml": "id: 7\n"}
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/things.py"
+    assert "identity.key()" in error.detail and "things/a.yaml" in error.detail
+
+
 def test_manifest_syntax_error_is_a_load_error(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,

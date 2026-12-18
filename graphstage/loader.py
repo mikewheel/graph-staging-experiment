@@ -75,7 +75,7 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
             and obj is not NodeManifest
             and obj.__module__ == module_name
         ]
-        if not classes:
+        if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
         for cls in classes:  # definition order — dicts preserve it
             loaded.append(

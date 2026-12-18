@@ -48,8 +48,8 @@ class MissingIdentityFieldError(GraphStageError):
 
 
 class ManifestLoadError(GraphStageError):
-    """A manifest module failed to load or declared something invalid.
-    Becomes CompileError MANIFEST_LOAD_ERROR."""
+    """A manifest module failed to load, declared something invalid, or
+    raised while evaluating a file. Becomes CompileError MANIFEST_LOAD_ERROR."""
 
     def __init__(self, path: str, detail: str):
         super().__init__(f"{path}: {detail}")

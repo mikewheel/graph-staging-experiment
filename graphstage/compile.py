@@ -96,22 +96,44 @@ class _FactProblem(Exception):
         self.op = op
 
 
+def _manifest_failure(
+    lm: LoadedManifest,
+    what: str,
+    problem: str,
+    ctx: FileContext,
+) -> ManifestLoadError:
+    """The error for manifest code that misbehaved on one file. It names the
+    manifest module, since that is where the fix goes."""
+    return ManifestLoadError(
+        f"{MANIFEST_DIR}{lm.dataset}.py",
+        f"{lm.qualname}.{what} {problem} (while reading {ctx.path})",
+    )
+
+
 def _matching(
     manifests: tuple[LoadedManifest, ...],
     ctx: FileContext,
 ) -> tuple[LoadedManifest, ...]:
     """The manifests whose predicate accepts this file, in discovery order."""
-    return tuple(
-        lm
-        for lm in manifests
-        if lm.manifest.matches(ctx)
-    )
+    matched = []
+
+    for lm in manifests:
+        try:
+            accepted = lm.manifest.matches(ctx)
+        except Exception as exc:
+            raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+
+        if accepted:
+            matched.append(lm)
+
+    return tuple(matched)
 
 
 def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileFacts | None:
     """Evaluate every manifest against one file. None = matches nothing
     (silently ignored, SPEC §1.3). Raises _FactProblem for PARSE_ERROR,
-    MISSING_IDENTITY_FIELD, IDENTITY_CONFLICT."""
+    MISSING_IDENTITY_FIELD, IDENTITY_CONFLICT, and ManifestLoadError when
+    manifest code raises."""
     matched = _matching(manifests, ctx)
 
     if not matched:
@@ -145,6 +167,13 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                     f"but field {exc.field!r} is absent from the file",
                 )
             ) from exc
+        except Exception as exc:
+            raise _manifest_failure(
+                lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
+            ) from exc
+
+        if not isinstance(key, str):
+            raise _manifest_failure(lm, "identity.key()", f"returned {key!r}, and a key is a string", ctx)
 
         proposals.append((lm, key))
 
