@@ -41,7 +41,7 @@ from .manifest import (
     same_answers,
     tree_queries,
 )
-from .model import Edge, Key, NodeRecord, Snapshot
+from .model import Edge, Key, NodeRecord, Snapshot, same_scalar
 from .ops import (
     AddLabel,
     Changeset,
@@ -505,12 +505,12 @@ def _node_update_ops(
     props: dict,
 ) -> list[Op]:
     """The ops that turn a node's previous record into its new labels and
-    props."""
+    props. Values are compared with their types, so `true` -> `1` is a write."""
     ops: list[Op] = []
     set_ = {
         name: value
         for name, value in props.items()
-        if name not in old.props or old.props[name] != value
+        if name not in old.props or not same_scalar(old.props[name], value)
     }
     unset = tuple(sorted(old.props.keys() - props.keys()))
 

@@ -27,7 +27,7 @@ from graphstage import (
     materialize,
 )
 from graphstage.db import apply_plan, init_ledger
-from tests.support.compiler_harness import PARENT
+from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
 
@@ -184,3 +184,40 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     with pytest.raises(Exception):
         apply_plan(db, plan)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
+
+
+# --- property types reach the database ----------------------------------------
+
+THINGS = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_type_change_reaches_the_database(db, tmp_path):
+    """`flag: true` becomes `flag: 1` and `count: 2` becomes `count: 2.0`.
+    Python compares each pair equal; Neo4j stores a boolean, an integer and a
+    float as different values, and the plan must move the stored ones."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "things/a.yaml": "id: a\nflag: true\ncount: 2\n",
+    }
+    child = parent | {"things/a.yaml": "id: a\nflag: 1\ncount: 2.0\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    init_ledger(db, repo, str(old))
+    apply_plan(db, build_plan(repo, str(old), str(new)))
+
+    assert snapshot(db) == expected_db(materialize(repo, new), str(new))
+
+    with db.session() as session:
+        row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
+
+    assert type(row["flag"]) is int and type(row["count"]) is float
