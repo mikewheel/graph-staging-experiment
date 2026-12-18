@@ -668,3 +668,43 @@ def test_a_rule_that_cannot_read_the_old_file_leaves_the_others_their_claim(
         assert compile_errors(cs) == []
         assert DeleteNode("analytics") in cs
 
+
+def test_block_holds_when_another_manifest_still_claims_the_deleted_file(
+    tmp_path,
+):
+    """Teams moves to squads/ and the team file is deleted. Protected still
+    claims teams/, so the node is put back as Protected only, without the
+    label alice's reference is gated on. Her node had the edge, and that
+    is enough."""
+    parent = BASE | {"manifests/protected.py": PROTECTED}
+    child = without(parent, "teams/analytics.yaml") | {
+        "manifests/teams.py": teams().replace('"teams/"', '"squads/"'),
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(alice)-[MEMBER_OF]->(analytics)" in detail
+
+
+def test_block_holds_when_the_dataset_module_is_renamed(tmp_path):
+    """Teams becomes Squads in a module of its own name, squads.py, and the
+    team file is left behind in teams/. No module of the target commit gives
+    the old node a label, and alice's reference still names it."""
+    squads = (
+        teams()
+        .replace("class Teams", "class Squads")
+        .replace('label = "Team"', 'label = "Squad"')
+        .replace('"teams/"', '"squads/"')
+    )
+    child = without(BASE, "manifests/teams.py") | {
+        "manifests/squads.py": squads,
+        "manifests/people.py": people().replace('target="teams"', 'target="squads"'),
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(alice)-[MEMBER_OF]->(analytics)" in detail

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Collection, Iterable
 
 import pygit2
 
@@ -299,6 +299,7 @@ def _resolve_edges(
     nodes_view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
     vacated: dict[str, Key] | None = None,
+    ungated: Collection[Key] = (),
 ) -> tuple[set[Edge], list[PendingEdge], list[CompileError]]:
     """The full outgoing edge set one node's props imply, against a view of
     the nodes that exist (prev state ∪ this changeset's creates).
@@ -306,7 +307,8 @@ def _resolve_edges(
     `vacated` maps the old paths of deleted nodes to their keys. `_dependents`
     passes it, with those nodes put back in the view, to ask which edges a
     node would still have if nothing had been deleted: a path that named a
-    deleted node resolves to that node again."""
+    deleted node resolves to that node again. `ungated` holds the keys a
+    declared rule reaches whatever their labels."""
     edges: set[Edge] = set()
     pending: list[PendingEdge] = []
     errors: list[CompileError] = []
@@ -328,7 +330,9 @@ def _resolve_edges(
             target_labels = resolver.dataset_labels.get(rule.target, frozenset())
             target = nodes_view.get(target_key)
 
-            if target is not None and (target_labels & target.labels):
+            reached = target is not None and (target_labels & target.labels or target_key in ungated)
+
+            if reached:
                 edges.add((facts.key, rule.type, target_key))
             elif rule.on_missing == "defer":
                 pending.append(PendingEdge(facts.key, rule.type, target_key))
@@ -691,6 +695,8 @@ def _dependents(
     view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
     key_before: dict[str, Key],
+    *,
+    rules_changed: bool = False,
 ) -> dict[Key, set[Edge]]:
     """For each deleted key, the references that still hold it.
 
@@ -706,7 +712,9 @@ def _dependents(
       renamed dependent arrives.
 
     The edge type is left out of the comparison, since a rules change can
-    rename it.
+    rename it. After a rules change the labels are left out too for a file
+    whose node had the edge: the node put back may not carry the label the
+    new rules gate the reference on.
 
     A source that was repointed in the same change holds nothing. Neither
     does a reference first written in it, while every node that had an edge
@@ -732,7 +740,13 @@ def _dependents(
             for target, sources in sources_before.items()
             if facts.key in sources or was in sources
         }
-        still_wanted, _, _ = _resolve_edges(facts, with_deleted, resolver, vacated)
+        still_wanted, _, _ = _resolve_edges(
+            facts,
+            with_deleted,
+            resolver,
+            vacated,
+            ungated=had_an_edge_into if rules_changed else (),
+        )
 
         for edge in still_wanted:
             target = edge[2]
@@ -1192,6 +1206,7 @@ def _blocked_deletes_after_refresh(
         new.snapshot.nodes,
         new.resolver,
         key_before,
+        rules_changed=True,
     )
     errors = []
 
