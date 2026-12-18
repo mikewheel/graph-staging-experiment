@@ -103,7 +103,7 @@ class PendingEdge:
 @dataclass(frozen=True)
 class CompileWarning:
     """Loud but non-blocking (fixture B2). Codes: REIDENTIFICATION,
-    PENDING_BACKLOG."""
+    NO_MANIFESTS, PENDING_BACKLOG."""
 
     code: str
     subject: str

@@ -719,6 +719,21 @@ def _rekey_warning(
     )
 
 
+def _no_rules_warning(manifests: tuple[LoadedManifest, ...]) -> list[CompileWarning]:
+    """A commit that declares no manifest compiles to an empty graph. That is
+    what a misnamed rules folder looks like, so the plan says it."""
+    if manifests:
+        return []
+
+    return [
+        CompileWarning(
+            "NO_MANIFESTS",
+            MANIFEST_DIR.rstrip("/"),
+            "this commit declares no NodeManifest, so none of its files becomes a node",
+        )
+    ]
+
+
 # --- the incremental compiler -------------------------------------------------
 
 
@@ -764,10 +779,10 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
         return list(exc.errors)
 
     ops = diff_snapshots(prev, new.snapshot)
-    pending = list(new.pending)
+    notes = [*_no_rules_warning(new.manifests), *new.pending]
 
     if old_ref is None:
-        return [*ops, *pending]
+        return [*ops, *notes]
 
     old_tree = TreeView(repo, old_ref)
 
@@ -783,9 +798,9 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
         errors = _blocked_deletes_after_refresh(prev, old_facts, new, old_tree)
 
     if errors:
-        return [*_sorted_errors(errors), *warnings, *pending]
+        return [*_sorted_errors(errors), *warnings, *notes]
 
-    return [*ops, *warnings, *pending]
+    return [*ops, *warnings, *notes]
 
 
 def _rekeys_after_refresh(
@@ -1199,6 +1214,7 @@ def _compile_incremental(
         )
         for path, old_key, new_key, edited in rekeyed
     ]
+    warnings.extend(_no_rules_warning(manifests))
 
     ops: list[Op] = []
 

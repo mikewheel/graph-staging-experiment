@@ -211,7 +211,8 @@ Error codes: `DANGLING_REF`, `DUPLICATE_KEY` (two files, one key — B4),
 `IDENTITY_CONFLICT` (unanimity violation — B3), `MISSING_IDENTITY_FIELD`,
 `BLOCKED_DELETE` (E2), `REIDENTIFICATION_UNSUPPORTED` (F2 v0), `PARSE_ERROR`,
 `MANIFEST_LOAD_ERROR`. Warning codes: `REIDENTIFICATION` (B2's destroy+create on
-key edit), `PENDING_BACKLOG` (optional: count of open obligations).
+key edit), `NO_MANIFESTS` (the target commit declares no manifest, so its graph
+is empty), `PENDING_BACKLOG` (optional: count of open obligations).
 
 **Exclusivity (by construction):** per key, a changeset contains exactly one of
 {CreateNode | DeleteNode | (SetProps/AddLabel/RemoveLabel as needed) | nothing}.

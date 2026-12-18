@@ -13,8 +13,12 @@ import pytest
 
 from graphstage import (
     CompileFailed,
+    CompileWarning,
+    DeleteNode,
     PendingEdge,
     build_init_plan,
+    build_plan,
+    compile_warnings,
     load_manifests,
     materialize,
     pending_edges,
@@ -278,3 +282,51 @@ def test_a_manifest_is_named_by_its_binding_and_loaded_once(tmp_path):
 
     assert [lm.qualname for lm in manifests] == ["things.Things", "things.Parts"]
     assert pending_edges(plan.changeset) == [PendingEdge("a", "PART_OF", "missing")]
+
+
+# --- a commit with no rules ----------------------------------------------------
+
+PLAIN = THINGS.format(label="Thing", edge_type="PART_OF")
+NO_RULES = CompileWarning(
+    "NO_MANIFESTS",
+    "manifests",
+    "this commit declares no NodeManifest, so none of its files becomes a node",
+)
+
+
+def test_a_cold_start_with_a_misnamed_rules_folder_says_it_has_no_rules(tmp_path):
+    repo, _, head = mini_repo(tmp_path, {"manifest/things.py": PLAIN, "things/a.yaml": "id: a\n"})
+
+    assert build_init_plan(repo, head).changeset == [NO_RULES]
+
+
+def test_a_data_change_in_a_repository_with_no_rules_says_so(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"things/a.yaml": "id: a\n", "things/b.yaml": "id: b\n"},
+        parent_files={"things/a.yaml": "id: a\n"},
+    )
+
+    assert build_plan(repo, old, head).changeset == [NO_RULES]
+
+
+def test_removing_the_last_manifest_warns_beside_the_deletes(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": PLAIN, "things/a.yaml": "id: a\n"},
+    )
+
+    assert build_plan(repo, old, head).changeset == [DeleteNode("a"), NO_RULES]
+
+
+def test_a_commit_with_rules_carries_no_such_warning(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": PLAIN, "things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": PLAIN},
+    )
+
+    assert compile_warnings(build_init_plan(repo, head).changeset) == []
+    assert compile_warnings(build_plan(repo, old, head).changeset) == []
+
