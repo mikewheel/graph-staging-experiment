@@ -26,7 +26,7 @@ from graphstage import (
     plan_from_json,
     plan_to_json,
 )
-from tests.support.compiler_harness import PARENT, as_bag, state_at
+from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import build_fixture_repo
 
 pytestmark = pytest.mark.compiler
@@ -288,3 +288,148 @@ def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):
     )
 
     assert_plain_failure(result, "does not compile", "DUPLICATE_KEY")
+
+
+# --- CLI output: the same plan whatever the terminal ---------------------------
+
+THINGS_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+"""A process whose locale encoding is ASCII: the C locale, with Python's
+UTF-8 mode and its coercion of the C locale both switched off."""
+ASCII_LOCALE = {
+    "LC_ALL": "C",
+    "PYTHONUTF8": "0",
+    "PYTHONCOERCECLOCALE": "0",
+    "PYTHONIOENCODING": "",
+}
+
+
+def non_ascii_plan(tmp_path, env: dict[str, str]):
+    """Plan a commit that adds one node whose key and value are not ASCII.
+    Returns (result, plan_path, expected_plan_text)."""
+    data = tmp_path / "data"
+    repo, old, new = mini_repo(
+        data,
+        {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: José\nname: 名前\n"},
+        parent_files={"manifests/things.py": THINGS_PY},
+    )
+    out = tmp_path / "plan.json"
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out), env=env)
+
+    return result, out, plan_to_json(build_plan(repo, str(old), str(new)))
+
+
+def test_cli_plan_file_is_utf8_whatever_the_locale(tmp_path):
+    result, out, expected = non_ascii_plan(tmp_path, ASCII_LOCALE)
+
+    assert result.returncode == 0, result.stderr
+    assert out.read_bytes() == expected.encode("utf-8")
+    assert "José" in expected
+
+
+def test_cli_plan_prints_what_the_terminal_cannot_show_as_escapes(tmp_path):
+    result, _, _ = non_ascii_plan(tmp_path, ASCII_LOCALE)
+
+    assert result.returncode == 0, result.stderr
+    assert "Phase 1 \\u2014 create nodes:" in result.stdout
+    assert "+ (Jos\\xe9 :Thing) props: id, name" in result.stdout
+
+
+def test_cli_apply_reads_the_plan_file_as_utf8_whatever_the_locale(tmp_path):
+    """The plan is read, and the command gets as far as the database."""
+    pytest.importorskip("neo4j")
+    planned, out, _ = non_ascii_plan(tmp_path, {})
+    assert planned.returncode == 0, planned.stderr
+
+    result = run_gse("apply", str(out), env={**ASCII_LOCALE, **NO_DATABASE})
+
+    assert_plain_failure(result, "database at ", "ServiceUnavailable")
+
+
+def test_cli_apply_refuses_a_plan_file_that_is_not_utf8(tmp_path):
+    pytest.importorskip("neo4j")
+    latin_1 = tmp_path / "latin-1.json"
+    latin_1.write_bytes('{"key": "José"}'.encode("latin-1"))
+
+    assert_plain_failure(run_gse("apply", str(latin_1), env=NO_DATABASE), "is not UTF-8 text")
+
+
+def run_gse_unread(*args: str, stderr_too: bool = False) -> subprocess.CompletedProcess:
+    """Run gse with stdout on a pipe whose reader has already gone, as when
+    `gse plan a b | head` has printed its ten lines."""
+    reader, writer = os.pipe()
+    os.close(reader)
+
+    try:
+        return subprocess.run(
+            [sys.executable, "-m", "graphstage", *args],
+            stdout=writer,
+            stderr=writer if stderr_too else subprocess.PIPE,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+    finally:
+        os.close(writer)
+
+
+def test_cli_plan_outlives_its_reader(fixture_repo, tmp_path):
+    out = tmp_path / "plan.json"
+    result = run_gse_unread(
+        "plan", parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+    )
+
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert out.read_text() == plan_to_json(
+        build_plan(fixture_repo.repo, parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"))
+    )
+
+
+def test_cli_plan_keeps_its_exit_status_when_nobody_reads_either_stream(fixture_repo, tmp_path):
+    out = tmp_path / "plan.json"
+    result = run_gse_unread(
+        "plan", sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+        stderr_too=True,
+    )
+
+    assert result.returncode == 2
+    assert "BLOCKED_DELETE" in out.read_text()
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full, which Linux has")
+def test_cli_plan_writes_the_plan_before_it_prints(fixture_repo, tmp_path):
+    """A full disk under stdout fails the command and leaves the plan whole."""
+    out = tmp_path / "plan.json"
+
+    with open("/dev/full", "w") as full:
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "graphstage",
+                "plan", parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"),
+                "--repo", str(fixture_repo.path),
+                "--out", str(out),
+            ],
+            stdout=full,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+
+    assert_plain_failure(result, "cannot write to standard output")
+    assert out.read_text() == plan_to_json(
+        build_plan(fixture_repo.repo, parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"))
+    )

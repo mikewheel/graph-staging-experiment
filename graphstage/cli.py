@@ -14,6 +14,7 @@ entry point.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -55,6 +56,43 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _say(text: str, *, error: bool = False) -> None:
+    """Print to stdout, or to stderr for an error.
+
+    When the reader has gone away, as in `gse plan a b | head`, the rest of
+    that stream's output is dropped and the command carries on to its exit
+    status. Any other failure to write to stdout ends the command with an
+    error."""
+    stream = sys.stderr if error else sys.stdout
+
+    if stream is None:
+        return
+
+    try:
+        print(text, file=stream, flush=True)
+    except OSError as exc:
+        """
+        Python flushes the stream once more as it exits. Pointing the
+        descriptor at the null device lets that flush succeed.
+        """
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+
+        if error or isinstance(exc, BrokenPipeError):
+            return
+
+        raise _Failure(f"cannot write to standard output: {exc.strerror or exc}") from exc
+
+
+def _print_any_character() -> None:
+    """Have stdout write a character its encoding lacks as a backslash
+    escape, as stderr does. The rendering holds an em dash and whatever
+    text the data files hold."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+
+    if reconfigure:
+        reconfigure(errors="backslashreplace")
+
+
 def _open_repo(path: str):
     import pygit2
 
@@ -75,17 +113,28 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             + _error_lines(exc)
         ) from exc
 
-    print(render_plan(plan))
+    """
+    The plan file is UTF-8 whatever the locale. Its bytes are complete
+    before the file is opened, and it is written before anything is printed,
+    so a failed write or a closed terminal leaves no partial plan behind.
+    """
+    data = plan_to_json(plan).encode("utf-8", "backslashreplace")
 
     try:
-        Path(args.out).write_text(plan_to_json(plan))
+        Path(args.out).write_bytes(data)
+        unwritten = None
     except OSError as exc:
-        raise _Failure(f"cannot write {args.out}: {exc.strerror or exc}") from exc
+        unwritten = f"cannot write {args.out}: {exc.strerror or exc}"
 
-    print(f"\nwrote {args.out}")
+    _say(render_plan(plan))
+
+    if unwritten:
+        raise _Failure(unwritten)
+
+    _say(f"\nwrote {args.out}")
 
     if compile_errors(plan.changeset):
-        print("plan is UNAPPLIABLE: fix the errors above and re-plan", file=sys.stderr)
+        _say("plan is UNAPPLIABLE: fix the errors above and re-plan", error=True)
         return 2
 
     return 0
@@ -110,9 +159,11 @@ def _apply_target(args: argparse.Namespace) -> Plan | None:
         return None
 
     try:
-        text = Path(args.plan_file).read_text()
+        text = Path(args.plan_file).read_text(encoding="utf-8")
     except OSError as exc:
         raise _Failure(f"cannot read {args.plan_file}: {exc.strerror or exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise _Failure(f"{args.plan_file} is not UTF-8 text, so it is not a plan file") from exc
 
     return plan_from_json(text)
 
@@ -144,10 +195,10 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     try:
         if plan is None:
             applied = init_ledger(driver, repo, args.init)
-            print(f"ledger initialized at {applied.to_ref[:7]}; cold start applied")
+            _say(f"ledger initialized at {applied.to_ref[:7]}; cold start applied")
         else:
             apply_plan(driver, plan)
-            print(f"applied: ledger moved {plan.from_ref[:7]} -> {plan.to_ref[:7]}")
+            _say(f"applied: ledger moved {plan.from_ref[:7]} -> {plan.to_ref[:7]}")
 
         return 0
     except CompileFailed as exc:
@@ -161,13 +212,14 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _print_any_character()
     args = _parser().parse_args(argv)
     command = _cmd_plan if args.command == "plan" else _cmd_apply
 
     try:
         return command(args)
     except (GraphStageError, _Failure) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        _say(f"error: {exc}", error=True)
         return 2
 
 
