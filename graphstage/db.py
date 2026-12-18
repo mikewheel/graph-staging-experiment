@@ -3,9 +3,10 @@
 The ledger is a singleton `(:_StagingMeta {applied_ref})`. Apply is one
 transaction:
 
-1. Compare-and-swap: `MATCH (m:_StagingMeta) WHERE m.applied_ref = $from
-   SET m.applied_ref = $to` — update count != 1 -> abort. A stale plan
-   physically cannot fire.
+1. Compare-and-swap: write-lock the ledger node, read `applied_ref`, and
+   move it to the plan's `to_ref` only if it equals the plan's `from_ref`.
+   A stale plan physically cannot fire, and of two applies that start
+   together the second waits for the first and then finds the ledger moved.
 2. Execute the plan's statements in phase order.
 3. Commit — graph and ledger move together, or neither moves.
 
@@ -102,6 +103,22 @@ def _commit(tx) -> None:
         ) from exc
 
 
+def _locked_ledger(tx) -> list[str | None]:
+    """Write-lock every ledger node for the rest of the transaction and
+    return the ref each one records.
+
+    The write comes before the read. Neo4j reads committed data without
+    taking a lock, so a transaction that compared `applied_ref` first and
+    then waited for the lock would act on the value from before its wait,
+    and two applies from one ref would both go through."""
+    rows = tx.run(
+        "MATCH (m:_StagingMeta) SET m._lock = true "
+        "WITH m RETURN m.applied_ref AS applied_ref"
+    )
+
+    return [row["applied_ref"] for row in rows]
+
+
 def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
     """`gse apply --init <ref>`: bootstrap the ledger / cold start.
 
@@ -136,8 +153,9 @@ def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
 def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
     """One transaction, per SPEC §7:
 
-    1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref;
-       update count != 1 -> StalePlanError, nothing written.
+    1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref. A
+       ledger at another ref is StalePlanError; no ledger, or more than
+       one, is LedgerError. Nothing is written in either case.
     2. Execute the plan's statements in phase order.
     3. Commit — graph and ledger move together, or neither moves.
 
@@ -154,16 +172,30 @@ def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
 
     with driver.session(database=database) as session:
         with session.begin_transaction() as tx:
-            updated = tx.run(
-                "MATCH (m:_StagingMeta) WHERE m.applied_ref = $from_ref "
-                "SET m.applied_ref = $to_ref RETURN count(m) AS n",
-                {"from_ref": plan.from_ref, "to_ref": plan.to_ref},
-            ).single()["n"]
-            if updated != 1:
-                raise StalePlanError(
-                    f"ledger is not at {plan.from_ref[:7]} (CAS matched {updated} rows); "
-                    "the graph moved since this plan was compiled — re-plan from the "
-                    "current applied_ref"
+            recorded = _locked_ledger(tx)
+
+            if not recorded:
+                raise LedgerError(
+                    "this database has no ledger; run `gse apply --init <ref>` first"
                 )
+
+            if len(recorded) > 1:
+                raise LedgerError(
+                    f"this database has {len(recorded)} (:_StagingMeta) ledger nodes, at "
+                    f"{', '.join(sorted(str(ref)[:7] for ref in recorded))}; "
+                    "delete all but the one the graph matches, then apply again"
+                )
+
+            if recorded[0] != plan.from_ref:
+                raise StalePlanError(
+                    f"the ledger is at {str(recorded[0])[:7]} and this plan starts from "
+                    f"{plan.from_ref[:7]}, so the graph has moved since the plan was "
+                    f"compiled; re-plan from {recorded[0]}"
+                )
+
+            tx.run(
+                "MATCH (m:_StagingMeta) SET m.applied_ref = $to_ref REMOVE m._lock",
+                {"to_ref": plan.to_ref},
+            ).consume()
             _run_statements(tx, plan)
             _commit(tx)

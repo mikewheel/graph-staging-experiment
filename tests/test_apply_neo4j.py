@@ -16,6 +16,8 @@ dedicated, blank-slate instance (the compose file provides one).
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -135,9 +137,71 @@ def test_stale_plan_physically_cannot_fire(db, fixture_repo):
     apply_plan(db, plan)
     after_first = snapshot(db)
 
-    with pytest.raises(StalePlanError):
+    with pytest.raises(StalePlanError) as stale:
         apply_plan(db, plan)  # the ledger has moved to A1; this plan is stale
+
     assert snapshot(db) == after_first
+    assert f"re-plan from {sha(fixture_repo, 'A1')}" in str(stale.value)
+
+
+def test_a_plan_for_a_database_with_no_ledger_says_to_init(db, fixture_repo):
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    with pytest.raises(LedgerError) as refused:
+        apply_plan(db, plan)
+
+    assert "no ledger; run `gse apply --init <ref>` first" in str(refused.value)
+    assert snapshot(db) == GraphSnapshot(nodes=(), relationships=())
+
+
+def test_two_ledger_nodes_are_reported_as_such(db, fixture_repo):
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+
+    with db.session() as session:
+        session.run("CREATE (:_StagingMeta {applied_ref: $ref})", ref=sha(fixture_repo, "A0")).consume()
+
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError) as refused:
+        apply_plan(db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+    assert "has 2 (:_StagingMeta) ledger nodes" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(db, fixture_repo):
+    """Two applies start from A0. While the first holds the ledger, the
+    second waits. Once the first commits, the second must find the ledger
+    moved, and leave the graph alone."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+    second = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    outcome: list[BaseException | None] = []
+
+    def apply_second() -> None:
+        try:
+            apply_plan(db, second)
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    waiting = threading.Thread(target=apply_second)
+
+    with db.session() as session, session.begin_transaction() as first:
+        first.run("MATCH (m:_StagingMeta) SET m._lock = true").consume()
+        waiting.start()
+        time.sleep(1.5)  # long enough for the second apply to reach the ledger
+        first.run(
+            "MATCH (m:_StagingMeta) SET m.applied_ref = $ref REMOVE m._lock",
+            ref=sha(fixture_repo, "A3"),
+        ).consume()
+        first.commit()
+
+    waiting.join(timeout=30)
+
+    assert [type(result) for result in outcome] == [StalePlanError]
+    assert snapshot(db) == expected_db(Snapshot.empty(), sha(fixture_repo, "A3"))
 
 
 def test_unappliable_plan_is_refused_before_touching_the_database(db, fixture_repo):

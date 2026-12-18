@@ -85,8 +85,8 @@ class EmitError(GraphStageError):
 
 
 class StalePlanError(GraphStageError):
-    """The compare-and-swap on (:_StagingMeta {applied_ref}) did not update
-    exactly one row: the ledger moved since this plan was compiled (SPEC §7)."""
+    """The ledger is not at the plan's from_ref: the graph moved since this
+    plan was compiled (SPEC §7)."""
 
 
 class LedgerError(GraphStageError):

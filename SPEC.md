@@ -290,8 +290,10 @@ attribution. openCypher-targeted, Neo4j-verified, Neptune-intended.
 ## 7. Apply — transaction + compare-and-swap
 
 Singleton `(:_StagingMeta {applied_ref})`. One transaction:
-1. `MATCH (m:_StagingMeta) WHERE m.applied_ref = $from SET m.applied_ref = $to`
-   — update count ≠ 1 → abort (stale plan physically cannot fire).
+1. Write-lock the ledger node, then read `applied_ref`. If it is not the
+   plan's `from_ref` → abort (stale plan physically cannot fire). Otherwise
+   set it to the plan's `to_ref`. Locking before reading makes the second of
+   two concurrent applies wait and then see the moved ledger.
 2. Execute statements in phase order. 3. Commit — graph and ledger together.
 
 `gse apply --init <ref>` bootstraps (cold start = materialize + emit-all).

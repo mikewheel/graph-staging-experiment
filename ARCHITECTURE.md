@@ -354,11 +354,12 @@ compatibility path. openCypher-targeted, Neo4j-verified, Neptune-intended.
 A single bookkeeping node, `(:_StagingMeta {applied_ref})`, records which
 commit the graph currently reflects. Applying a plan is one transaction:
 
-1. **Compare-and-swap the ledger**: `MATCH (m:_StagingMeta) WHERE
-   m.applied_ref = $from SET m.applied_ref = $to`. If that didn't update
-   exactly one row, the graph has moved since the plan was compiled —
-   abort. There is no window between checking and setting; a stale plan
-   physically cannot fire.
+1. **Compare-and-swap the ledger**: write-lock the ledger node, read
+   `applied_ref`, and move it to the plan's `to_ref` only if it equals the
+   plan's `from_ref`. Otherwise the graph has moved since the plan was
+   compiled — abort. The lock is taken before the read, so of two applies
+   that start together the second waits and then sees the moved ledger; a
+   stale plan physically cannot fire.
 2. **Run the statements** in phase order, each executed eagerly so a
    failure aborts at its own statement.
 3. **Commit** — the graph and the ledger move together, or neither moves.
