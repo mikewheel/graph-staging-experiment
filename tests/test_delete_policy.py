@@ -13,8 +13,13 @@ from graphstage import (
     CreateEdge,
     DeleteEdge,
     DeleteNode,
+    NodeRecord,
+    Snapshot,
+    compile_delta,
     compile_errors,
     compile_warnings,
+    git_delta,
+    materialize,
     pending_edges,
     state_ops,
 )
@@ -168,8 +173,9 @@ def test_block_holds_when_the_same_commit_touches_a_manifest(tmp_path):
 
 
 def test_block_holds_when_the_rules_stop_claiming_the_file(tmp_path):
-    """The team file stays, and Teams no longer matches it. No rule at the
-    target commit claims the file, so it keeps the policy it last had."""
+    """The team file stays and gains a field that Teams now excludes. The
+    rules at the target commit claim the file as it was, and their policy
+    decides."""
     child = BASE | {
         "manifests/teams.py": teams(extra=' and "retired" not in ctx.data()'),
         "teams/analytics.yaml": "id: analytics\nretired: true\n",
@@ -440,3 +446,24 @@ def test_a_node_that_refers_to_itself_is_not_its_own_dependent(tmp_path, mode):
     assert compile_errors(cs) == []
     assert DeleteNode("alice") in cs
     assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [("alicia", "alice")]
+
+
+def test_a_node_no_file_accounts_for_is_held_by_a_reference_to_it(tmp_path):
+    """The previous state holds a team that no file of the old commit
+    produces, with an edge from alice, whose file names it. Nothing says how
+    that node may be deleted, so the default, block, applies."""
+    parent = BASE | {"people/alice.yaml": "id: alice\nteam: ghost\n"}
+    child = in_mode("full-refresh", parent)
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+    rebuilt = materialize(repo, old)
+    prev = Snapshot(
+        nodes=rebuilt.nodes | {"ghost": NodeRecord(frozenset({"Team"}), {"id": "ghost"})},
+        edges=rebuilt.edges | {("alice", "MEMBER_OF", "ghost")},
+    )
+
+    cs = compile_delta(prev, repo, old, new, git_delta(repo, old, new))
+
+    ((subject, detail),) = blocked(cs)
+
+    assert subject == "ghost"
+    assert detail.startswith("on_delete=block refuses the delete")

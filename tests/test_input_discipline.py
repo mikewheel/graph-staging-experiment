@@ -149,6 +149,7 @@ def test_reserved_key_property_is_a_parse_error(tmp_path):
         'id: a\n"": anonymous\n',          # an empty field name is not a property name
         'id: a\n"a\\0b": 1\n',             # nor is one that holds a NUL
         "id: a\nsize: 9223372036854775808\n",  # one past the largest 64-bit integer
+        "id: a\nsize: -9223372036854775809\n",  # one below the smallest
         b"id: a\nname: caf\xe9\n",         # Latin-1 bytes — not UTF-8
     ],
 )
@@ -349,6 +350,35 @@ def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
         ("MANIFEST_LOAD_ERROR", "manifests/things.py")
     ]
     assert state_ops(cs) == []
+
+
+def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(tmp_path):
+    source = """\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Halved(FieldIdentity):
+    def key(self, ctx):
+        return str(10 // ctx.data()[self.field])
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Halved("size")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+"""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": source, "things/a.yaml": "size: 0\n"},
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+    assert "things.Things.identity.key() raised ZeroDivisionError" in error.detail
+    assert "things/a.yaml" in error.detail
 
 
 def test_an_identity_strategy_must_return_a_string_key(tmp_path):
