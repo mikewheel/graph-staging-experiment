@@ -38,6 +38,7 @@ from .manifest import (
     FileContext,
     TreeQuery,
     canon,
+    file_props,
     same_answers,
     tree_queries,
 )
@@ -111,13 +112,13 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
     """Evaluate every manifest against one file. None = matches nothing
     (silently ignored, SPEC §1.3). Raises _FactProblem for PARSE_ERROR,
     MISSING_IDENTITY_FIELD, IDENTITY_CONFLICT."""
+    matched = _matching(manifests, ctx)
+
+    if not matched:
+        return None
+
     try:
-        matched = _matching(manifests, ctx)
-
-        if not matched:
-            return None
-
-        props = ctx.data()
+        props = file_props(ctx)
     except DataFileError as exc:
         raise _FactProblem(CompileError("PARSE_ERROR", exc.path, exc.detail)) from exc
 

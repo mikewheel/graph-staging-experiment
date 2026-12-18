@@ -57,6 +57,11 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
         module_name = f"graphstage_manifests.{stem}"
         namespace: dict = {"__name__": module_name}
         try:
+            source.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ManifestLoadError(path, "not valid UTF-8") from exc
+
+        try:
             code = compile(source, f"<{tree.sha[:7]}:{path}>", "exec")
             exec(code, namespace)  # noqa: S102 — the whole design executes rules
         except Exception as exc:

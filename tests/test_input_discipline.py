@@ -145,6 +145,10 @@ def test_reserved_key_property_is_a_parse_error(tmp_path):
         "- just\n- a\n- list\n",           # non-mapping top level
         "id: [unclosed\n",                 # unparseable
         "id: a\nscore: .nan\n",            # NaN breaks value equality — refused
+        "id: a\nname: one\nname: two\n",   # a field spelled twice — YAML would keep the last
+        'id: a\n"": anonymous\n',          # an empty field name is not a property name
+        "id: a\nsize: 9223372036854775808\n",  # one past the largest 64-bit integer
+        b"id: a\nname: caf\xe9\n",         # Latin-1 bytes — not UTF-8
     ],
 )
 def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
@@ -156,6 +160,85 @@ def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
     error = single_error(repo, head)
     assert error.code == "PARSE_ERROR"
     assert error.subject == "things/a.yaml"
+
+
+def test_the_largest_64_bit_integers_are_accepted(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\nhigh: 9223372036854775807\nlow: -9223372036854775808\n",
+        },
+    )
+
+    props = materialize(repo, head).nodes["a"].props
+
+    assert props["high"] == 2**63 - 1 and props["low"] == -(2**63)
+
+
+# --- content predicates and the files they do not claim (§1.3) ----------------
+
+# Claims a file by path OR by content, like the fixture's People manifest.
+BY_CONTENT_PY = THINGS_PY.replace(
+    'return ctx.path.startswith("things/")',
+    'return ctx.path.startswith("things/") or "serial" in ctx.data()',
+)
+
+WORKFLOW_YML = """\
+name: ci
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+"""
+
+
+def test_content_predicates_ignore_files_they_do_not_claim(tmp_path):
+    """A predicate that reads ctx.data() runs over every YAML and JSON file in
+    the repo. Files it does not claim are invisible whatever they hold: a CI
+    workflow with lists and nested maps, a multi-document file, a file that
+    is not YAML at all."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": BY_CONTENT_PY,
+            "things/a.yaml": "id: a\n",
+            ".github/workflows/ci.yml": WORKFLOW_YML,
+            "deploy/k8s.yaml": "kind: Service\n---\nkind: Deployment\n",
+            "notes/broken.yaml": "id: [unclosed\n",
+            "package.json": '{"name": "x", "scripts": {"test": "pytest"}}\n',
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
+def test_a_file_claimed_by_content_must_pass_the_discipline(tmp_path):
+    """spare.yaml is outside things/ and has a `serial`, so the manifest
+    claims it. Its list value is then a PARSE_ERROR, as it would be for a
+    file claimed by path."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": BY_CONTENT_PY,
+            "misc/spare.yaml": "id: spare\nserial: 7\ntags: [x, y]\n",
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "PARSE_ERROR"
+    assert error.subject == "misc/spare.yaml"
+    assert "tags" in error.detail
+
+
+def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
+    from graphstage import FileContext
+
+    assert FileContext("a.yaml", "id: [unclosed\n").data() == {}
+    assert FileContext("a.yaml", "- a\n- list\n").data() == {}
+    assert FileContext("a.yaml", "").data() == {}
+    assert FileContext("a.yaml", "id: a\ntags: [x]\n").data() == {"id": "a", "tags": ["x"]}
 
 
 # --- loud refusals: MANIFEST_LOAD_ERROR (§2) ----------------------------------

@@ -67,7 +67,9 @@ def read_blob(repo: pygit2.Repository, tree: pygit2.Tree, path: str) -> str | No
     entry = tree[path]
     if entry.type_str != "blob":
         return None
-    return repo[entry.id].data.decode()
+    # Bytes that are not UTF-8 survive as surrogates, so the read never
+    # raises; the parser reports such a file as PARSE_ERROR.
+    return repo[entry.id].data.decode("utf-8", "surrogateescape")
 
 
 class TreeView:

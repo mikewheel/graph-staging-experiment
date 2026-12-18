@@ -33,6 +33,9 @@ from .model import Scalar
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
 
+# Neo4j (and openCypher) integers are 64-bit.
+INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+
 # Reserved names (SPEC §1.3): the compiler's own addressing scheme.
 RESERVED_PROP = "_key"
 RESERVED_LABELS = ("_Staged", "_StagingMeta")
@@ -74,7 +77,7 @@ class FileContext:
     tree: object | None = None  # the TreeView this file was read from
 
     def raw(self) -> bytes:
-        return self.text.encode("utf-8")
+        return self.text.encode("utf-8", "surrogateescape")
 
     def exists(self, path: str) -> bool:
         """Does any path (blob or directory) exist in this file's tree?"""
@@ -91,17 +94,14 @@ class FileContext:
 
         return answer
 
-    def data(self) -> dict[str, Scalar]:
-        """The file's fields: a flat mapping of str -> scalar, parsed once and
-        cached. Enforces the input discipline (SPEC §1.3) loudly:
-        unparseable content, a non-mapping top level, non-string field names,
-        non-scalar values (lists/maps/null), or the reserved `_key` field all
-        raise, and the compile reports PARSE_ERROR for this file."""
-        cached = self.__dict__.get("_data")
-        if cached is None:
-            cached = _parse_data(self.path, self.text)
-            object.__setattr__(self, "_data", cached)
-        return cached
+    def data(self) -> dict:
+        """The file's top-level fields as written, parsed once and cached.
+
+        A file that does not parse to a mapping reads as `{}`, so a predicate
+        can test content on any file in the repo. The input discipline
+        (SPEC §1.3) applies to the files a manifest claims: see `file_props`.
+        """
+        return self._parsed().fields
 
     def _children(self, path: str) -> list[str]:
         if self.tree is None:
@@ -131,6 +131,15 @@ class FileContext:
 
         queries.append((kind, path, answer))
 
+    def _parsed(self) -> "_Parsed":
+        parsed = self.__dict__.get("_parse")
+
+        if parsed is None:
+            parsed = _parse(self.text)
+            object.__setattr__(self, "_parse", parsed)
+
+        return parsed
+
 
 def tree_queries(ctx: FileContext) -> tuple[TreeQuery, ...]:
     """Every exists()/children() call made on this context, with its answer."""
@@ -150,33 +159,109 @@ def same_answers(queries: Sequence[TreeQuery], tree: object) -> bool:
     return True
 
 
-def _parse_data(path: str, text: str) -> dict[str, Scalar]:
+@dataclass(frozen=True)
+class _Parsed:
+    """One data file's YAML, read once."""
+
+    fields: dict  # the top-level mapping as written; {} when there is none
+    problem: str | None  # why the file is not a readable mapping
+    repeated: tuple[str, ...]  # field names the file spells more than once
+
+
+class _FieldLoader(yaml.SafeLoader):
+    """SafeLoader that remembers the keys a mapping spells more than once.
+    PyYAML keeps the last one and says nothing."""
+
+    def __init__(self, stream: str):
+        super().__init__(stream)
+        self.repeated: list[str] = []
+
+    def construct_mapping(self, node, deep=False):
+        seen: set = set()
+
+        for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+
+            key = self.construct_object(key_node)
+
+            if key in seen:
+                self.repeated.append(str(key))
+
+            seen.add(key)
+
+        return super().construct_mapping(node, deep=deep)
+
+
+def _parse(text: str) -> _Parsed:
     try:
-        raw = yaml.safe_load(text)
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _Parsed({}, "not valid UTF-8", ())
+
+    loader = _FieldLoader(text)
+
+    try:
+        raw = loader.get_single_data()
     except yaml.YAMLError as exc:
-        raise DataFileError(path, f"unparseable YAML/JSON: {exc}") from exc
+        return _Parsed({}, f"unparseable YAML/JSON: {exc}", ())
+    finally:
+        loader.dispose()
+
     if raw is None:
-        return {}
+        return _Parsed({}, None, ())
+
     if not isinstance(raw, Mapping):
-        raise DataFileError(path, f"top level must be a mapping, got {type(raw).__name__}")
-    data: dict[str, Scalar] = {}
-    for field, value in raw.items():
+        return _Parsed({}, f"top level must be a mapping, got {type(raw).__name__}", ())
+
+    return _Parsed(raw, None, tuple(loader.repeated))
+
+
+def file_props(ctx: FileContext) -> dict[str, Scalar]:
+    """The properties of a file some manifest claims: a flat mapping of
+    str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
+    content, a non-mapping top level, repeated or empty or non-string field
+    names, non-scalar values (lists/maps/null), integers outside 64 bits,
+    non-finite floats and the reserved `_key` field all raise DataFileError,
+    and the compile reports PARSE_ERROR for the file."""
+    parsed = ctx._parsed()
+
+    if parsed.problem is not None:
+        raise DataFileError(ctx.path, parsed.problem)
+
+    if parsed.repeated:
+        raise DataFileError(ctx.path, f"field {parsed.repeated[0]!r} appears more than once")
+
+    props: dict[str, Scalar] = {}
+
+    for field, value in parsed.fields.items():
         if not isinstance(field, str):
-            raise DataFileError(path, f"field names must be strings, got {field!r}")
+            raise DataFileError(ctx.path, f"field names must be strings, got {field!r}")
+
+        if field == "" or "\x00" in field:
+            raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
+
         if field == RESERVED_PROP:
-            raise DataFileError(path, f"{RESERVED_PROP!r} is reserved for the compiler")
+            raise DataFileError(ctx.path, f"{RESERVED_PROP!r} is reserved for the compiler")
+
         if not isinstance(value, (str, int, float, bool)) or value is None:
             raise DataFileError(
-                path,
+                ctx.path,
                 f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
             )
+
         if isinstance(value, float) and not math.isfinite(value):
             # NaN breaks value equality — and Snapshot equality IS the oracle.
             raise DataFileError(
-                path, f"field {field!r}: non-finite floats (nan/inf) are not scalars in v0"
+                ctx.path, f"field {field!r}: non-finite floats (nan/inf) are not scalars in v0"
             )
-        data[field] = value
-    return data
+
+        if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
+            raise DataFileError(ctx.path, f"field {field!r}: integer {value} does not fit in 64 bits")
+
+        props[field] = value
+
+    return props
 
 
 # --- identity strategies ------------------------------------------------------
