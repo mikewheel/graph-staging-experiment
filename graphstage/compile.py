@@ -668,7 +668,9 @@ def compile_delta(
     from new_ref — guaranteed identical at both refs in incremental mode.
 
     Errors are reported in-band as CompileError ops. An erroring changeset
-    carries NO state ops: there is no partial plan to mis-apply."""
+    carries NO state ops: there is no partial plan to mis-apply. They come in
+    the two stages `materialize` has: problems with a file or a manifest
+    first, then, once those are fixed, references and deletes."""
     if not delta:
         return []
 
@@ -1104,6 +1106,14 @@ def _compile_incremental(
             errors.append(_duplicate_key(key, [_claim(claimant), *others]))
         else:
             new_side[key] = candidates[0]
+
+    """
+    File-level problems are reported on their own, as the rebuild reports
+    them. Carrying on would count a broken file's node as deleted and every
+    reference to it as dangling.
+    """
+    if errors:
+        return _sorted_errors(errors)
 
     arriving = set(new_side)
     deleted = set(old_side) - arriving
