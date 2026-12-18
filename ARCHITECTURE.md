@@ -333,7 +333,7 @@ are addressed uniformly as `(n:_Staged {_key: $key})`:
 ```
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
              SET n:{Label1}:{Label2}
-SetProps   : MATCH … SET n += $set     /     MATCH … REMOVE n.{p1}, n.{p2}
+SetProps   : MATCH … SET n += $set     (a removed property is null in $set)
 AddLabel   : MATCH … SET n:{L}         RemoveLabel: MATCH … REMOVE n:{L}
 CreateEdge : MATCH (a…), (b…) MERGE (a)-[:{TYPE}]->(b)
 DeleteEdge : MATCH (a…)-[r:{TYPE}]->(b…) DELETE r

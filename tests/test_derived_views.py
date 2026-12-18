@@ -307,8 +307,8 @@ def test_uncanonicalizable_field_stays_inert_in_both_modes(tmp_path):
 
 def test_unset_of_a_non_identifier_field_emits_and_applies(tmp_path):
     """Audit follow-on: a legal YAML field named 'full name' is removed in a
-    later commit; SetProps.unset must survive plan emission (backtick
-    quoting) instead of crashing plan_to_json."""
+    later commit; SetProps.unset must survive plan emission instead of
+    crashing plan_to_json. The name travels as a parameter."""
     parent = {
         "manifests/people.py": PEOPLE_AUTO,
         "people/ada.yaml": "id: ada\nfull name: Ada Lovelace\n",
@@ -320,4 +320,4 @@ def test_unset_of_a_non_identifier_field_emits_and_applies(tmp_path):
 
     assert SetProps("ada", {}, ("full name",)) in cs
     text = plan_to_json(Plan(str(old), str(new), cs))
-    assert "REMOVE n.`full name`" in text
+    assert '"full name": null' in text

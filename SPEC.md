@@ -268,7 +268,7 @@ Per-dataset label matching died with datasets; emit matches uniformly:
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
              SET n:{L1}:{L2}...                      # derived labels in text
 SetProps   : MATCH (n:_Staged {_key: $key}) SET n += $set
-             MATCH (n:_Staged {_key: $key}) REMOVE n.{p1}, n.{p2}   # if unset
+                                           # an unset property is null in $set
 AddLabel   : MATCH (n:_Staged {_key: $key}) SET n:{L}
 RemoveLabel: MATCH (n:_Staged {_key: $key}) REMOVE n:{L}
 CreateEdge : MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})

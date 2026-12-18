@@ -15,6 +15,8 @@ dedicated, blank-slate instance (the compose file provides one).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from graphstage import (
@@ -225,3 +227,31 @@ def test_a_type_change_reaches_the_database(db, tmp_path):
         row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
 
     assert type(row["flag"]) is int and type(row["count"]) is float
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "full name",
+        "caf\\u00e9",
+        "c:\\users",
+        "zz\\u0060 WITH n MATCH (m) SET m.pwned = true //",
+    ],
+)
+def test_removing_a_field_removes_that_property_and_nothing_else(db, tmp_path, field):
+    """Neo4j replaces `\\uXXXX` escapes in the query text before parsing it.
+    Written into the text, the second name removed nothing, the third made
+    the statement fail, and the fourth ran its tail as Cypher against every
+    node."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "things/a.yaml": json.dumps({"id": "a", field: "x"}),
+        "things/bystander.yaml": "id: bystander\n",
+    }
+    child = parent | {"things/a.yaml": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    init_ledger(db, repo, str(old))
+    apply_plan(db, build_plan(repo, str(old), str(new)))
+
+    assert snapshot(db) == expected_db(materialize(repo, new), str(new))
