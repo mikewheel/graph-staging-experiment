@@ -548,3 +548,82 @@ def test_a_node_no_file_accounts_for_is_held_by_a_reference_to_it(tmp_path):
 
     assert subject == "ghost"
     assert detail.startswith("on_delete=block refuses the delete")
+
+
+TWO_PEOPLE = BASE | {
+    "people/one.yaml": "id: alice\nteam: analytics\n",
+    "people/two.yaml": "id: bob\n",
+}
+del TWO_PEOPLE["people/alice.yaml"]
+
+BY_PATH = TWO_PEOPLE | {
+    "manifests/people.py": people().replace('    identity = FieldIdentity("id")\n', ""),
+}
+
+"""
+Each commit deletes the team while one.yaml, which named it before, still
+names it. The file's node arrives under a key that is already in the graph.
+"""
+ONTO_AN_EXISTING_KEY = {
+    "the two files exchange ids": (
+        TWO_PEOPLE,
+        without(TWO_PEOPLE, "teams/analytics.yaml")
+        | {"people/one.yaml": "id: bob\nteam: analytics\n", "people/two.yaml": "id: alice\n"},
+        "(bob)-[MEMBER_OF]->(analytics)",
+    ),
+    "the file takes the id of a deleted file": (
+        TWO_PEOPLE,
+        without(TWO_PEOPLE, "teams/analytics.yaml", "people/two.yaml")
+        | {"people/one.yaml": "id: bob\nteam: analytics\n"},
+        "(bob)-[MEMBER_OF]->(analytics)",
+    ),
+    "another file takes the id the file gave up": (
+        TWO_PEOPLE,
+        without(TWO_PEOPLE, "teams/analytics.yaml")
+        | {"people/one.yaml": "id: alicia\nteam: analytics\n", "people/two.yaml": "id: alice\n"},
+        "(alicia)-[MEMBER_OF]->(analytics)",
+    ),
+    "the file is moved over another file": (
+        BY_PATH,
+        without(BY_PATH, "teams/analytics.yaml", "people/one.yaml")
+        | {"people/two.yaml": BY_PATH["people/one.yaml"]},
+        "(people/two.yaml)-[MEMBER_OF]->(analytics)",
+    ),
+}
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("case", ONTO_AN_EXISTING_KEY)
+def test_block_holds_when_the_dependent_lands_on_a_key_already_in_the_graph(
+    tmp_path,
+    mode,
+    case,
+):
+    parent, child, dependent = ONTO_AN_EXISTING_KEY[case]
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert dependent in detail
+
+
+@BOTH_MODES
+def test_a_first_reference_holds_the_node_when_a_dependent_goes_with_it(
+    tmp_path,
+    mode,
+):
+    """alice's file is deleted with her team, and bob's file names the team
+    for the first time. A dependent that left may be the one that arrived, so
+    the delete is refused."""
+    parent = BASE | {"people/bob.yaml": "id: bob\n"}
+    child = without(parent, "teams/analytics.yaml", "people/alice.yaml") | {
+        "people/bob.yaml": "id: bob\nteam: analytics\n",
+    }
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(bob)-[MEMBER_OF]->(analytics)" in detail
+

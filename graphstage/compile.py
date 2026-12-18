@@ -690,19 +690,27 @@ def _dependents(
     survivors: Iterable[FileFacts],
     view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
+    key_before: dict[str, Key],
 ) -> dict[Key, set[Edge]]:
     """For each deleted key, the references that still hold it.
 
     `restored` holds the deleted nodes. Resolving a surviving file's edges
     with them put back shows which references the file still makes. Such a
     reference holds the deleted node when it continues an edge the node had:
-    its source had an edge into the node before, or its source is a new node
-    and a node deleted with the target had one, which is how a re-keyed or
-    renamed dependent arrives. The edge type is left out of the comparison,
-    since a rules change can rename it.
 
-    A source that was repointed in the same change holds nothing, and neither
-    does a reference first written in it. A reference to the path of a
+    - its source had an edge into the node before;
+    - its file's node had one under another key, the one `key_before` gives
+      for the file's path, which is how a dependent that takes a key already
+      in the graph arrives;
+    - a node that had one is deleted in the same change, which is how a
+      renamed dependent arrives.
+
+    The edge type is left out of the comparison, since a rules change can
+    rename it.
+
+    A source that was repointed in the same change holds nothing. Neither
+    does a reference first written in it, while every node that had an edge
+    into the deleted one is still there. A reference to the path of a
     re-keyed file holds the old node, so re-keying a node that others point
     at is a delete with dependents."""
     if not restored:
@@ -718,14 +726,19 @@ def _dependents(
     held: dict[Key, set[Edge]] = {}
 
     for facts in survivors:
+        was = key_before.get(facts.path, facts.key)
+        had_an_edge_into = {
+            target
+            for target, sources in sources_before.items()
+            if facts.key in sources or was in sources
+        }
         still_wanted, _, _ = _resolve_edges(facts, with_deleted, resolver, vacated)
 
         for edge in still_wanted:
-            source, _, target = edge
-            before = sources_before.get(target, set())
-            replaces_a_dependent = source not in prev.nodes and not before.isdisjoint(restored)
+            target = edge[2]
+            a_dependent_left = not sources_before.get(target, set()).isdisjoint(restored)
 
-            if source in before or replaces_a_dependent:
+            if target in had_an_edge_into or a_dependent_left:
                 held.setdefault(target, set()).add(edge)
 
     return held
@@ -1160,7 +1173,19 @@ def _blocked_deletes_after_refresh(
         governing[key] = claimed or was.matched
         vacated[was.path] = key
 
-    held = _dependents(prev, restored, vacated, new.facts.values(), new.snapshot.nodes, new.resolver)
+    key_before = {
+        facts.path: key
+        for key, facts in old_facts.items()
+    }
+    held = _dependents(
+        prev,
+        restored,
+        vacated,
+        new.facts.values(),
+        new.snapshot.nodes,
+        new.resolver,
+        key_before,
+    )
     errors = []
 
     for key in sorted(held):
@@ -1237,6 +1262,7 @@ def _compile_incremental(
     """
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
+    key_before: dict[str, Key] = {}  # the key each delta file's node had
 
     for status, path in entries:
         old_facts = new_facts = None
@@ -1260,6 +1286,7 @@ def _compile_incremental(
                     )
 
                 old_side[old_facts.key] = old_facts
+                key_before[path] = old_facts.key
 
         if status in ("A", "M"):
             evaluated = resolver.evaluate(path)
@@ -1352,8 +1379,9 @@ def _compile_incremental(
         outgoing.setdefault(edge[0], set()).add(edge)
 
     """
-    The delete policy needs the facts of surviving nodes that had an edge
-    into a deleted node, and of new nodes, which may replace one that had.
+    The delete policy needs the facts of every file of the delta, which may
+    have written a reference in this change, and of the untouched files
+    whose node had an edge into a deleted node.
     """
     points_at_deleted = {
         edge[0]
@@ -1368,9 +1396,7 @@ def _compile_incremental(
         errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, outgoing.get(key, set())))
-
-        if key in points_at_deleted or key not in prev.nodes:
-            survivors.append(facts)
+        survivors.append(facts)
 
     """
     The derived views (§1.2). A node whose file is outside the delta can gain
@@ -1429,7 +1455,7 @@ def _compile_incremental(
         key: prev.nodes[key]
         for key in deleted
     }
-    held = _dependents(prev, restored, vacated, survivors, effective, resolver)
+    held = _dependents(prev, restored, vacated, survivors, effective, resolver, key_before)
 
     for key in sorted(deleted):
         facts = old_side[key]
