@@ -1189,10 +1189,12 @@ def _compile_incremental(
         previous = outgoing.get(src_key, set())
         desired, node_pending, edge_errors = _resolve_edges(facts, effective, resolver)
 
+        # A failing reference counts even when a second rule still yields the same edge.
+        errors.extend(edge_errors)
+
         if desired == previous:
             continue  # the common case: nothing this delta did concerns this node
 
-        errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, previous))
 

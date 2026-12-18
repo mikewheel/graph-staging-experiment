@@ -170,6 +170,49 @@ def test_untouched_fail_reference_errors_when_its_target_vacates(tmp_path):
     assert [e.code for e in exc_info.value.errors] == ["DANGLING_REF"]
 
 
+# One edge, two producers: the same field is a key under two fail-policy rules.
+PEOPLE_TWO_RULES = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class People(NodeManifest):
+    label = "Person"
+    identity = FieldIdentity("id")
+    on_delete = "cascade"
+    edges = [
+        EdgeRule(field="group", type="MEMBER_OF", target="teams"),
+        EdgeRule(field="group", type="MEMBER_OF", target="orgs"),
+    ]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("people/")
+'''
+
+
+def test_a_failing_reference_is_reported_when_another_rule_keeps_the_edge(tmp_path):
+    """alice's `group` satisfies two rules that yield the same edge. The team
+    loses :Team and stays an :Org, so one rule fails while the edge stays.
+    The rebuild refuses the tree, and so must the incremental compile."""
+    parent = {
+        "manifests/people.py": PEOPLE_TWO_RULES,
+        "manifests/teams.py": TEAMS_CONTENT_GATED,
+        "manifests/orgs.py": ORGS,
+        "people/alice.yaml": "id: alice\ngroup: analytics\n",
+        "teams/analytics.yaml": "id: analytics\nbudget: 10\n",
+    }
+    child = parent | {"teams/analytics.yaml": "id: analytics\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    with pytest.raises(CompileFailed) as rebuild:
+        materialize(repo, new)
+
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert compile_errors(cs) == list(rebuild.value.errors)
+    assert [error.code for error in compile_errors(cs)] == ["DANGLING_REF"]
+    assert state_ops(cs) == []
+
+
 def test_shared_label_rules_do_not_leak_to_unmatched_nodes(tmp_path):
     """Audit finding D (critical): two manifests may declare the SAME label
     with different predicates and different edge rules. alice matches only
