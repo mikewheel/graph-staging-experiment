@@ -244,16 +244,193 @@ MANIFESTS = [folder("things"), folder("parts")]
 '''
 
 
-@pytest.mark.parametrize("source", [IN_A_LOOP, IN_A_LIST])
+# The classes the loop left behind are gone before the loader looks.
+COLLECTED = IN_A_LOOP + """
+import gc
+
+gc.collect()
+"""
+
+SLOTTED_IN_A_LOOP = IN_A_LOOP.replace(
+    "from graphstage", "from dataclasses import dataclass\n\nfrom graphstage"
+).replace("    class Folder", "    @dataclass(slots=True)\n    class Folder")
+
+
+@pytest.mark.parametrize(
+    "source, left",
+    [
+        (IN_A_LOOP, "2 NodeManifest subclass(es) named Folder"),
+        (COLLECTED, "2 NodeManifest subclass(es) named Folder"),
+        (SLOTTED_IN_A_LOOP, "2 NodeManifest subclass(es) named Folder"),
+        (IN_A_LIST, "2 NodeManifest subclass(es) named folder.<locals>.Folder"),
+    ],
+    ids=["in a loop", "in a loop, then collected", "slotted, in a loop", "in a list"],
+)
 def test_a_manifest_class_without_a_name_of_its_own_is_refused(
     tmp_path,
     source,
+    left,
 ):
     """The loader finds manifests by their module-level names. These classes
     used to be skipped, and their files left the graph without a word."""
     error = load_error(tmp_path, source)
 
-    assert "defines NodeManifest subclass Folder with no module-level name of its own" in error.detail
+    assert f"leaves {left} without a module-level name" in error.detail
+    assert "bind each manifest class to a top-level name of its own" in error.detail
+
+
+SLOTTED = '''\
+from dataclasses import dataclass
+
+from graphstage import NodeManifest
+
+
+@dataclass(slots=True)
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+# A base that only a named manifest uses: deleted, or local to a factory.
+DELETED_BASE = '''\
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    def matches(self, ctx):
+        return ctx.path.startswith(self.prefix)
+
+
+class Things(Folder):
+    label = "Thing"
+    prefix = "things/"
+
+
+del Folder
+'''
+
+BASE_IN_A_FACTORY = '''\
+from graphstage import NodeManifest
+
+
+def folder(name):
+    class Folder(NodeManifest):
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    class Rule(Folder):
+        label = name.capitalize().rstrip("s")
+
+    return Rule
+
+
+Things = folder("things")
+'''
+
+# A decorator that binds a subclass of the class its statement built.
+DECORATED = '''\
+from graphstage import NodeManifest
+
+
+def in_things(cls):
+    class InThings(cls):
+        def matches(self, ctx):
+            return ctx.path.startswith("things/")
+
+    return InThings
+
+
+@in_things
+class Things(NodeManifest):
+    label = "Thing"
+'''
+
+
+@pytest.mark.parametrize(
+    "source",
+    [SLOTTED, DELETED_BASE, BASE_IN_A_FACTORY, DECORATED],
+    ids=["a copy made by a decorator", "a deleted base", "a base in a factory", "a decorated class"],
+)
+def test_a_class_that_a_named_manifest_stands_for_needs_no_name(
+    tmp_path,
+    source,
+):
+    """`@dataclass(slots=True)` binds a copy of the class its statement
+    built, and a base class lives on in the manifest that inherits from it.
+    Neither is a manifest that was dropped."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": source, "things/a.yaml": "name: A\n"},
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["things.Things"]
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
+
+
+KIT = '''\
+import types
+
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    """A base for manifests. It is not one itself."""
+
+    def matches(self, ctx):
+        return ctx.path.startswith(self.prefix)
+
+
+def folder(label, prefix):
+    return types.new_class(label, (Folder,), exec_body=lambda ns: ns.update(label=label, prefix=prefix))
+'''
+
+FROM_A_KIT = '''\
+from rules_kit import Folder, folder
+
+Things = folder("Thing", "things/")
+
+
+class Parts(Folder):
+    label = "Part"
+    prefix = "parts/"
+'''
+
+
+def test_a_class_made_by_an_installed_factory_is_a_manifest(
+    tmp_path,
+    monkeypatch,
+):
+    """`Things` is made by a function of an installed package, so its
+    `__module__` is not the manifest module. It is bound to a module-level
+    name there, which makes it a manifest. `Folder` is imported, and is the
+    package's class: no manifest, on the first import and on every later one."""
+    (tmp_path / "installed").mkdir()
+    (tmp_path / "installed" / "rules_kit.py").write_text(KIT)
+    monkeypatch.syspath_prepend(str(tmp_path / "installed"))
+    monkeypatch.delitem(sys.modules, "rules_kit", raising=False)
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": FROM_A_KIT, "things/a.yaml": "n: 1\n", "parts/b.yaml": "n: 2\n"},
+    )
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["things.Things", "things.Parts"]
+
+    assert {
+        key: sorted(node.labels)
+        for key, node in materialize(repo, head).nodes.items()
+    } == {"things/a.yaml": ["Thing"], "parts/b.yaml": ["Part"]}
+
+    del sys.modules["rules_kit"]
 
 
 FROM_A_FACTORY = '''\
