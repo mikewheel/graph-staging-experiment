@@ -21,7 +21,7 @@ apply = ["neo4j>=5.28"]
 docs = ["sphinx>=8", "furo>=2024.8", "myst-parser>=4"]
 
 [project.scripts]
-gse = "graphstage.cli:main"
+gse = "graphstage.__main__:main"
 
 [tool.setuptools]
 packages = ["graphstage"]

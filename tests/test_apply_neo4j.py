@@ -44,7 +44,7 @@ from graphstage import (
     order_state_ops,
     plan_to_json,
 )
-from graphstage.cli import main
+from graphstage.__main__ import main
 from graphstage.db import CONSTRAINTS, apply_plan, cold_start, init_ledger
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS

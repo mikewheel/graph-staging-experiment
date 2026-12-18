@@ -33,7 +33,6 @@ from graphstage import (
     apply_changeset,
     build_init_plan,
     build_plan,
-    cli,
     compile_delta,
     compile_errors,
     compile_warnings,
@@ -44,6 +43,7 @@ from graphstage import (
     plan_from_json,
     plan_to_json,
 )
+from graphstage import __main__ as cli
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
 
@@ -783,7 +783,6 @@ def test_cli_reports_an_interrupt_in_one_line(
     capsys,
 ):
     """Ctrl-C while compiling."""
-    from graphstage import cli
 
     def interrupted(*args):
         raise KeyboardInterrupt
@@ -802,7 +801,7 @@ def test_cli_reports_an_interrupt_in_one_line(
 
 
 def test_ctrl_c_is_held_while_a_transaction_is_open():
-    from graphstage.cli import _held_interrupt
+    from graphstage.__main__ import _held_interrupt
 
     handler = signal.getsignal(signal.SIGINT)
 
@@ -821,8 +820,6 @@ def test_ctrl_c_goes_back_to_the_default_after_a_handler_python_cannot_name(
 ):
     """`signal.signal` returns None for a handler that was installed outside
     Python, and does not take None back."""
-    from graphstage import cli
-
     installed = []
 
     def records(signum, handler):
@@ -839,7 +836,7 @@ def test_ctrl_c_goes_back_to_the_default_after_a_handler_python_cannot_name(
 def test_a_second_ctrl_c_ends_the_command_without_waiting():
     waits_forever = (
         "import signal\n"
-        "from graphstage.cli import _held_interrupt\n"
+        "from graphstage.__main__ import _held_interrupt\n"
         "\n"
         "with _held_interrupt():\n"
         "    signal.raise_signal(signal.SIGINT)\n"
@@ -863,7 +860,7 @@ def test_a_second_ctrl_c_ends_the_command_without_waiting():
 def test_ctrl_c_is_not_held_off_the_main_thread():
     """Python delivers signals to the main thread, so another thread has
     nothing to hold and gets no function to ask."""
-    from graphstage.cli import _held_interrupt
+    from graphstage.__main__ import _held_interrupt
 
     yielded = []
 
@@ -1083,7 +1080,7 @@ def test_cli_apply_says_how_to_install_the_driver_it_lacks(tmp_path):
     without_the_driver = (
         "import sys\n"
         "sys.modules['neo4j'] = None\n"
-        "from graphstage.cli import main\n"
+        "from graphstage.__main__ import main\n"
         f"sys.exit(main(['apply', {str(tmp_path / 'plan.json')!r}]))\n"
     )
 

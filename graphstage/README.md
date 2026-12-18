@@ -39,7 +39,7 @@ this order:
    possible; **`plan.py`** wraps it all as byte-deterministic `plan.json`
    plus the human rendering you see in the terminal.
 8. **`db.py`** applies a plan to Neo4j in one transaction, guarded by the
-   compare-and-swap ledger; **`cli.py`** / **`__main__.py`** are the `gse`
+   compare-and-swap ledger; **`__main__.py`** is the `gse`
    command; **`errors.py`** holds the exceptions.
 
 ## The two functions that matter
