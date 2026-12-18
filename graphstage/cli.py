@@ -290,7 +290,8 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 0
     except CompileFailed as exc:
         raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
-    except database_errors as exc:
+    except (*database_errors, UnicodeError) as exc:
+        # UnicodeError: a host name the resolver cannot encode.
         reason = " ".join(str(exc).split())
 
         raise _Failure(

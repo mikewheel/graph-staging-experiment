@@ -41,6 +41,7 @@ from .text import visible
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
+BOLT_SCHEMES = ("neo4j", "neo4j+s", "neo4j+ssc", "bolt", "bolt+s", "bolt+ssc")
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,11 @@ def resolve_settings(
     env_file: str | os.PathLike | None = None,
 ) -> Neo4jSettings:
     """Read Neo4j settings from the environment, falling back to `env_file`
-    (or ./.env). Real environment variables win over the file."""
+    (or ./.env). Real environment variables win over the file.
+
+    Raises ValueError for an address that is no Bolt URI with a host. The
+    driver would read `bolt://:7687` as the local machine, which is where a
+    template with an unset host name ends up."""
     load_dotenv(env_file or Path.cwd() / ".env")
     uri = os.environ.get("LOCAL_NEO4J_URI", "neo4j://127.0.0.1:7687")
     user = os.environ.get("LOCAL_NEO4J_USER", "neo4j")
@@ -67,6 +72,14 @@ def resolve_settings(
 
     rewritten = False
     parts = urlsplit(uri)
+
+    if parts.scheme not in BOLT_SCHEMES or not parts.hostname:
+        schemes = ", ".join(
+            f"{scheme}://"
+            for scheme in BOLT_SCHEMES
+        )
+
+        raise ValueError(f"LOCAL_NEO4J_URI is {uri!r}; it must name a host after one of {schemes}")
 
     if in_container() and parts.hostname in LOCAL_HOSTS:
         netloc = f"{DOCKER_HOST_ALIAS}:{parts.port or 7687}"

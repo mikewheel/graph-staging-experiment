@@ -500,6 +500,8 @@ def test_cli_apply_reports_a_database_failure_on_one_line(
         {"LOCAL_NEO4J_URI": "bolt://[::1"},
         {"LOCAL_NEO4J_URI": "bolt://127.0.0.1:notaport", "IN_CONTAINER": "1"},
         {"LOCAL_NEO4J_URI": "127.0.0.1:7687"},
+        {"LOCAL_NEO4J_URI": "http://127.0.0.1:7474"},
+        {"LOCAL_NEO4J_URI": "bolt://:7687"},
     ],
 )
 def test_cli_apply_reports_settings_it_cannot_use(
@@ -507,11 +509,27 @@ def test_cli_apply_reports_settings_it_cannot_use(
     tmp_path,
     settings,
 ):
+    """The driver reads an address with no host as the local machine, and
+    answers an http:// one with a warning about a preview feature."""
     pytest.importorskip("neo4j")
 
     result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
 
     assert_plain_failure(result, "LOCAL_NEO4J_URI")
+    assert len(result.stderr.splitlines()) == 1
+
+
+def test_cli_apply_reports_a_host_name_the_resolver_cannot_encode(
+    fixture_repo,
+    tmp_path,
+):
+    pytest.importorskip("neo4j")
+    settings = {"LOCAL_NEO4J_URI": f"bolt://{'a' * 300}:7687"}
+
+    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
+
+    assert_plain_failure(result, "database at bolt://aaa")
+    assert len(result.stderr.splitlines()) == 1
 
 
 @pytest.mark.parametrize(
