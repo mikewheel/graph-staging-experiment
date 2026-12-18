@@ -1,6 +1,6 @@
 {
   // Launch configs work best inside the Dev Container ("Reopen in Container").
-  // The last one ("Attach to Docker") is for the make-debug route from outside.
+  // The last one ("Attach to Docker") is for the `just debug` route from outside.
   "version": "0.2.0",
   "configurations": [
     {

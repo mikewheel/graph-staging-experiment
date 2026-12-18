@@ -9,7 +9,7 @@ maintain the markdown, and the site follows.
 
 Build it (from the repo root):
 
-    sphinx-build -b html -c docs . docs/_build/html      # or: make docs
+    sphinx-build -b html -c docs . docs/_build/html      # or: just docs
 """
 
 from __future__ import annotations

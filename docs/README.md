@@ -21,7 +21,7 @@ configuration (`conf.py`).
 ## Building locally
 
 ```bash
-make docs                 # inside the dev workflow -> docs/_build/html/index.html
+just docs                 # inside the dev workflow -> docs/_build/html/index.html
 ```
 
 or anywhere with the docs extra installed:

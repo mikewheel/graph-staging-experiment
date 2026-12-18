@@ -36,7 +36,7 @@ default), or None for no proposal, in which case every person falls to the
 repo-wide default, PathIdentity. The two variants stage the same commit plan
 and differ in exactly one blob: manifests/people.py.
 
-Run `python -m tests.support.fixture_repo` (or `make fixture`) to build the
+Run `python -m tests.support.fixture_repo` (or `just fixture`) to build the
 default-regime repo at fixtures/people-and-teams for interactive browsing.
 """
 

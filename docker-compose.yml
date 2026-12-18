@@ -1,6 +1,6 @@
 services:
   # A dedicated, blank-slate Neo4j for the M7 apply tests and gse apply.
-  # Started on demand: `make neo4j` (or: docker compose --profile db up -d neo4j).
+  # Started on demand: `just neo4j` (or: docker compose --profile db up -d neo4j).
   # Point .env at it with LOCAL_NEO4J_URI=neo4j://neo4j:7687 (from inside the
   # dev container) and LOCAL_NEO4J_PASSWORD=graphstage. Dev-only credentials.
   neo4j:

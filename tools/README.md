@@ -7,7 +7,7 @@ generators is always safe; *committing* what they produce is a reviewed act.
 ## `make_fixture.py` — build the demo repository
 
 ```bash
-make fixture                      # or: python tools/make_fixture.py [dest_root]
+just fixture                      # or: python tools/make_fixture.py [dest_root]
 ```
 
 Generates the demo repo the whole project revolves around — a tiny org
@@ -51,8 +51,8 @@ wire format or the compiled plans moved.
 ## `check_layout.py` — check and fix Python layout
 
 ```bash
-python tools/check_layout.py [PATH...]          # report
-python tools/check_layout.py --fix [PATH...]    # rewrite, then report what is left
+just layout [PATH...]             # or: python tools/check_layout.py [PATH...]
+just layout-fix [PATH...]         # or: python tools/check_layout.py --fix [PATH...]
 ```
 
 Checks Python files and the code cells of notebooks against four layout rules,

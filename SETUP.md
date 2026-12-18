@@ -2,25 +2,29 @@
 
 From `git clone` to green tests and an applied plan. Everything runs inside
 a Docker container, so the only things you need on your machine are **Docker
-Desktop** (or Docker Engine with Compose v2) and **`make`** — no Python
-installation, no virtualenv.
+Desktop** (or Docker Engine with Compose v2) and
+**[`just`](https://just.systems)** — no Python installation, no virtualenv.
+Install `just` with `brew install just`, `apt install just`,
+`winget install --id Casey.Just --exact`, or
+[another package](https://just.systems/man/en/packages.html). Run `just` with
+no arguments to list the recipes.
 
 ## 1. Clone and build
 
 ```bash
 git clone https://github.com/mikewheel/graph-staging-experiment.git
 cd graph-staging-experiment
-make build
+just build
 ```
 
-`make build` creates the development image: Python 3.14 with git bindings
+`just build` creates the development image: Python 3.14 with git bindings
 (pygit2), the Neo4j driver, Jupyter, and the docs toolchain. Every other
-`make` target runs inside this container.
+`just` recipe runs inside this container.
 
 ## 2. Run the tests
 
 ```bash
-make test
+just test
 ```
 
 No database needed for this — compiling and planning are pure git-and-Python,
@@ -34,9 +38,9 @@ they'll start failing loudly the day someone implements it.
 Useful narrower runs:
 
 ```bash
-make test-diff      # only the facts-about-git suite
-make test-compiler  # only the compiler's contract
-make test-neo4j     # only the live-database tests — WIPES the configured database
+just test-diff      # only the facts-about-git suite
+just test-compiler  # only the compiler's contract
+just test-neo4j     # only the live-database tests — WIPES the configured database
 ```
 
 ## 3. Get a database (only needed to *apply* plans)
@@ -47,7 +51,7 @@ point at**, so give them one that holds nothing you care about. Two ways:
 **The bundled disposable instance — recommended.**
 
 ```bash
-make neo4j          # starts a blank neo4j:5 container alongside the dev container
+just neo4j          # starts a blank neo4j:5 container alongside the dev container
 ```
 
 Then create your `.env` from the template and use the bundled credentials:
@@ -62,7 +66,7 @@ LOCAL_NEO4J_PASSWORD=graphstage
 LOCAL_NEO4J_URI=neo4j://neo4j:7687
 ```
 
-`make neo4j-down` stops it and discards its data. The Neo4j browser is at
+`just neo4j-down` stops it and discards its data. The Neo4j browser is at
 http://localhost:7474 while it runs.
 
 **Your own local instance.** Put its details in `.env` instead. One wrinkle:
@@ -71,14 +75,14 @@ automatically rewrites local-host URIs to Docker's `host.docker.internal`
 alias, which points back at your machine. Prove the whole path works with:
 
 ```bash
-make check-neo4j
+just check-neo4j
 ```
 
 ## 4. Do something with it
 
 ```bash
-make fixture        # generate the demo repository (a tiny org chart with a story)
-make shell          # open a shell inside the container
+just fixture        # generate the demo repository (a tiny org chart with a story)
+just shell          # open a shell inside the container
 ```
 
 then, inside the shell:
@@ -121,9 +125,9 @@ itself, clone and `pip install -e ".[apply,docs]"`.
 ## 6. Explore
 
 ```bash
-make hello          # print the raw git diffs for every demo commit — the compiler's input
-make notebook       # Jupyter Lab at http://localhost:8888 (token: graphstage)
-make docs           # build the documentation site -> docs/_build/html/index.html
+just hello          # print the raw git diffs for every demo commit — the compiler's input
+just notebook       # Jupyter Lab at http://localhost:8888 (token: graphstage)
+just docs           # build the documentation site -> docs/_build/html/index.html
 ```
 
 ## 7. Debug from VS Code
@@ -134,7 +138,7 @@ Two routes, both with real breakpoints:
   and run *Dev Containers: Reopen in Container*. VS Code now lives inside
   the image; pick a launch configuration (a good first one: **Hello
   DiffDelta**) and press F5.
-- **Attach from outside.** `make debug FILE=scripts/hello_diffdelta.py`
+- **Attach from outside.** `just debug scripts/hello_diffdelta.py`
   starts the file under a debug server and waits; attach with the
   **Attach to Docker (port 5678)** configuration. Path mappings translate
   container paths back to your checkout, so breakpoints land where you set
@@ -146,7 +150,7 @@ Two kinds of generated files are pinned by the test suite, and both are
 regenerated only on purpose:
 
 ```bash
-make fixture                                                # the demo repos (gitignored)
+just fixture                                                # the demo repos (gitignored)
 docker compose run --rm dev python tools/regen_goldens.py   # tests/golden/ (committed)
 ```
 
@@ -158,11 +162,11 @@ review, and your commit message should say why they moved. Details in
 
 ## Troubleshooting
 
-- **`make check-neo4j` fails.** Is the database actually running? Do the
+- **`just check-neo4j` fails.** Is the database actually running? Do the
   `.env` values match it? Remember the `localhost` wrinkle above — the
   rewrite only happens inside the container (`IN_CONTAINER=1`, which
   docker-compose sets).
 - **The `neo4j`-marked tests skip.** That's the designed behavior with no
-  reachable database; `make neo4j` starts one.
+  reachable database; `just neo4j` starts one.
 - **Permission trouble under `fixtures/`.** The demo repos are generated
-  inside the container; `make fixture` wipes and rebuilds them cleanly.
+  inside the container; `just fixture` wipes and rebuilds them cleanly.

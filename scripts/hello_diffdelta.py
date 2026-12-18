@@ -5,9 +5,9 @@ Builds the fixture repo, then walks every commit and prints the DiffDelta
 objects git produces for it — first the raw diff, then (when it differs)
 the diff after rename detection.
 
-Run it:                  make hello            (or: python scripts/hello_diffdelta.py)
+Run it:                  just hello            (or: python scripts/hello_diffdelta.py)
 Debug it, route 1:       Reopen in Container, pick "Hello DiffDelta", F5
-Debug it, route 2:       make debug FILE=scripts/hello_diffdelta.py, then attach
+Debug it, route 2:       just debug scripts/hello_diffdelta.py, then attach
 """
 
 from __future__ import annotations

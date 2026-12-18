@@ -11,7 +11,7 @@ def fixture_repo(tmp_path_factory) -> FixtureRepo:
     """The fixture repo in the default identity regime — People proposes
     FieldIdentity("id") — built fresh in a temp dir for this test session.
 
-    Identical to what `make fixture` builds (same SHAs — commits are
+    Identical to what `just fixture` builds (same SHAs — commits are
     reproducible), just kept out of the working tree.
     """
     return build_fixture_repo(tmp_path_factory.mktemp("fixture") / "people-and-teams")
