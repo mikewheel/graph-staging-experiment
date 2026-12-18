@@ -727,7 +727,7 @@ def _rekeys_after_refresh(
             edited = old_tree.read(was.path) != new_tree.read(was.path)
             warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
 
-    return _reidentification_errors(by_rules), warnings
+    return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
 
 def _files_at_both_commits(old: _TreeFacts, new: _TreeFacts) -> list[tuple[FileFacts, FileFacts]]:
@@ -831,13 +831,18 @@ def _key_by_strategies(matched: tuple[LoadedManifest, ...], ctx: FileContext) ->
     return keys.pop() if len(keys) == 1 else None
 
 
-def _reidentification_errors(rekeyed: list[tuple[FileFacts, FileFacts]]) -> list[CompileError]:
+def _reidentification_errors(
+    rekeyed: list[tuple[FileFacts, FileFacts]],
+    old_tree: TreeView,
+    new_tree: TreeView,
+) -> list[CompileError]:
     """One REIDENTIFICATION_UNSUPPORTED per responsible manifest module and
     pair of strategies, naming the first few files it would re-key."""
     groups: dict[tuple[str, str, str], list[tuple[FileFacts, FileFacts]]] = {}
 
     for was, now in rekeyed:
-        group = (_changed_modules(was, now), was.identity_used(), now.identity_used())
+        modules = _changed_modules(was, now, old_tree, new_tree)
+        group = (modules, was.identity_used(), now.identity_used())
         groups.setdefault(group, []).append((was, now))
 
     errors = []
@@ -848,13 +853,17 @@ def _reidentification_errors(rekeyed: list[tuple[FileFacts, FileFacts]]) -> list
             for was, now in members[:3]
         )
         more = f" (and {len(members) - 3} more)" if len(members) > 3 else ""
+        change = (
+            f"{new_strategy} gives a new key to"
+            if old_strategy == new_strategy
+            else f"identity changes from {old_strategy} to {new_strategy} for"
+        )
         errors.append(
             CompileError(
                 "REIDENTIFICATION_UNSUPPORTED",
                 modules,
-                f"identity changes from {old_strategy} to {new_strategy} for "
-                f"{len(members)} existing file(s): {shown}{more}. Re-keying existing "
-                "nodes through a rules change is not supported in v0 (SPEC §3.3, §12).",
+                f"{change} {len(members)} existing file(s): {shown}{more}. Re-keying "
+                "existing nodes through a rules change is not supported in v0 (SPEC §3.3, §12).",
             )
         )
 
@@ -869,25 +878,28 @@ def _same_file(was: FileFacts, now: FileFacts) -> str:
     return f"{was.path} (now {now.path})"
 
 
-def _changed_modules(was: FileFacts, now: FileFacts) -> str:
-    """The manifest modules whose identity proposals for a file differ between
-    two evaluations of it."""
-
-    def proposals(facts: FileFacts) -> set[tuple[str, str, str]]:
-        return {
-            (lm.dataset, lm.qualname, lm.manifest.identity.describe())
-            for lm in facts.matched
-            if lm.manifest.identity is not None
-        }
-
-    modules = sorted(
+def _changed_modules(
+    was: FileFacts,
+    now: FileFacts,
+    old_tree: TreeView,
+    new_tree: TreeView,
+) -> str:
+    """The manifest modules behind a re-key: those that claim the file at
+    either commit and whose source differs between the two. Without one, all
+    that claim it."""
+    claiming = sorted(
         {
-            f"{MANIFEST_DIR}{dataset}.py"
-            for dataset, _, _ in proposals(was) ^ proposals(now)
+            f"{MANIFEST_DIR}{lm.dataset}.py"
+            for lm in (*was.matched, *now.matched)
         }
     )
+    changed = [
+        module
+        for module in claiming
+        if old_tree.read(module) != new_tree.read(module)
+    ]
 
-    return ", ".join(modules) or MANIFEST_DIR
+    return ", ".join(changed or claiming)
 
 
 def _claiming(

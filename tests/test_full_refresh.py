@@ -111,6 +111,37 @@ HAS_KIND = 'ctx.data().get("kind") == "person"'
 HAS_TYPE = 'ctx.data().get("type") == "person"'
 HAS_SCHEMA = 'ctx.data()["schema"] >= 2'
 
+# A second manifest over people/, for the files that carry an employee number.
+EMPLOYEES = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Employees(NodeManifest):
+    label = "Employee"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("people/") and "employee_no" in ctx.data()
+'''
+
+# Things keyed by a strategy of their own: a prefix in front of the id.
+PREFIXED = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Prefixed(FieldIdentity):
+    def key(self, ctx):
+        return "{prefix}" + super().key(ctx)
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Prefixed("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
 
 def people(identity: str | None = "id") -> str:
     """manifests/people.py, keyed by a field or (None) by the default, the path."""
@@ -403,3 +434,43 @@ def test_renaming_path_keyed_files_deletes_and_creates_their_nodes(tmp_path):
     assert compile_errors(cs) == [] and compile_warnings(cs) == []
     assert sorted(op.key for op in state_ops(cs) if isinstance(op, DeleteNode)) == sorted(STAFF_BEFORE)
     assert sorted(op.key for op in state_ops(cs) if isinstance(op, CreateNode)) == sorted(STAFF_AFTER)
+
+
+def test_a_refusal_names_the_modules_that_changed(tmp_path):
+    """people.py moves its identity from id to email. frank also loses his
+    employee number, so employees.py stops claiming him, and that module is
+    the same at both commits. One error names people.py for both files."""
+    parent = {
+        "manifests/people.py": claimed(IN_FOLDER),
+        "manifests/employees.py": EMPLOYEES,
+        "people/frank.yaml": "id: frank\nemail: frank@acme\nemployee_no: 7\n",
+        "people/grace.yaml": "id: grace\nemail: grace@acme\n",
+    }
+    child = parent | {
+        "manifests/people.py": claimed(IN_FOLDER, key="email"),
+        "people/frank.yaml": "id: frank\nemail: frank@acme\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert error.subject == "manifests/people.py"
+    assert "2 existing file(s)" in error.detail
+
+
+def test_a_refusal_for_a_changed_key_function_says_so(tmp_path):
+    """The strategy is described the same way at both commits, and its key()
+    gives a different key."""
+    parent = {
+        "manifests/things.py": PREFIXED.replace("{prefix}", "thing-"),
+        "things/a.yaml": "id: a\n",
+    }
+    child = parent | {"manifests/things.py": PREFIXED.replace("{prefix}", "t-")}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert error.subject == "manifests/things.py"
+    assert error.detail.startswith(
+        "FieldIdentity(\"id\") gives a new key to 1 existing file(s): things/a.yaml: 'thing-a' -> 't-a'."
+    )
