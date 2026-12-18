@@ -192,6 +192,19 @@ NO_DATABASE = {
 }
 
 
+THINGS_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
 def assert_plain_failure(result: subprocess.CompletedProcess, *fragments: str) -> None:
     assert result.returncode == 2, result.stderr
     assert result.stderr.startswith("error: "), result.stderr
@@ -216,6 +229,27 @@ def test_cli_plan_names_a_path_that_is_not_a_repository(tmp_path):
     result = run_gse("plan", "a", "b", "--repo", str(tmp_path), "--out", str(tmp_path / "plan.json"))
 
     assert_plain_failure(result, "no git repository at", "--repo")
+
+
+def test_cli_plan_says_when_the_repository_encloses_the_given_path(tmp_path):
+    """Git opens the repository above a folder, whose root may hold no rules."""
+    data = tmp_path / "data"
+    _, old, new = mini_repo(
+        data,
+        {"graph/manifests/things.py": THINGS_PY, "graph/things/a.yaml": "id: a\n"},
+        parent_files={"graph/manifests/things.py": THINGS_PY},
+    )
+    (data / "graph").mkdir()
+    plan = ("plan", str(old), str(new), "--out", str(tmp_path / "plan.json"))
+
+    inside = run_gse(*plan, "--repo", str(data / "graph"))
+    at_the_root = run_gse(*plan, "--repo", str(data))
+
+    assert inside.returncode == 0, inside.stderr
+    assert inside.stderr.startswith(f"note: {str(data / 'graph')!r} is inside the repository at ")
+    assert "NO_MANIFESTS" in inside.stdout
+    assert at_the_root.returncode == 0, at_the_root.stderr
+    assert at_the_root.stderr == ""
 
 
 def test_cli_plan_reports_an_unwritable_out_path(fixture_repo, tmp_path):
@@ -291,18 +325,6 @@ def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):
 
 
 # --- CLI output: the same plan whatever the terminal ---------------------------
-
-THINGS_PY = '''\
-from graphstage import FieldIdentity, NodeManifest
-
-
-class Things(NodeManifest):
-    label = "Thing"
-    identity = FieldIdentity("id")
-
-    def matches(self, ctx):
-        return ctx.path.startswith("things/")
-'''
 
 """A process whose locale encoding is ASCII: the C locale, with Python's
 UTF-8 mode and its coercion of the C locale both switched off."""

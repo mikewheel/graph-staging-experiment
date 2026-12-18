@@ -95,12 +95,26 @@ def _print_any_character() -> None:
 
 
 def _open_repo(path: str):
+    """Open the repository at `path`. Git also finds one that encloses the
+    path, and a commit's rules and data are read from that repository's root,
+    so the command says when it has done that."""
     import pygit2
 
     try:
-        return pygit2.Repository(path)
+        repo = pygit2.Repository(path)
     except pygit2.GitError as exc:
         raise _Failure(f"no git repository at {path!r} (pass --repo <path>)") from exc
+
+    root = Path(repo.workdir or repo.path).resolve()
+
+    if Path(path).resolve() not in (root, Path(repo.path).resolve()):
+        _say(
+            f"note: {path!r} is inside the repository at {root}; "
+            "manifests/ and data paths are read from that root",
+            error=True,
+        )
+
+    return repo
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
