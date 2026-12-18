@@ -37,8 +37,8 @@ class LoadedManifest:
     """One manifest class, instantiated, plus where it came from.
 
     `dataset` is the module stem (manifests/<dataset>.py) — the name EdgeRule
-    targets refer to. `qualname` ("<dataset>.<ClassName>") names the manifest
-    in error messages."""
+    targets refer to. `qualname` ("<dataset>.<name>") names the manifest in
+    error messages, by the module-level name the class is bound to."""
 
     dataset: str
     qualname: str
@@ -64,31 +64,83 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
 
         stem = path.removeprefix("manifests/").removesuffix(".py")
         module_name = f"graphstage_manifests.{stem}"
+        earlier = set(_subclasses(NodeManifest))
 
         try:
             namespace = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>")
         except Exception as exc:
             raise ManifestLoadError(path, f"{type(exc).__name__}: {exc}") from exc
 
-        classes = [
-            obj
-            for obj in namespace.values()
-            if isinstance(obj, type)
-            and issubclass(obj, NodeManifest)
-            and obj is not NodeManifest
-            and obj.__module__ == module_name
-        ]
+        classes = _manifest_classes(path, module_name, namespace, earlier)
+
         if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
-        for cls in classes:  # definition order — dicts preserve it
+
+        for name, cls in classes.items():
             loaded.append(
                 LoadedManifest(
                     dataset=stem,
-                    qualname=f"{stem}.{cls.__name__}",
-                    manifest=_validated(path, cls),
+                    qualname=f"{stem}.{name}",
+                    manifest=_validated(path, name, cls),
                 )
             )
+
     return tuple(loaded)
+
+
+def _subclasses(cls: type) -> list[type]:
+    """Every subclass of `cls` alive in this process, at any depth."""
+    found: list[type] = []
+
+    for sub in cls.__subclasses__():
+        found.append(sub)
+        found.extend(_subclasses(sub))
+
+    return found
+
+
+def _manifest_classes(
+    path: str,
+    module_name: str,
+    namespace: dict,
+    earlier: set[type],
+) -> dict[str, type[NodeManifest]]:
+    """The manifest classes a module defines, by the module-level name each
+    is bound to, in definition order.
+
+    A class bound to two names is one manifest, under the first. A manifest
+    class left without a module-level name is an error: a `class` statement
+    in a loop rebinds one name, and every class but the last would be
+    dropped. `earlier` holds the classes that existed before the module ran.
+    """
+    named: dict[type, str] = {}
+
+    for name, value in namespace.items():
+        is_manifest_class = (
+            isinstance(value, type)
+            and issubclass(value, NodeManifest)
+            and value.__module__ == module_name
+        )
+
+        if is_manifest_class:
+            named.setdefault(value, name)
+
+    unnamed = sorted(
+        {
+            cls.__name__
+            for cls in _subclasses(NodeManifest)
+            if cls not in earlier and cls not in named and cls.__module__ == module_name
+        }
+    )
+
+    if unnamed:
+        raise ManifestLoadError(
+            path,
+            f"defines NodeManifest subclass {', '.join(unnamed)} with no module-level "
+            "name of its own; bind each manifest class to a separate top-level name",
+        )
+
+    return {name: cls for cls, name in named.items()}
 
 
 def _run_module(module_name: str, source: str, filename: str) -> dict:
@@ -114,13 +166,11 @@ def _run_module(module_name: str, source: str, filename: str) -> dict:
     return module.__dict__
 
 
-def _validated(path: str, cls: type[NodeManifest]) -> NodeManifest:
+def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
     """An instance of `cls` whose declarations the compiler can use.
 
     The instance is checked, so a value set in `__init__` or returned by a
     property is held to the same rules as a class attribute."""
-    name = cls.__name__
-
     try:
         manifest = cls()
     except Exception as exc:

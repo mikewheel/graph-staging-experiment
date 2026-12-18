@@ -11,7 +11,14 @@ import sys
 
 import pytest
 
-from graphstage import CompileFailed, materialize
+from graphstage import (
+    CompileFailed,
+    PendingEdge,
+    build_init_plan,
+    load_manifests,
+    materialize,
+    pending_edges,
+)
 from tests.support.compiler_harness import mini_repo
 
 pytestmark = pytest.mark.compiler
@@ -190,3 +197,84 @@ def test_a_manifest_module_can_define_a_dataclass(tmp_path, future):
     assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
     assert "graphstage_manifests.things" not in sys.modules
 
+
+
+IN_A_LOOP = '''\
+from graphstage import NodeManifest
+
+for folder in ("things", "parts", "tools"):
+
+    class Folder(NodeManifest):
+        label = folder.capitalize()
+        prefix = folder + "/"
+
+        def matches(self, ctx):
+            return ctx.path.startswith(self.prefix)
+'''
+
+IN_A_LIST = '''\
+from graphstage import NodeManifest
+
+
+def folder(name):
+    class Folder(NodeManifest):
+        label = name.capitalize()
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Folder
+
+
+MANIFESTS = [folder("things"), folder("parts")]
+'''
+
+
+@pytest.mark.parametrize("source", [IN_A_LOOP, IN_A_LIST])
+def test_a_manifest_class_without_a_name_of_its_own_is_refused(tmp_path, source):
+    """The loader finds manifests by their module-level names. These classes
+    used to be skipped, and their files left the graph without a word."""
+    error = load_error(tmp_path, source)
+
+    assert "defines NodeManifest subclass Folder with no module-level name of its own" in error.detail
+
+
+FROM_A_FACTORY = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+def folder(name, to):
+    class Folder(NodeManifest):
+        label = name.capitalize()
+        identity = FieldIdentity("id")
+        edges = [EdgeRule(field="part_of", type="PART_OF", target=to, on_missing="defer")]
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Folder
+
+
+Things = folder("things", to="things")
+Parts = folder("parts", to="things")
+Widgets = Things
+'''
+
+
+def test_a_manifest_is_named_by_its_binding_and_loaded_once(tmp_path):
+    """Two classes from one factory are told apart by the names they are
+    bound to, and a second name for a class adds no second manifest."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": FROM_A_FACTORY,
+            "things/a.yaml": "id: a\npart_of: missing\n",
+            "parts/b.yaml": "id: b\npart_of: a\n",
+        },
+    )
+
+    manifests = load_manifests(repo, head)
+    plan = build_init_plan(repo, head)
+
+    assert [lm.qualname for lm in manifests] == ["things.Things", "things.Parts"]
+    assert pending_edges(plan.changeset) == [PendingEdge("a", "PART_OF", "missing")]
