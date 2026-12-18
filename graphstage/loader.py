@@ -27,6 +27,7 @@ from .manifest import (
     NodeManifest,
     PathIdentity,
 )
+from .text import is_unicode, printable
 
 
 @dataclass(frozen=True)
@@ -53,13 +54,15 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     tree = ref if isinstance(ref, TreeView) else TreeView(repo, ref)
     loaded: list[LoadedManifest] = []
     for path, source in tree.manifest_sources():
+        if not is_unicode(path):
+            raise ManifestLoadError(printable(path), "the file's name is not valid UTF-8")
+
+        if not is_unicode(source):
+            raise ManifestLoadError(path, "not valid UTF-8")
+
         stem = path.removeprefix("manifests/").removesuffix(".py")
         module_name = f"graphstage_manifests.{stem}"
         namespace: dict = {"__name__": module_name}
-        try:
-            source.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise ManifestLoadError(path, "not valid UTF-8") from exc
 
         try:
             code = compile(source, f"<{tree.sha[:7]}:{path}>", "exec")

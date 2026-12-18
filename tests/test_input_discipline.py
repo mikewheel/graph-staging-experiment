@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 
+import pygit2
 import pytest
+from pygit2 import enums
 
 from graphstage import (
     CompileFailed,
@@ -79,6 +81,24 @@ class Bare(NodeManifest):
     def matches(self, ctx):
         return ctx.path.startswith("bare/")
 '''
+
+
+def raw_commit(repo, folders: dict[bytes, dict[bytes, bytes]]) -> pygit2.Oid:
+    """A one-commit tree of {folder: {file name: content}} written byte by
+    byte, for names that are not UTF-8."""
+    entries = []
+
+    for folder, files in sorted(folders.items()):
+        blobs = b"".join(
+            b"100644 " + name + b"\0" + repo.create_blob(content).raw
+            for name, content in sorted(files.items())
+        )
+        entries.append(b"40000 " + folder + b"\0" + repo.write(enums.ObjectType.TREE, blobs).raw)
+
+    root = repo.write(enums.ObjectType.TREE, b"".join(entries))
+    sig = pygit2.Signature("mini", "mini@graph-staging.local", 1_767_225_600, 0)
+
+    return repo.create_commit("refs/heads/main", sig, sig, "head", root, [])
 
 
 def single_error(repo, ref) -> "CompileError":
@@ -282,6 +302,67 @@ def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(t
 
     assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
     assert f"expected a mapping node, but found {found}" in error.detail
+
+
+@pytest.mark.parametrize(
+    "path, body, named",
+    [
+        ("things/a.yaml", 'id: a\nnote: "ok \\ud83d\\ude00"\n', "'note'"),  # YAML does not pair them
+        ("things/a.yaml", 'id: a\n"\\ud800": x\n', "ud800"),
+        ("things/a.json", '{"id": "a", "note": "\\ud800"}\n', "'note'"),
+        ("things/a.json", '{"id": "a", "\\udfff": 1}\n', "udfff"),
+    ],
+)
+def test_text_with_an_unpaired_surrogate_is_a_parse_error(tmp_path, path, body, named):
+    """An escape can spell half of a surrogate pair. Such a string cannot be
+    written to a plan file or stored, and the report of it can."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", path)
+    assert named in error.detail
+    assert error.detail.encode("utf-8")
+
+
+def test_a_claimed_file_whose_name_is_not_utf8_is_a_parse_error(tmp_path):
+    """Git stores names as bytes. The report spells the stray byte as an
+    escape."""
+    repo = pygit2.init_repository(str(tmp_path), initial_head="main")
+    head = raw_commit(
+        repo,
+        {
+            b"bare": {b"Jos\xe9.yaml": b"name: Jose\n"},
+            b"manifests": {b"bare.py": BARE_PY.encode()},
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "bare/Jos\\udce9.yaml")
+
+
+def test_an_unclaimed_file_whose_name_is_not_utf8_is_ignored(tmp_path):
+    repo = pygit2.init_repository(str(tmp_path), initial_head="main")
+    head = raw_commit(
+        repo,
+        {
+            b"bare": {b"a.yaml": b"name: A\n"},
+            b"manifests": {b"bare.py": BARE_PY.encode()},
+            b"notes": {b"caf\xe9.yaml": b"name: cafe\n"},
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"bare/a.yaml"}
+
+
+def test_a_manifest_whose_name_is_not_utf8_is_a_load_error(tmp_path):
+    repo = pygit2.init_repository(str(tmp_path), initial_head="main")
+    head = raw_commit(repo, {b"manifests": {b"caf\xe9.py": BARE_PY.encode()}})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/caf\\udce9.py")
 
 
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):

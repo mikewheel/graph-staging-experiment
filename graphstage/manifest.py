@@ -31,6 +31,7 @@ import yaml
 
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
+from .text import is_unicode, printable
 
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
@@ -256,9 +257,7 @@ def _read_json(text: str) -> tuple[object, list[str]]:
 def _parse(path: str, text: str) -> _Parsed:
     """Read a data file's text. A `.json` file is JSON; `.yaml` and `.yml`
     are YAML 1.1. An empty file of either kind has no fields."""
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
+    if not is_unicode(text):
         return _Parsed({}, "not valid UTF-8", ())
 
     try:
@@ -280,8 +279,12 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
     str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
     content, a non-mapping top level, repeated or empty or non-string field
     names, non-scalar values (lists/maps/null), integers outside 64 bits,
-    non-finite floats and the reserved `_key` field all raise DataFileError,
-    and the compile reports PARSE_ERROR for the file."""
+    non-finite floats, the reserved `_key` field, and a file name, field name
+    or string that is not valid Unicode all raise DataFileError, and the
+    compile reports PARSE_ERROR for the file."""
+    if not is_unicode(ctx.path):
+        raise DataFileError(printable(ctx.path), "the file's name is not valid UTF-8")
+
     parsed = ctx._parsed()
 
     if parsed.problem is not None:
@@ -296,7 +299,7 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         if not isinstance(field, str):
             raise DataFileError(ctx.path, f"field names must be strings, got {field!r}")
 
-        if field == "" or "\x00" in field:
+        if field == "" or "\x00" in field or not is_unicode(field):
             raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
 
         if field == RESERVED_PROP:
@@ -306,6 +309,12 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
             raise DataFileError(
                 ctx.path,
                 f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
+            )
+
+        if isinstance(value, str) and not is_unicode(value):
+            raise DataFileError(
+                ctx.path,
+                f"field {field!r}: {value!r} holds an unpaired surrogate, which is not valid Unicode",
             )
 
         if isinstance(value, float) and not math.isfinite(value):

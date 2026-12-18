@@ -57,6 +57,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
 )
+from .text import printable
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -106,7 +107,7 @@ def _manifest_failure(
     manifest module, since that is where the fix goes."""
     return ManifestLoadError(
         f"{MANIFEST_DIR}{lm.dataset}.py",
-        f"{lm.qualname}.{what} {problem} (while reading {ctx.path})",
+        f"{lm.qualname}.{what} {problem} (while reading {printable(ctx.path)})",
     )
 
 
