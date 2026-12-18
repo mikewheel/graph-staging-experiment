@@ -15,6 +15,7 @@ Two disciplines live here, both load-bearing:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal
 
 import pygit2
@@ -74,42 +75,50 @@ def is_manifest_path(path: str) -> bool:
     return path.startswith(MANIFEST_DIR) and path.endswith(".py")
 
 
-def tree_paths(repo: pygit2.Repository, tree: pygit2.Tree) -> list[str]:
-    """Every blob path in the tree, sorted."""
-    out: list[str] = []
+@dataclass(frozen=True)
+class _Entry:
+    """What a tree holds at one path."""
+
+    kind: str  # "file", "link" (a symbolic link), "folder" or "submodule"
+    oid: pygit2.Oid
+
+
+def _list_tree(repo: pygit2.Repository, tree: pygit2.Tree) -> dict[str, _Entry]:
+    """Every path of a tree, folders included, read in one walk."""
+    found: dict[str, _Entry] = {}
 
     def walk(node: pygit2.Tree, prefix: str) -> None:
         for entry in node:
             path = f"{prefix}{entry.name}"
+
             if entry.type_str == "tree":
+                found[path] = _Entry("folder", entry.id)
                 walk(_stored(repo, entry.id, f"{path}/"), f"{path}/")
+            elif entry.type_str == "commit":
+                found[path] = _Entry("submodule", entry.id)
+            elif entry.filemode == pygit2.enums.FileMode.LINK:
+                found[path] = _Entry("link", entry.id)
             else:
-                out.append(path)
+                found[path] = _Entry("file", entry.id)
 
     walk(tree, "")
-    return sorted(out)
 
-
-def read_blob(repo: pygit2.Repository, tree: pygit2.Tree, path: str) -> str | None:
-    """One blob's text as of one tree, or None if absent."""
-    if path not in tree:
-        return None
-    entry = tree[path]
-    if entry.type_str != "blob":
-        return None
-    # Bytes that are not UTF-8 survive as surrogates, so the read never
-    # raises; the parser reports such a file as PARSE_ERROR.
-    return _stored(repo, entry.id, path).data.decode("utf-8", "surrogateescape")
+    return found
 
 
 class TreeView:
     """One commit's tree, seen the way the compiler needs it: manifest sources
-    by sorted path, candidate data files on demand, single-blob reads."""
+    by sorted path, candidate data files, single-blob reads.
+
+    The tree is listed once, on first use. Asking git for one path at a time
+    makes it read the whole folder listing again for every file in the
+    folder, which is quadratic in the size of a folder."""
 
     def __init__(self, repo: pygit2.Repository, ref):
         self.repo = repo
         self.commit = resolve_commit(repo, ref)
         self.tree = _tree_of(self.commit)
+        self._listing: dict[str, _Entry] | None = None
 
     @property
     def sha(self) -> str:
@@ -119,38 +128,51 @@ class TreeView:
         """[(path, source)] for every ``manifests/*.py``, in sorted-path
         (discovery) order."""
         return [
-            (path, read_blob(self.repo, self.tree, path))
-            for path in tree_paths(self.repo, self.tree)
+            (path, self.read(path))
+            for path in self._paths()
             if is_manifest_path(path)
         ]
 
     def data_paths(self) -> list[str]:
         """Every candidate data-file path, sorted."""
-        return [p for p in tree_paths(self.repo, self.tree) if is_data_path(p)]
+        return [path for path in self._paths() if is_data_path(path)]
 
     def kind(self, path: str) -> str | None:
         """What this tree holds at `path`: "file", "link" (a symbolic link),
         "folder", "submodule", or None for nothing."""
-        if path not in self.tree:
-            return None
+        entry = self._entries().get(path)
 
-        entry = self.tree[path]
-
-        if entry.type_str == "tree":
-            return "folder"
-
-        if entry.type_str == "commit":
-            return "submodule"
-
-        return "link" if entry.filemode == pygit2.enums.FileMode.LINK else "file"
+        return entry.kind if entry else None
 
     def has_data_file(self, path: str) -> bool:
         """Existence-gate for auto-hydration: is this exact path a candidate
-        data file in THIS tree? (One tree lookup; no walk.)"""
-        return is_data_path(path) and path in self.tree and self.tree[path].type_str == "blob"
+        data file in THIS tree?"""
+        return is_data_path(path) and self.kind(path) in ("file", "link")
 
     def read(self, path: str) -> str | None:
-        return read_blob(self.repo, self.tree, path)
+        """One blob's text as of this tree, or None if absent."""
+        entry = self._entries().get(path)
+
+        if entry is None or entry.kind not in ("file", "link"):
+            return None
+
+        # Bytes that are not UTF-8 survive as surrogates, so the read never
+        # raises; the parser reports such a file as PARSE_ERROR.
+        return _stored(self.repo, entry.oid, path).data.decode("utf-8", "surrogateescape")
+
+    def _entries(self) -> dict[str, _Entry]:
+        if self._listing is None:
+            self._listing = _list_tree(self.repo, self.tree)
+
+        return self._listing
+
+    def _paths(self) -> list[str]:
+        """Every path that is not a folder, sorted."""
+        return sorted(
+            path
+            for path, entry in self._entries().items()
+            if entry.kind != "folder"
+        )
 
 
 def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:

@@ -17,6 +17,7 @@ import pygit2
 from graphstage import (
     CompileFailed,
     MissingObjectError,
+    TreeView,
     build_plan,
     compile_delta,
     compile_errors,
@@ -24,6 +25,7 @@ from graphstage import (
     materialize,
     state_ops,
 )
+from graphstage import gitio
 from tests.support.compiler_harness import LINK, SUBMODULE, mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
@@ -167,3 +169,21 @@ def test_an_object_missing_from_the_repository_is_named(tmp_path, path, named):
 
     assert named in str(failure.value)
     assert "partial clone" in str(failure.value)
+
+
+def test_a_tree_view_lists_its_tree_once(tmp_path, monkeypatch):
+    """Every read is answered from one listing of the tree. Asking git for a
+    path at a time costs a parse of the folder per file in it."""
+    repo, _, head = mini_repo(tmp_path, PARENT)
+    listings = []
+    list_tree = gitio._list_tree
+    monkeypatch.setattr(gitio, "_list_tree", lambda *args: listings.append(args) or list_tree(*args))
+    tree = TreeView(repo, head)
+
+    assert tree.data_paths() == ["things/a.yaml", "things/b.yaml"]
+    assert [path for path, _ in tree.manifest_sources()] == ["manifests/things.py"]
+    assert tree.read("things/a.yaml") == "id: a\n"
+    assert tree.read("things/missing.yaml") is None and tree.read("things") is None
+    assert [tree.kind(path) for path in ("things", "things/a.yaml", "missing")] == ["folder", "file", None]
+    assert tree.has_data_file("things/b.yaml") and not tree.has_data_file("manifests/things.py")
+    assert len(listings) == 1
