@@ -471,6 +471,34 @@ def test_a_file_claimed_by_content_must_pass_the_discipline(tmp_path):
     assert "tags" in error.detail
 
 
+MEDDLING_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        data = ctx.data()
+        data.pop("kind", None)
+        data.setdefault("status", "active")
+
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_predicate_cannot_change_a_files_fields(tmp_path):
+    """`data()` hands out a copy, so what a predicate does to it stays out of
+    the node's properties and out of the next manifest's view of the file."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": MEDDLING_PY, "things/a.yaml": "id: a\nkind: person\n"},
+    )
+
+    assert materialize(repo, head).nodes["a"].props == {"id": "a", "kind": "person"}
+
+
 def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
     from graphstage import FileContext
 

@@ -111,13 +111,14 @@ class FileContext:
         return answer
 
     def data(self) -> dict:
-        """The file's top-level fields as written, parsed once and cached.
+        """The file's top-level fields as written. The file is parsed once,
+        and each call returns its own copy of the mapping.
 
         A file that does not parse to a mapping reads as `{}`, so a predicate
         can test content on any file in the repo. The input discipline
         (SPEC §1.3) applies to the files a manifest claims: see `file_props`.
         """
-        return self._parsed().fields
+        return dict(self._parsed().fields)
 
     def _children(self, path: str) -> list[str]:
         if self.tree is None:
