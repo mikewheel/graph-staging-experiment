@@ -299,6 +299,22 @@ def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(t
 
 
 @pytest.mark.parametrize(
+    "path, body",
+    [
+        ("things/a.yaml", b"id: a\nname: caf\xe9\n"),
+        ("things/a.json", b'{"id": "a", "name": "caf\xe9"}\n'),
+    ],
+)
+def test_content_that_is_not_utf8_is_reported_as_such(tmp_path, path, body):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", path)
+    assert "not valid UTF-8" in error.detail
+
+
+@pytest.mark.parametrize(
     "path, body, named",
     [
         ("things/a.yaml", 'id: a\nnote: "ok \\ud83d\\ude00"\n', "'note'"),  # YAML does not pair them
@@ -580,7 +596,14 @@ class Things(NodeManifest):
     assert "things/a.yaml" in error.detail
 
 
-def test_an_identity_strategy_must_return_a_string_key(tmp_path):
+@pytest.mark.parametrize(
+    "body, returned",
+    [
+        ("id: 7\n", "returned 7"),
+        ("id: '  '\n", "returned '  '"),
+    ],
+)
+def test_an_identity_strategy_must_return_a_string_key_that_is_not_blank(tmp_path, body, returned):
     source = """\
 from graphstage import FieldIdentity, NodeManifest
 
@@ -598,14 +621,14 @@ class Things(NodeManifest):
         return ctx.path.startswith("things/")
 """
     repo, _, head = mini_repo(
-        tmp_path, {"manifests/things.py": source, "things/a.yaml": "id: 7\n"}
+        tmp_path, {"manifests/things.py": source, "things/a.yaml": body}
     )
 
     error = single_error(repo, head)
 
     assert error.code == "MANIFEST_LOAD_ERROR"
     assert error.subject == "manifests/things.py"
-    assert "identity.key()" in error.detail and "things/a.yaml" in error.detail
+    assert f"identity.key() {returned}" in error.detail and "things/a.yaml" in error.detail
 
 
 def test_manifest_syntax_error_is_a_load_error(tmp_path):

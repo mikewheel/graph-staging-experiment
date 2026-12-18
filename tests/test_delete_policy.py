@@ -412,11 +412,12 @@ def test_a_file_the_rules_stop_claiming_keeps_the_policy_it_last_had(tmp_path, p
         assert DeleteNode("analytics") in cs
 
 
-def test_a_refused_refresh_still_lists_open_obligations(tmp_path):
+@BOTH_MODES
+def test_a_refused_plan_still_lists_open_obligations(tmp_path, mode):
     """bob's team never existed. The plan that refuses to delete analytics
     reports that obligation next to the error."""
     parent = BASE | {"people/bob.yaml": "id: bob\nteam: mna\n"}
-    child = in_mode("full-refresh", without(parent, "teams/analytics.yaml"))
+    child = in_mode(mode, without(parent, "teams/analytics.yaml"))
     repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
 
     cs = compile_pair(repo, old, new)
@@ -425,6 +426,27 @@ def test_a_refused_refresh_still_lists_open_obligations(tmp_path):
     assert sorted((p.src_key, p.dst_key_ref) for p in pending_edges(cs)) == [
         ("alice", "analytics"),
         ("bob", "mna"),
+    ]
+
+
+@BOTH_MODES
+def test_a_refused_plan_still_carries_its_warnings(tmp_path, mode):
+    """alice's id is edited while bob still names her as his lead. The delete
+    of the old key is refused, and the plan still says what moved the key."""
+    parent = {
+        "manifests/people.py": people("block"),
+        "manifests/teams.py": teams(),
+        "people/alice.yaml": "id: alice\n",
+        "people/bob.yaml": "id: bob\nlead: alice\n",
+    }
+    child = parent | {"people/alice.yaml": "id: alicia\n"}
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+
+    assert [subject for subject, _ in blocked(cs)] == ["alice"]
+    assert [(w.code, w.subject) for w in compile_warnings(cs)] == [
+        ("REIDENTIFICATION", "people/alice.yaml")
     ]
 
 

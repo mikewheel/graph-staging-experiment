@@ -14,9 +14,12 @@ from graphstage import (
     AddLabel,
     CreateNode,
     DeleteNode,
+    Snapshot,
     build_init_plan,
+    compile_delta,
     compile_errors,
     compile_warnings,
+    git_delta,
     pending_edges,
     state_ops,
 )
@@ -474,3 +477,37 @@ def test_a_refusal_for_a_changed_key_function_says_so(tmp_path):
     assert error.detail.startswith(
         "FieldIdentity(\"id\") gives a new key to 1 existing file(s): things/a.yaml: 'thing-a' -> 't-a'."
     )
+
+
+def test_a_refusal_counts_the_files_it_does_not_list(tmp_path):
+    people = {
+        f"people/{name}.yaml": f"id: {name}\nemail: {name}@acme\n"
+        for name in ("ada", "bo", "cy", "di", "ed")
+    }
+    parent = {"manifests/people.py": claimed(IN_FOLDER)} | people
+    child = parent | {"manifests/people.py": claimed(IN_FOLDER, key="email")}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert "5 existing file(s)" in error.detail
+    assert "people/cy.yaml: 'cy' -> 'cy@acme' (and 2 more)." in error.detail
+    assert "people/di.yaml" not in error.detail
+
+
+def test_a_rules_change_plans_from_a_state_the_old_tree_does_not_explain(tmp_path):
+    """The old commit does not compile, so the caller's previous state came
+    from somewhere else. The plan is the difference to the new tree."""
+    parent = {
+        "manifests/things.py": THINGS.replace("{gate}", ""),
+        "things/a.yaml": "id: [unclosed\n",
+    }
+    child = {
+        "manifests/things.py": THINGS.replace("{gate}", "") + "\n# reviewed\n",
+        "things/a.yaml": "id: a\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_delta(Snapshot.empty(), repo, old, new, git_delta(repo, old, new))
+
+    assert cs == [CreateNode("a", frozenset({"Thing"}), {"id": "a"})]
