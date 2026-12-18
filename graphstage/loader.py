@@ -14,6 +14,8 @@ container. Multi-tenant hardening is roadmap, not a v0 promise.
 
 from __future__ import annotations
 
+import sys
+import types
 from dataclasses import dataclass
 
 import pygit2
@@ -62,11 +64,9 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
 
         stem = path.removeprefix("manifests/").removesuffix(".py")
         module_name = f"graphstage_manifests.{stem}"
-        namespace: dict = {"__name__": module_name}
 
         try:
-            code = compile(source, f"<{tree.sha[:7]}:{path}>", "exec")
-            exec(code, namespace)  # noqa: S102 — the whole design executes rules
+            namespace = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>")
         except Exception as exc:
             raise ManifestLoadError(path, f"{type(exc).__name__}: {exc}") from exc
 
@@ -89,6 +89,29 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
                 )
             )
     return tuple(loaded)
+
+
+def _run_module(module_name: str, source: str, filename: str) -> dict:
+    """Run one manifest module's source and return its namespace.
+
+    The source is compiled without the `__future__` imports of this file, so
+    annotations in a manifest are evaluated unless the manifest opts out
+    itself. The module sits in `sys.modules` while it runs, because
+    `dataclasses` looks a class's module up there."""
+    module = types.ModuleType(module_name)
+    code = compile(source, filename, "exec", dont_inherit=True)
+    displaced = sys.modules.get(module_name)
+    sys.modules[module_name] = module
+
+    try:
+        exec(code, module.__dict__)  # noqa: S102 — the whole design executes rules
+    finally:
+        if displaced is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = displaced
+
+    return module.__dict__
 
 
 def _validated(path: str, cls: type[NodeManifest]) -> NodeManifest:

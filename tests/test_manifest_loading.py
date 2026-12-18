@@ -7,6 +7,8 @@ the compile fails with MANIFEST_LOAD_ERROR naming the module.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from graphstage import CompileFailed, materialize
@@ -148,3 +150,43 @@ def test_a_predicate_must_return_true_or_false(tmp_path, matches, returned):
 
     assert f"things.Things.matches() {returned}" in error.detail
     assert "must return True or False (while reading things/a.yaml)" in error.detail
+
+
+DATACLASS = '''\
+{future}from dataclasses import dataclass
+from typing import ClassVar
+
+from graphstage import NodeManifest
+
+
+@dataclass(frozen=True)
+class Folder:
+    prefix: str
+    label: ClassVar[str] = "Thing"
+
+
+FOLDER = Folder("things/")
+
+
+class Things(NodeManifest):
+    label = FOLDER.label
+
+    def matches(self, ctx) -> bool:
+        return ctx.path.startswith(FOLDER.prefix)
+'''
+
+
+@pytest.mark.parametrize("future", ["", "from __future__ import annotations\n\n"])
+def test_a_manifest_module_can_define_a_dataclass(tmp_path, future):
+    """With or without the module's own `from __future__ import annotations`."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": DATACLASS.format(future=future),
+            "things/a.yaml": "name: A\n",
+        },
+    )
+
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
+    assert "graphstage_manifests.things" not in sys.modules
+
