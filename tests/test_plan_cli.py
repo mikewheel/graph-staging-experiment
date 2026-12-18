@@ -88,6 +88,7 @@ def test_plan_json_round_trips(fixture_repo):
         ('{"graphstage_plan": 1, "ops": [{"op": "DeleteNode"}]}', "malformed plan"),
         ('{"graphstage_plan": 1, "ops": [{"op": "Frobnicate"}]}', "malformed plan"),
         ('{"graphstage_plan": 1, "ops": "none"}', "malformed plan"),
+        pytest.param("[" * 200_000 + "]" * 200_000, "nested too deeply", id="deeply-nested"),
     ],
 )
 def test_text_that_is_not_a_plan_is_refused_as_such(text, problem):

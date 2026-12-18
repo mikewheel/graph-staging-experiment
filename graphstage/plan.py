@@ -119,6 +119,8 @@ def plan_from_json(text: str) -> Plan:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
         raise PlanFormatError(f"not JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise PlanFormatError("not a graphstage plan: its JSON is nested too deeply to read") from exc
 
     if not isinstance(payload, dict) or payload.get("graphstage_plan") != PLAN_FORMAT:
         raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {text[:80]!r}")
