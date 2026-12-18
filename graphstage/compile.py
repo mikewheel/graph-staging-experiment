@@ -586,16 +586,28 @@ def _dependents(
     view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
 ) -> dict[Key, set[Edge]]:
-    """For each deleted key, the incoming edges a surviving node still asks for.
+    """For each deleted key, the references that still hold it.
 
-    `restored` holds the deleted nodes. An edge counts when the source's own
-    file still makes the reference: resolving the source's edges with the
-    deleted nodes put back yields the edge again. A source that was repointed
-    in the same change holds nothing. A reference to the path of a re-keyed
-    file holds the old node, so re-keying a node that others point at is a
-    delete with dependents."""
+    `restored` holds the deleted nodes. Resolving a surviving file's edges
+    with them put back shows which references the file still makes. Such a
+    reference holds the deleted node when it continues an edge the node had:
+    its source had an edge into the node before, or its source is a new node
+    and a node deleted with the target had one, which is how a re-keyed or
+    renamed dependent arrives. The edge type is left out of the comparison,
+    since a rules change can rename it.
+
+    A source that was repointed in the same change holds nothing, and neither
+    does a reference first written in it. A reference to the path of a
+    re-keyed file holds the old node, so re-keying a node that others point
+    at is a delete with dependents."""
     if not restored:
         return {}
+
+    sources_before: dict[Key, set[Key]] = {}
+
+    for source, _, target in prev.edges:
+        if target in restored and source != target:
+            sources_before.setdefault(target, set()).add(source)
 
     with_deleted = {**view, **restored}
     held: dict[Key, set[Edge]] = {}
@@ -604,8 +616,12 @@ def _dependents(
         still_wanted, _, _ = _resolve_edges(facts, with_deleted, resolver, vacated)
 
         for edge in still_wanted:
-            if edge[2] in restored and edge in prev.edges:
-                held.setdefault(edge[2], set()).add(edge)
+            source, _, target = edge
+            before = sources_before.get(target, set())
+            replaces_a_dependent = source not in prev.nodes and not before.isdisjoint(restored)
+
+            if source in before or replaces_a_dependent:
+                held.setdefault(target, set()).add(edge)
 
     return held
 
@@ -1104,8 +1120,8 @@ def _compile_incremental(
     for edge in prev.edges:
         outgoing.setdefault(edge[0], set()).add(edge)
 
-    # Surviving nodes with an edge into a deleted node: the delete policy
-    # needs their facts.
+    # The delete policy needs the facts of surviving nodes that had an edge
+    # into a deleted node, and of new nodes, which may replace one that had.
     points_at_deleted = {edge[0] for edge in prev.edges if edge[2] in deleted}
     survivors: list[FileFacts] = []
 
@@ -1116,7 +1132,7 @@ def _compile_incremental(
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, outgoing.get(key, set())))
 
-        if key in points_at_deleted:
+        if key in points_at_deleted or key not in prev.nodes:
             survivors.append(facts)
 
     """

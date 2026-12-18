@@ -15,6 +15,7 @@ from graphstage import (
     DeleteNode,
     compile_errors,
     compile_warnings,
+    pending_edges,
     state_ops,
 )
 from tests.support.compiler_harness import compile_and_check, compile_pair, mini_repo
@@ -74,6 +75,18 @@ def without(files: dict[str, str], *paths: str) -> dict[str, str]:
         for path, text in files.items()
         if path not in paths
     }
+
+
+def in_mode(mode: str, files: dict[str, str]) -> dict[str, str]:
+    """A commit's files, with a comment added to a manifest when the compile
+    is to go through full-refresh mode."""
+    if mode == "incremental":
+        return files
+
+    return files | {"manifests/teams.py": files["manifests/teams.py"] + "\n# an unrelated edit\n"}
+
+
+BOTH_MODES = pytest.mark.parametrize("mode", ["incremental", "full-refresh"])
 
 
 def blocked(cs) -> list[tuple[str, str]]:
@@ -261,3 +274,78 @@ def test_a_key_reference_to_a_rekeyed_node_is_a_dependent(tmp_path):
 
     assert subject == "alice"
     assert "(bob)-[LED_BY]->(alice)" in detail
+
+
+@BOTH_MODES
+def test_block_holds_when_the_dependent_is_rekeyed_in_the_same_commit(tmp_path, mode):
+    """alice's id is edited in the commit that deletes her team. Her node is
+    new, and her file names the team as before."""
+    child = without(BASE, "teams/analytics.yaml") | {
+        "people/alice.yaml": "id: alicia\nteam: analytics\n",
+    }
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=BASE)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(alicia)-[MEMBER_OF]->(analytics)" in detail
+
+
+@BOTH_MODES
+def test_block_holds_when_the_dependent_is_renamed_in_the_same_commit(tmp_path, mode):
+    """People are keyed by path, so renaming alice's file deletes her node and
+    creates another. The new file names the team as the old one did."""
+    by_path = people().replace('    identity = FieldIdentity("id")\n', "")
+    parent = BASE | {"manifests/people.py": by_path}
+    child = without(parent, "teams/analytics.yaml", "people/alice.yaml") | {
+        "people/alicia.yaml": parent["people/alice.yaml"],
+    }
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(people/alicia.yaml)-[MEMBER_OF]->(analytics)" in detail
+
+
+@BOTH_MODES
+def test_block_holds_for_a_path_reference_from_a_rekeyed_dependent(tmp_path, mode):
+    parent = REFERRED_BY_PATH | {"manifests/people.py": people("block")}
+    child = without(parent, "people/alice.yaml") | {
+        "people/carol.yaml": "id: caroline\nmentor: people/alice.yaml\n",
+    }
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "alice"
+    assert "(caroline)-[MENTOR]->(alice)" in detail
+
+
+def test_block_holds_when_the_edge_type_is_renamed_in_the_same_commit(tmp_path):
+    renamed = people().replace('type="MEMBER_OF"', 'type="BELONGS_TO"')
+    child = without(BASE, "teams/analytics.yaml") | {"manifests/people.py": renamed}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(alice)-[BELONGS_TO]->(analytics)" in detail
+
+
+@BOTH_MODES
+@pytest.mark.parametrize("writer", ["alice", "bob"], ids=["existing-node", "new-node"])
+def test_a_reference_first_written_in_the_deleting_commit_does_not_block(tmp_path, mode, writer):
+    """Nothing referred to the team before. A `team` that first names it in
+    the commit that deletes it is an open obligation and not a dependent."""
+    parent = BASE | {"people/alice.yaml": "id: alice\n"}
+    child = without(parent, "teams/analytics.yaml") | {
+        f"people/{writer}.yaml": f"id: {writer}\nteam: analytics\n",
+    }
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert DeleteNode("analytics") in cs
+    assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [(writer, "analytics")]
