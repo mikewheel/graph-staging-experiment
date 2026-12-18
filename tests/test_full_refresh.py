@@ -106,6 +106,7 @@ class People(NodeManifest):
 '''
 
 IN_FOLDER = 'ctx.path.startswith("people/")'
+IN_STAFF = 'ctx.path.startswith("staff/")'
 HAS_KIND = 'ctx.data().get("kind") == "person"'
 HAS_TYPE = 'ctx.data().get("type") == "person"'
 HAS_SCHEMA = 'ctx.data()["schema"] >= 2'
@@ -121,8 +122,14 @@ def people(identity: str | None = "id") -> str:
     return PEOPLE.replace("{imports}", "FieldIdentity, ").replace("{identity}", line)
 
 
-def claimed(predicate: str, key: str = "id") -> str:
-    return CLAIMED.replace("{predicate}", predicate).replace("{key}", key)
+def claimed(predicate: str, key: str | None = "id") -> str:
+    """manifests/people.py, keyed by a field or (None) by the default, the path."""
+    source = CLAIMED.replace("{predicate}", predicate)
+
+    if key is None:
+        return source.replace('    identity = FieldIdentity("{key}")\n', "")
+
+    return source.replace("{key}", key)
 
 
 def reidentification_errors(cs) -> list:
@@ -350,3 +357,49 @@ def test_an_identity_change_is_refused_when_the_new_rules_make_no_node_of_the_ol
     (error,) = reidentification_errors(compile_pair(repo, old, new))
 
     assert "people/alice.yaml: 'alice' -> 'a@acme'" in error.detail
+
+
+STAFF_BEFORE = {
+    "people/alice.yaml": "id: alice\nemail: alice@acme\n",
+    "people/bob.yaml": "id: bob\nemail: bob@acme\n",
+}
+STAFF_AFTER = {
+    "staff/alice.yaml": "id: alice\nemail: alice@acme\n",
+    "staff/bob.yaml": "id: bob\nemail: bob@acme\n",
+}
+
+
+def test_a_rename_alone_keeps_field_keyed_nodes(tmp_path):
+    parent = STAFF_BEFORE | {"manifests/people.py": claimed(IN_FOLDER)}
+    child = STAFF_AFTER | {"manifests/people.py": claimed(IN_STAFF)}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    assert compile_and_check(repo, old, new) == []
+
+
+def test_an_identity_change_is_refused_when_the_files_are_renamed_with_it(tmp_path):
+    """The folder is renamed and the identity moves from id to email in one
+    commit. Each file is followed to its new path, where the old strategy
+    would have kept its key."""
+    parent = STAFF_BEFORE | {"manifests/people.py": claimed(IN_FOLDER)}
+    child = STAFF_AFTER | {"manifests/people.py": claimed(IN_STAFF, key="email")}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert "2 existing file(s)" in error.detail
+    assert "people/alice.yaml (now staff/alice.yaml): 'alice' -> 'alice@acme'" in error.detail
+
+
+def test_renaming_path_keyed_files_deletes_and_creates_their_nodes(tmp_path):
+    """Under the default identity the path is the key, so the rename is what
+    moves it, in a commit that changes the rules as in one that does not."""
+    parent = STAFF_BEFORE | {"manifests/people.py": claimed(IN_FOLDER, key=None)}
+    child = STAFF_AFTER | {"manifests/people.py": claimed(IN_STAFF, key=None)}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == [] and compile_warnings(cs) == []
+    assert sorted(op.key for op in state_ops(cs) if isinstance(op, DeleteNode)) == sorted(STAFF_BEFORE)
+    assert sorted(op.key for op in state_ops(cs) if isinstance(op, CreateNode)) == sorted(STAFF_AFTER)

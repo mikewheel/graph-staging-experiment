@@ -710,26 +710,53 @@ def _rekeys_after_refresh(
     """Files present at both commits whose key changed, sorted by cause.
 
     A key moved by the change to the file or to its tree is the same
-    REIDENTIFICATION warning incremental mode gives. A key moved by the rules
-    change is REIDENTIFICATION_UNSUPPORTED."""
+    REIDENTIFICATION warning incremental mode gives, or nothing for a renamed
+    file, whose node is deleted and created again in either mode. A key
+    moved by the rules change is REIDENTIFICATION_UNSUPPORTED."""
     old_tree, new_tree = old.resolver.tree, new.resolver.tree
-    new_by_path = {facts.path: facts for facts in new.facts.values()}
     by_rules: list[tuple[FileFacts, FileFacts]] = []
     warnings: list[CompileWarning] = []
 
-    for was in sorted(old.facts.values(), key=lambda facts: facts.path):
-        now = new_by_path.get(was.path)
-
-        if now is None or now.key == was.key:
+    for was, now in _files_at_both_commits(old, new):
+        if now.key == was.key:
             continue
 
         if _rules_moved_the_key(was, now, old, new):
             by_rules.append((was, now))
-        else:
+        elif was.path == now.path:
             edited = old_tree.read(was.path) != new_tree.read(was.path)
             warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
 
     return _reidentification_errors(by_rules), warnings
+
+
+def _files_at_both_commits(old: _TreeFacts, new: _TreeFacts) -> list[tuple[FileFacts, FileFacts]]:
+    """Each node file of the old tree with the same file in the new tree,
+    sorted by old path.
+
+    That is the file at the same path. A file whose path holds no node in the
+    new tree is followed to a new path with the same content, so a rename
+    does not hide a file from the re-key check."""
+    old_by_path = {facts.path: facts for facts in old.facts.values()}
+    new_by_path = {facts.path: facts for facts in new.facts.values()}
+    arrived: dict[str | None, list[FileFacts]] = {}
+
+    for path in sorted(new_by_path.keys() - old_by_path.keys()):
+        arrived.setdefault(new.resolver.tree.read(path), []).append(new_by_path[path])
+
+    pairs = []
+
+    for path, was in sorted(old_by_path.items()):
+        if path in new_by_path:
+            pairs.append((was, new_by_path[path]))
+            continue
+
+        same_content = arrived.get(old.resolver.tree.read(path))
+
+        if same_content:
+            pairs.append((was, same_content.pop(0)))
+
+    return pairs
 
 
 def _rules_moved_the_key(
@@ -817,7 +844,7 @@ def _reidentification_errors(rekeyed: list[tuple[FileFacts, FileFacts]]) -> list
 
     for (modules, old_strategy, new_strategy), members in sorted(groups.items()):
         shown = "; ".join(
-            f"{was.path}: {was.key!r} -> {now.key!r}"
+            f"{_same_file(was, now)}: {was.key!r} -> {now.key!r}"
             for was, now in members[:3]
         )
         more = f" (and {len(members) - 3} more)" if len(members) > 3 else ""
@@ -832,6 +859,14 @@ def _reidentification_errors(rekeyed: list[tuple[FileFacts, FileFacts]]) -> list
         )
 
     return errors
+
+
+def _same_file(was: FileFacts, now: FileFacts) -> str:
+    """One file's path at both commits, for an error message."""
+    if was.path == now.path:
+        return was.path
+
+    return f"{was.path} (now {now.path})"
 
 
 def _changed_modules(was: FileFacts, now: FileFacts) -> str:
