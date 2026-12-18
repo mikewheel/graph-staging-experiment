@@ -189,6 +189,22 @@ def test_a_value_pyyaml_cannot_build_is_a_parse_error(tmp_path, body):
     assert compile_errors(cs) == [error]
 
 
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("id: a\nmeta: !!map none\n", "scalar"),
+        ("id: a\ntags: !!set [x, y]\n", "sequence"),
+    ],
+)
+def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(tmp_path, body, found):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert f"expected a mapping node, but found {found}" in error.detail
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,

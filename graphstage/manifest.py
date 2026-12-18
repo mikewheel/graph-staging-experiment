@@ -177,6 +177,9 @@ class _FieldLoader(yaml.SafeLoader):
         self.repeated: list[str] = []
 
     def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode):
+            return super().construct_mapping(node, deep=deep)  # raises: `!!map` on a scalar or a list
+
         seen: set = set()
 
         for key_node, _ in node.value:
