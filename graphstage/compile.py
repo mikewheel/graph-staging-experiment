@@ -349,7 +349,8 @@ def _resolve_edges(
         if target_key is not None and target_key in nodes_view:
             edges.add((facts.key, rel, target_key))
 
-    return edges, pending, errors
+    # Two manifests over one file can carry the same rule. Its obligation is reported once.
+    return edges, list(dict.fromkeys(pending)), list(dict.fromkeys(errors))
 
 
 def _sorted_errors(errors: list[CompileError]) -> list[CompileError]:

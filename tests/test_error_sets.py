@@ -10,10 +10,12 @@ import pytest
 
 from graphstage import (
     CompileFailed,
+    Snapshot,
     compile_delta,
     compile_errors,
     git_delta,
     materialize,
+    pending_edges,
     state_ops,
 )
 from tests.support.compiler_harness import mini_repo
@@ -118,3 +120,29 @@ def test_a_contested_key_names_every_claimant_in_path_order(tmp_path, added):
 
     assert error.detail.startswith(f"{len(claimants)} files resolve to this key: ")
     assert positions == sorted(positions)
+
+
+# Employees inherits People's rule and predicate, so both manifests match
+# every person and both carry the rule.
+STACKED = PEOPLE + '''
+
+class Employees(People):
+    label = "Employee"
+'''
+
+
+@pytest.mark.parametrize("on_missing", ["fail", "defer"])
+def test_a_rule_shared_by_two_manifests_reports_its_reference_once(tmp_path, on_missing):
+    rule = f'target="teams", on_missing="{on_missing}")'
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/people.py": STACKED.replace('target="teams")', rule),
+            "manifests/teams.py": TEAMS,
+            "people/alice.yaml": "id: alice\nteam: missing\n",
+        },
+    )
+
+    cs = compile_delta(Snapshot.empty(), repo, None, head, git_delta(repo, None, head))
+
+    assert len([*compile_errors(cs), *pending_edges(cs)]) == 1
