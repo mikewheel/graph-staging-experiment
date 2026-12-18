@@ -62,7 +62,12 @@ def test_a_type_change_is_a_property_update(tmp_path, before, after, value):
 
 
 @pytest.mark.parametrize("before, after, value", TYPE_CHANGES)
-def test_a_type_change_is_a_property_update_in_full_refresh_mode(tmp_path, before, after, value):
+def test_a_type_change_is_a_property_update_in_full_refresh_mode(
+    tmp_path,
+    before,
+    after,
+    value,
+):
     """The same change, in a commit that also edits a manifest."""
     parent = {
         "manifests/things.py": THINGS,

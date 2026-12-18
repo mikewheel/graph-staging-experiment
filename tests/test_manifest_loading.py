@@ -67,7 +67,12 @@ def load_error(tmp_path, source: str, **files: str):
         ("Thing", "PART_OF\n", "type 'PART_OF\\n'"),
     ],
 )
-def test_an_identifier_with_a_trailing_newline_is_refused(tmp_path, label, edge_type, named):
+def test_an_identifier_with_a_trailing_newline_is_refused(
+    tmp_path,
+    label,
+    edge_type,
+    named,
+):
     """Neo4j would store `Thing` while the compiler tracked `Thing\\n`."""
     error = load_error(tmp_path, THINGS.format(label=label, edge_type=edge_type))
 
@@ -109,7 +114,11 @@ class Things(NodeManifest):
         ('    identity = FieldIdentity("")', "the field name must be a non-empty string"),
     ],
 )
-def test_a_declaration_the_compiler_cannot_use_is_refused(tmp_path, body, named):
+def test_a_declaration_the_compiler_cannot_use_is_refused(
+    tmp_path,
+    body,
+    named,
+):
     """Each of these loaded and then crashed the compile, dropped the rules,
     or changed the delete policy without a word."""
     error = load_error(tmp_path, DECLARES.format(body=body))
@@ -236,7 +245,10 @@ MANIFESTS = [folder("things"), folder("parts")]
 
 
 @pytest.mark.parametrize("source", [IN_A_LOOP, IN_A_LIST])
-def test_a_manifest_class_without_a_name_of_its_own_is_refused(tmp_path, source):
+def test_a_manifest_class_without_a_name_of_its_own_is_refused(
+    tmp_path,
+    source,
+):
     """The loader finds manifests by their module-level names. These classes
     used to be skipped, and their files left the graph without a word."""
     error = load_error(tmp_path, source)
@@ -295,7 +307,9 @@ NO_RULES = CompileWarning(
 )
 
 
-def test_a_cold_start_with_a_misnamed_rules_folder_says_it_has_no_rules(tmp_path):
+def test_a_cold_start_with_a_misnamed_rules_folder_says_it_has_no_rules(
+    tmp_path,
+):
     repo, _, head = mini_repo(tmp_path, {"manifest/things.py": PLAIN, "things/a.yaml": "id: a\n"})
 
     assert build_init_plan(repo, head).changeset == [NO_RULES]
@@ -344,6 +358,7 @@ class Things(NodeManifest):
 
     def matches(self, ctx):
         {in_matches}
+
         return ctx.path.startswith("things/")
 '''
 
@@ -409,7 +424,11 @@ def import_error(checkout, statement: str = "", in_matches: str = "pass"):
         ("from manifests import teams", "'manifests'"),
     ],
 )
-def test_an_import_served_from_the_working_directory_is_refused(checkout, statement, named):
+def test_an_import_served_from_the_working_directory_is_refused(
+    checkout,
+    statement,
+    named,
+):
     """The helper is in the commit too, but Python would read the checked-out
     copy, so the same commit could compile to two graphs."""
     error = import_error(checkout, statement)

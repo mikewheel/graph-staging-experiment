@@ -20,7 +20,10 @@ RULE_FILES = {"manifests/people.py", "manifests/teams.py", "manifests/employees.
 
 def shapes(deltas):
     """The comparable silhouette of a delta list: (status letter, old path, new path)."""
-    return {(d.status_char(), d.old_file.path, d.new_file.path) for d in deltas}
+    return {
+        (d.status_char(), d.old_file.path, d.new_file.path)
+        for d in deltas
+    }
 
 
 # --- sanity: the fixture repo itself -----------------------------------------
@@ -77,7 +80,10 @@ def test_commit_ids_are_reproducible(fixture_repo, path_identity_repo):
     assert str(path_identity_repo.commits["B2"]) == "d19aec469cc4d158317d2f26bd9946ad0fc680dd"
 
 
-def test_regime_variants_differ_only_in_the_people_manifest(fixture_repo, path_identity_repo):
+def test_regime_variants_differ_only_in_the_people_manifest(
+    fixture_repo,
+    path_identity_repo,
+):
     """The Phase B parametrization is honest: the two repo variants stage the
     same plan, and at every commit the only blob that can differ is
     manifests/people.py (the identity proposal line). At F2 the knob stops
@@ -87,8 +93,13 @@ def test_regime_variants_differ_only_in_the_people_manifest(fixture_repo, path_i
         ours = fixture_repo.tree_files(label)
         theirs = path_identity_repo.tree_files(label)
         assert set(ours) == set(theirs)
-        differing = {path for path in ours if ours[path] != theirs[path]}
+        differing = {
+            path
+            for path in ours
+            if ours[path] != theirs[path]
+        }
         assert differing == {"manifests/people.py"}, label
+
     assert fixture_repo.tree_files("F2") == path_identity_repo.tree_files("F2")
 
 
@@ -96,7 +107,10 @@ def test_regime_variants_differ_only_in_the_people_manifest(fixture_repo, path_i
 
 
 def test_a0_only_rule_files_are_added(fixture_repo):
-    assert shapes(fixture_repo.deltas("A0")) == {("A", path, path) for path in RULE_FILES}
+    assert shapes(fixture_repo.deltas("A0")) == {
+        ("A", path, path)
+        for path in RULE_FILES
+    }
 
 
 def test_a0_diffing_a_first_commit_needs_a_swap(fixture_repo):
@@ -104,7 +118,10 @@ def test_a0_diffing_a_first_commit_needs_a_swap(fixture_repo):
     tree. Direction matters: without swapping, git reports every file in the
     commit as *deleted*."""
     tree = fixture_repo.commit("A0").tree
-    assert {d.status_char() for d in tree.diff_to_tree().deltas} == {"D"}
+    assert {
+        d.status_char()
+        for d in tree.diff_to_tree().deltas
+    } == {"D"}
 
 
 def test_a1_two_adds_and_nothing_about_the_edge(fixture_repo):
@@ -166,7 +183,10 @@ def test_b2_identity_change_looks_like_any_other_edit(fixture_repo):
     }
 
 
-def test_b_commits_produce_identical_deltas_in_both_regimes(fixture_repo, path_identity_repo):
+def test_b_commits_produce_identical_deltas_in_both_regimes(
+    fixture_repo,
+    path_identity_repo,
+):
     """B1 and B2 hand the compiler byte-for-byte the same deltas in both
     identity regimes; only manifests/people.py *content* (context, not diff)
     makes the expected graphs differ. The whole Phase B table rests on this."""
@@ -175,6 +195,7 @@ def test_b_commits_produce_identical_deltas_in_both_regimes(fixture_repo, path_i
         assert shapes(fixture_repo.deltas(label, find_renames=True)) == shapes(
             path_identity_repo.deltas(label, find_renames=True)
         )
+
     assert fixture_repo.file_at("B2", "manifests/people.py") != path_identity_repo.file_at(
         "B2", "manifests/people.py"
     )
@@ -260,10 +281,22 @@ def test_a4_b2_c4_d2_are_indistinguishable_by_delta_shape(fixture_repo):
     they are the same event: one modified file. Everything that separates
     them lives in file *content*, which is where the compiler's work begins."""
     assert (
-        {d.status_char() for d in fixture_repo.deltas("A4")}
-        == {d.status_char() for d in fixture_repo.deltas("B2")}
-        == {d.status_char() for d in fixture_repo.deltas("C4")}
-        == {d.status_char() for d in fixture_repo.deltas("D2")}
+        {
+            d.status_char()
+            for d in fixture_repo.deltas("A4")
+        }
+        == {
+            d.status_char()
+            for d in fixture_repo.deltas("B2")
+        }
+        == {
+            d.status_char()
+            for d in fixture_repo.deltas("C4")
+        }
+        == {
+            d.status_char()
+            for d in fixture_repo.deltas("D2")
+        }
         == {"M"}
     )
 
@@ -283,7 +316,9 @@ def test_e2_first_commit_touches_only_the_rules(fixture_repo):
     }
 
 
-def test_e2_block_and_e1_cascade_deletes_produce_identical_deltas(fixture_repo):
+def test_e2_block_and_e1_cascade_deletes_produce_identical_deltas(
+    fixture_repo,
+):
     """E1 (cascade) and E2-BLOCK-2 (block) delete the same file. The deltas
     are indistinguishable; only the teams manifest *at the target commit*
     decides between 'quietly cascade' and 'refuse to compile'. Policy is

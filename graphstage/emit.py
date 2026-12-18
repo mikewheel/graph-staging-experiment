@@ -69,8 +69,13 @@ def emit_op(op: StateOp) -> list[Statement]:
     match op:
         case CreateNode(key=key, labels=labels, props=props):
             text = "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key"
+
             if labels:
-                text += "\nSET n:" + ":".join(_safe(label, "label") for label in sorted(labels))
+                text += "\nSET n:" + ":".join(
+                    _safe(label, "label")
+                    for label in sorted(labels)
+                )
+
             return [Statement(text, {"key": key, "props": {k: props[k] for k in sorted(props)}})]
         case SetProps(key=key, set=set_, unset=unset):
             """
@@ -86,7 +91,10 @@ def emit_op(op: StateOp) -> list[Statement]:
             return [
                 Statement(
                     "MATCH (n:_Staged {_key: $key}) SET n += $set",
-                    {"key": key, "set": {name: changes[name] for name in sorted(changes)}},
+                    {"key": key, "set": {
+                        name: changes[name]
+                        for name in sorted(changes)
+                    }},
                 )
             ]
         case AddLabel(key=key, label=label):
@@ -128,4 +136,8 @@ def emit_op(op: StateOp) -> list[Statement]:
 
 def emit(ops: list[StateOp]) -> list[Statement]:
     """Statements for an already-ordered op list, preserving order."""
-    return [statement for op in ops for statement in emit_op(op)]
+    return [
+        statement
+        for op in ops
+        for statement in emit_op(op)
+    ]

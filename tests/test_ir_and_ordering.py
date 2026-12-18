@@ -68,7 +68,10 @@ def test_ordering_is_phase_major_and_lexicographic_within_phase():
 def test_ordering_drops_annotations():
     ordered = order_state_ops(MIXED)
     assert len(ordered) == 8
-    assert all(not isinstance(op, (PendingEdge, CompileWarning)) for op in ordered)
+    assert all(
+        not isinstance(op, (PendingEdge, CompileWarning))
+        for op in ordered
+    )
 
 
 def test_ordering_is_deterministic_under_input_shuffling():
@@ -76,6 +79,7 @@ def test_ordering_is_deterministic_under_input_shuffling():
     an unordered bag, and ordering must not leak input order."""
     baseline = order_state_ops(MIXED)
     rng = random.Random(0)
+
     for _ in range(5):
         shuffled = list(MIXED)
         rng.shuffle(shuffled)
@@ -83,7 +87,9 @@ def test_ordering_is_deterministic_under_input_shuffling():
 
 
 FIXTURE_CHANGESET_LABELS = [
-    label for label in MAIN_LABELS if label != "F2"  # F2 refuses in v0
+    label
+    for label in MAIN_LABELS
+    if label != "F2"  # F2 refuses in v0
 ] + ["B3-AGREE"]
 
 
@@ -94,15 +100,25 @@ def test_exclusivity_by_construction(label, fixture_repo):
     ops = state_ops(changeset_at(fixture_repo, label))
 
     kinds_by_key: dict[str, set[str]] = {}
+
     for op in ops:
         if isinstance(op, (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel)):
             kinds_by_key.setdefault(op.key, set()).add(type(op).__name__)
+
     for key, kinds in kinds_by_key.items():
         if "CreateNode" in kinds or "DeleteNode" in kinds:
             assert len(kinds) == 1, f"{label}: {key} mixes {sorted(kinds)}"
 
-    created = {(op.src_key, op.type, op.dst_key) for op in ops if isinstance(op, CreateEdge)}
-    deleted = {(op.src_key, op.type, op.dst_key) for op in ops if isinstance(op, DeleteEdge)}
+    created = {
+        (op.src_key, op.type, op.dst_key)
+        for op in ops
+        if isinstance(op, CreateEdge)
+    }
+    deleted = {
+        (op.src_key, op.type, op.dst_key)
+        for op in ops
+        if isinstance(op, DeleteEdge)
+    }
     assert created.isdisjoint(deleted), f"{label}: an edge is both created and deleted"
 
 

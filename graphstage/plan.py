@@ -64,6 +64,7 @@ def build_plan(repo, from_ref, to_ref) -> Plan:
     prev = materialize(repo, from_commit)
     delta = git_delta(repo, from_commit, to_commit)
     changeset = compile_delta(prev, repo, from_commit, to_commit, delta)
+
     return Plan(str(from_commit.id), str(to_commit.id), changeset)
 
 
@@ -108,6 +109,7 @@ def plan_to_json(plan: Plan) -> str:
             for statement in emit(ordered)
         ],
     }
+
     return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
@@ -133,7 +135,10 @@ def plan_from_json(text: str) -> Plan:
             if not isinstance(payload[section], list):
                 raise ValueError(f"{section!r} must be a list")
 
-            changeset.extend(op_from_dict(d) for d in payload[section])
+            changeset.extend(
+                op_from_dict(d)
+                for d in payload[section]
+            )
 
         from_ref, to_ref = payload["from_ref"], payload["to_ref"]
     except KeyError as exc:
@@ -173,18 +178,28 @@ def describe_op(op) -> str:
     )
 
     def names(collection) -> str:
-        return ", ".join(visible(name) for name in sorted(collection))
+        return ", ".join(
+            visible(name)
+            for name in sorted(collection)
+        )
 
     match op:
         case CreateNode(key=key, labels=labels, props=props):
-            label_text = "".join(f":{visible(label)}" for label in sorted(labels))
+            label_text = "".join(
+                f":{visible(label)}"
+                for label in sorted(labels)
+            )
+
             return f"+ ({visible(key)} {label_text}) props: {names(props)}"
         case SetProps(key=key, set=set_, unset=unset):
             parts = []
+
             if set_:
                 parts.append(f"set: {names(set_)}")
+
             if unset:
                 parts.append(f"unset: {names(unset)}")
+
             return f"~ ({visible(key)}) {'; '.join(parts)}"
         case AddLabel(key=key, label=label):
             return f"+ ({visible(key)}):{visible(label)}"
@@ -200,7 +215,10 @@ def describe_op(op) -> str:
             return repr(op)
 
 
-def describe_annotation(mark: str, annotation: CompileWarning | CompileError) -> str:
+def describe_annotation(
+    mark: str,
+    annotation: CompileWarning | CompileError,
+) -> str:
     """A warning or an error as the line `gse plan` prints for it. A detail
     of several lines keeps them, indented under the first."""
     detail = visible_block(annotation.detail, "      ")
@@ -240,8 +258,14 @@ def render_plan(plan: Plan) -> str:
 def render_cold_start(plan: Plan) -> str:
     """What `gse apply --init` prints once the graph is written: the open
     obligations and the warnings, then how much was created."""
-    nodes = sum(isinstance(op, CreateNode) for op in plan.changeset)
-    edges = sum(isinstance(op, CreateEdge) for op in plan.changeset)
+    nodes = sum(
+        isinstance(op, CreateNode)
+        for op in plan.changeset
+    )
+    edges = sum(
+        isinstance(op, CreateEdge)
+        for op in plan.changeset
+    )
 
     return "\n".join(
         [

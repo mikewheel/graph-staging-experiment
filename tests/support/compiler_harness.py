@@ -28,7 +28,10 @@ from graphstage import (
 )
 from tests.support.fixture_repo import SPECS, FixtureRepo, _tree_from_snapshot
 
-PARENT: dict[str, str | None] = {spec.label: spec.parent for spec in SPECS}
+PARENT: dict[str, str | None] = {
+    spec.label: spec.parent
+    for spec in SPECS
+}
 
 _changeset_cache: dict[tuple[int, str], Changeset] = {}
 _state_cache: dict[tuple[int, str], Snapshot] = {}
@@ -40,6 +43,7 @@ def compile_step(fx: FixtureRepo, label: str, prev: Snapshot) -> Changeset:
     parent = PARENT[label]
     old_ref = fx.commits[parent] if parent else None
     new_ref = fx.commits[label]
+
     return compile_delta(prev, fx.repo, old_ref, new_ref, git_delta(fx.repo, old_ref, new_ref))
 
 
@@ -47,10 +51,12 @@ def changeset_at(fx: FixtureRepo, label: str) -> Changeset:
     """The changeset the incremental fold compiles AT `label` — i.e. against
     the folded state of its parent."""
     cache_key = (id(fx), label)
+
     if cache_key not in _changeset_cache:
         parent = PARENT[label]
         prev = state_at(fx, parent) if parent else Snapshot.empty()
         _changeset_cache[cache_key] = compile_step(fx, label, prev)
+
     return _changeset_cache[cache_key]
 
 
@@ -59,10 +65,12 @@ def state_at(fx: FixtureRepo, label: str) -> Snapshot:
     the root commit to `label` (the left-hand side of the oracle invariant).
     Raises PlanUnappliable if any changeset on the way contains errors."""
     cache_key = (id(fx), label)
+
     if cache_key not in _state_cache:
         parent = PARENT[label]
         prev = state_at(fx, parent) if parent else Snapshot.empty()
         _state_cache[cache_key] = apply_changeset(prev, changeset_at(fx, label))
+
     return _state_cache[cache_key]
 
 
@@ -74,7 +82,10 @@ def oracle_at(fx: FixtureRepo, label: str) -> Snapshot:
 def as_bag(ops) -> list[str]:
     """Ops as an order-independent, content-canonical multiset — dict
     iteration order and changeset order never leak into assertions."""
-    return sorted(json.dumps(op_to_dict(op), sort_keys=True) for op in ops)
+    return sorted(
+        json.dumps(op_to_dict(op), sort_keys=True)
+        for op in ops
+    )
 
 
 def compile_pair(repo, old, new) -> Changeset:
@@ -117,12 +128,20 @@ def raw_tree(repo, entries: dict[bytes, object]) -> pygit2.Oid:
             records.append((name, b"100644", name, repo.create_blob(value).raw))
 
     # Git sorts a folder as if its name ended in a slash.
-    body = b"".join(mode + b" " + name + b"\0" + raw for _, mode, name, raw in sorted(records))
+    body = b"".join(
+        mode + b" " + name + b"\0" + raw
+        for _, mode, name, raw in sorted(records)
+    )
 
     return repo.write(pygit2.enums.ObjectType.TREE, body)
 
 
-def raw_repo(dest, entries: dict[bytes, object], *, parent_files: dict[str, str] | None = None):
+def raw_repo(
+    dest,
+    entries: dict[bytes, object],
+    *,
+    parent_files: dict[str, str] | None = None,
+):
     """`mini_repo` for a head commit whose tree is given as `raw_tree`
     entries. Returns (repo, old_oid_or_None, new_oid)."""
     repo = pygit2.init_repository(str(dest), initial_head="main")
@@ -151,7 +170,12 @@ def raw_repo(dest, entries: dict[bytes, object], *, parent_files: dict[str, str]
 _SIG_TIME = 1_767_225_600  # the fixture's fixed epoch; determinism everywhere
 
 
-def mini_repo(dest, files: dict[str, str], *, parent_files: dict[str, str] | None = None):
+def mini_repo(
+    dest,
+    files: dict[str, str],
+    *,
+    parent_files: dict[str, str] | None = None,
+):
     """A tiny repo: one commit holding `files` (or two commits when
     `parent_files` is given, for delta-shaped tests). Returns
     (repo, old_oid_or_None, new_oid)."""
@@ -160,6 +184,7 @@ def mini_repo(dest, files: dict[str, str], *, parent_files: dict[str, str] | Non
 
     old_oid = None
     parents: list[pygit2.Oid] = []
+
     if parent_files is not None:
         old_tree = _tree_from_snapshot(repo, parent_files)
         old_oid = repo.create_commit(None, sig, sig, "parent", old_tree, [])
@@ -168,4 +193,5 @@ def mini_repo(dest, files: dict[str, str], *, parent_files: dict[str, str] | Non
     new_tree = _tree_from_snapshot(repo, files)
     new_sig = pygit2.Signature("mini", "mini@graph-staging.local", _SIG_TIME + 60, 0)
     new_oid = repo.create_commit("refs/heads/main", new_sig, new_sig, "head", new_tree, parents)
+
     return repo, old_oid, new_oid

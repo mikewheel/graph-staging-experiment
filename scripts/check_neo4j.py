@@ -29,6 +29,7 @@ def main() -> int:
             connection_timeout=5,
         ) as driver:
             driver.verify_connectivity()
+
             with driver.session() as session:
                 ok = session.run("RETURN 1 AS ok").single()["ok"]
                 count = session.run("MATCH (n) RETURN count(n) AS c").single()["c"]
@@ -40,9 +41,11 @@ def main() -> int:
         print("  - From inside Docker, 'localhost' can't work; this script rewrites")
         print("    it to host.docker.internal automatically — but only when the")
         print("    IN_CONTAINER=1 env var is set (docker-compose.yml sets it).")
+
         return 1
 
     print(f"Connected. RETURN 1 -> {ok}. The graph currently holds {count} node(s).")
+
     return 0
 
 

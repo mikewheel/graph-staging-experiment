@@ -42,10 +42,12 @@ def neo4j_driver():
         auth=(settings.user, settings.password),
         connection_timeout=5,
     )
+
     try:
         driver.verify_connectivity()
     except Exception as exc:
         driver.close()
         pytest.skip(f"Neo4j is not reachable at {settings.uri}: {exc}")
+
     yield driver
     driver.close()

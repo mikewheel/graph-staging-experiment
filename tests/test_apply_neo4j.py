@@ -70,6 +70,7 @@ def expected_db(snap: Snapshot, applied_ref: str) -> GraphSnapshot:
 
     def db_node(key: str):
         record = snap.nodes[key]
+
         return _node_key(
             [*record.labels, "_Staged"], {**record.props, "_key": key}
         )
@@ -80,6 +81,7 @@ def expected_db(snap: Snapshot, applied_ref: str) -> GraphSnapshot:
         (db_node(src), rel_type, _canon({}), db_node(dst))
         for (src, rel_type, dst) in snap.edges
     ]
+
     return GraphSnapshot(
         nodes=tuple(sorted(nodes, key=repr)),
         relationships=tuple(sorted(relationships, key=repr)),
@@ -131,6 +133,7 @@ def test_cli_init_reports_what_it_wrote(db, fixture_repo):
 
 def test_init_refuses_a_second_ledger(db, fixture_repo):
     init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
     with pytest.raises(LedgerError):
         init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
 
@@ -147,15 +150,20 @@ def test_init_refuses_a_tree_that_does_not_compile(db, fixture_repo):
 # --- the database-level oracle ------------------------------------------------
 
 
-def test_incremental_applies_match_wipe_and_rebuild_in_the_database(db, fixture_repo):
+def test_incremental_applies_match_wipe_and_rebuild_in_the_database(
+    db,
+    fixture_repo,
+):
     """The heart of the original red suite, now at M7: cold-start at A0, then
     apply every per-commit plan through D2; after every commit the live graph
     equals the wipe-and-rebuild of that commit's tree."""
     repo = fixture_repo.repo
     init_ledger(db, repo, sha(fixture_repo, "A0"))
+
     for label in MAIN_LABELS[: MAIN_LABELS.index("D2") + 1]:
         if PARENT[label] is None:
             continue
+
         plan = build_plan(repo, sha(fixture_repo, PARENT[label]), sha(fixture_repo, label))
         apply_plan(db, plan)
         expected = expected_db(materialize(repo, fixture_repo.commits[label]), sha(fixture_repo, label))
@@ -261,7 +269,10 @@ def test_two_ledger_nodes_are_reported_as_such(db, fixture_repo):
     assert snapshot(db) == before
 
 
-def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(db, fixture_repo):
+def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(
+    db,
+    fixture_repo,
+):
     """Two applies start from A0. While the first holds the ledger, the
     second waits. Once the first commits, the second must find the ledger
     moved, and leave the graph alone."""
@@ -295,15 +306,20 @@ def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(db, fixture_repo
     assert snapshot(db) == expected_db(Snapshot.empty(), sha(fixture_repo, "A3"))
 
 
-def test_unappliable_plan_is_refused_before_touching_the_database(db, fixture_repo):
+def test_unappliable_plan_is_refused_before_touching_the_database(
+    db,
+    fixture_repo,
+):
     """`apply` refuses any plan containing a CompileError — the e2-block
     deletion never reaches the database."""
     repo = fixture_repo.repo
     init_ledger(db, repo, sha(fixture_repo, "E2-BLOCK-1"))
     before = snapshot(db)
     plan = build_plan(repo, sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"))
+
     with pytest.raises(PlanUnappliable):
         apply_plan(db, plan)
+
     assert snapshot(db) == before
 
 
@@ -315,13 +331,17 @@ def test_foreign_props_are_preserved_and_ignored(db, fixture_repo):
     the compiler never wrote survive updates untouched."""
     repo = fixture_repo.repo
     init_ledger(db, repo, sha(fixture_repo, "A3"))
+
     with db.session() as session:
         session.run("MATCH (n:_Staged {_key: 'alice'}) SET n.enriched_by = 'ml-pipeline'")
+
     apply_plan(db, build_plan(repo, sha(fixture_repo, "A3"), sha(fixture_repo, "A4")))
+
     with db.session() as session:
         row = session.run(
             "MATCH (n:_Staged {_key: 'alice'}) RETURN n.enriched_by AS foreign, n.name AS name"
         ).single()
+
     assert row["foreign"] == "ml-pipeline"
     assert row["name"] == "Alicia Nguyen"
 
@@ -332,11 +352,13 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     ledger stay put — a free drift alarm, by design."""
     repo = fixture_repo.repo
     init_ledger(db, repo, sha(fixture_repo, "D2"))
+
     with db.session() as session:
         session.run(
             "CREATE (f:Foreign {name: 'annotator'}) "
             "WITH f MATCH (t:_Staged {_key: 'analytics'}) CREATE (f)-[:ANNOTATES]->(t)"
         )
+
     before = snapshot(db)
     plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
 
@@ -422,7 +444,11 @@ def test_a_type_change_reaches_the_database(db, tmp_path):
         "zz\\u0060 WITH n MATCH (m) SET m.pwned = true //",
     ],
 )
-def test_removing_a_field_removes_that_property_and_nothing_else(db, tmp_path, field):
+def test_removing_a_field_removes_that_property_and_nothing_else(
+    db,
+    tmp_path,
+    field,
+):
     """Neo4j replaces `\\uXXXX` escapes in the query text before parsing it.
     Written into the text, the second name removed nothing, the third made
     the statement fail, and the fourth ran its tail as Cypher against every
@@ -477,7 +503,11 @@ def start_apply(plan_file: Path) -> subprocess.Popen:
     )
 
 
-def wait_until_running(driver, query_start: str, child: subprocess.Popen) -> None:
+def wait_until_running(
+    driver,
+    query_start: str,
+    child: subprocess.Popen,
+) -> None:
     """Return once the server is running a query that starts with the given
     text, which is how a test knows where a child `gse apply` has got to."""
     deadline = time.monotonic() + 30
@@ -602,7 +632,11 @@ def test_cli_apply_stops_between_statements_on_ctrl_c(
 
 
 @needs_signals
-def test_cli_apply_interrupted_part_way_changes_nothing(db, fixture_repo, tmp_path):
+def test_cli_apply_interrupted_part_way_changes_nothing(
+    db,
+    fixture_repo,
+    tmp_path,
+):
     """A real SIGINT, sent once the first node statements are running."""
     init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
     before = snapshot(db)
@@ -623,7 +657,11 @@ def test_cli_apply_interrupted_part_way_changes_nothing(db, fixture_repo, tmp_pa
 
 
 @needs_signals
-def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(db, fixture_repo, tmp_path):
+def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(
+    db,
+    fixture_repo,
+    tmp_path,
+):
     """Behind another apply's ledger lock no statement returns, so the first
     Ctrl-C has nowhere to take effect. The second ends the process, and the
     server drops the transaction with the connection."""

@@ -33,7 +33,11 @@ _PARTIAL_CLONE = (
 )
 
 
-def _stored(repo: pygit2.Repository, oid: pygit2.Oid, path: str) -> pygit2.Object:
+def _stored(
+    repo: pygit2.Repository,
+    oid: pygit2.Oid,
+    path: str,
+) -> pygit2.Object:
     """The object `oid`, which the tree holds at `path`."""
     try:
         return repo[oid]
@@ -83,7 +87,10 @@ class _Entry:
     oid: pygit2.Oid
 
 
-def _list_tree(repo: pygit2.Repository, tree: pygit2.Tree) -> dict[str, _Entry]:
+def _list_tree(
+    repo: pygit2.Repository,
+    tree: pygit2.Tree,
+) -> dict[str, _Entry]:
     """Every path of a tree, folders included, read in one walk."""
     found: dict[str, _Entry] = {}
 
@@ -135,7 +142,11 @@ class TreeView:
 
     def data_paths(self) -> list[str]:
         """Every candidate data-file path, sorted."""
-        return [path for path in self._paths() if is_data_path(path)]
+        return [
+            path
+            for path in self._paths()
+            if is_data_path(path)
+        ]
 
     def kind(self, path: str) -> str | None:
         """What this tree holds at `path`: "file", "link" (a symbolic link),
@@ -156,8 +167,10 @@ class TreeView:
         if entry is None or entry.kind not in ("file", "link"):
             return None
 
-        # Bytes that are not UTF-8 survive as surrogates, so the read never
-        # raises; the parser reports such a file as PARSE_ERROR.
+        """
+        Bytes that are not UTF-8 survive as surrogates, so the read succeeds
+        and the parser reports such a file as PARSE_ERROR.
+        """
         return _stored(self.repo, entry.oid, path).data.decode("utf-8", "surrogateescape")
 
     def _entries(self) -> dict[str, _Entry]:
@@ -199,8 +212,10 @@ def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
     # NEVER diff.find_similar(): the compiler must see renames as D+A.
 
     out: GitDelta = []
+
     for delta in diff.deltas:
         status = delta.status_char()
+
         if status == "A":
             out.append(("A", delta.new_file.path))
         elif status == "M":
@@ -213,4 +228,5 @@ def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
                 f"{delta.old_file.path} -> {delta.new_file.path}; "
                 "the compiler only speaks raw A/M/D"
             )
+
     return out

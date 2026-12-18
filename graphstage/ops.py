@@ -134,25 +134,43 @@ STATE_OP_TYPES = (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel, Creat
 
 
 def state_ops(cs: Changeset) -> list[StateOp]:
-    return [op for op in cs if isinstance(op, STATE_OP_TYPES)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, STATE_OP_TYPES)
+    ]
 
 
 def pending_edges(cs: Changeset) -> list[PendingEdge]:
-    return [op for op in cs if isinstance(op, PendingEdge)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, PendingEdge)
+    ]
 
 
 def compile_warnings(cs: Changeset) -> list[CompileWarning]:
-    return [op for op in cs if isinstance(op, CompileWarning)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, CompileWarning)
+    ]
 
 
 def compile_errors(cs: Changeset) -> list[CompileError]:
-    return [op for op in cs if isinstance(op, CompileError)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, CompileError)
+    ]
 
 
 # --- serialization ------------------------------------------------------------
-# The wire shape of plan.json. Collections are sorted here, once, so every
-# serialized plan is byte-deterministic (SPEC §8: sort everything you
-# serialize; no dict/set iteration-order leakage).
+
+"""
+The wire shape of plan.json. Collections are sorted here, once, so that a
+plan always serializes to the same bytes (SPEC §8).
+"""
 
 
 def op_to_dict(op: Op) -> dict:

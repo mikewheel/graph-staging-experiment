@@ -76,7 +76,11 @@ def errors_of_both(tmp_path, entries: dict[bytes, object]) -> list:
         (b"not a folder\n", "a file"),
     ],
 )
-def test_rules_that_are_not_a_folder_of_the_commit_are_refused(tmp_path, manifests, what):
+def test_rules_that_are_not_a_folder_of_the_commit_are_refused(
+    tmp_path,
+    manifests,
+    what,
+):
     """Read as a commit with no rules, this would be a plan that deletes
     every node."""
     entries = {
@@ -98,7 +102,11 @@ def test_rules_that_are_not_a_folder_of_the_commit_are_refused(tmp_path, manifes
         ((SUBMODULE, A_COMMIT), "a submodule"),
     ],
 )
-def test_a_manifest_module_that_is_not_a_file_is_refused(tmp_path, module, what):
+def test_a_manifest_module_that_is_not_a_file_is_refused(
+    tmp_path,
+    module,
+    what,
+):
     entries = {
         b"manifests": {b"things.py": module},
         b"rules": {b"things.py": THINGS.encode()},
@@ -181,9 +189,15 @@ def test_a_tree_view_lists_its_tree_once(tmp_path, monkeypatch):
     tree = TreeView(repo, head)
 
     assert tree.data_paths() == ["things/a.yaml", "things/b.yaml"]
-    assert [path for path, _ in tree.manifest_sources()] == ["manifests/things.py"]
+    assert [
+        path
+        for path, _ in tree.manifest_sources()
+    ] == ["manifests/things.py"]
     assert tree.read("things/a.yaml") == "id: a\n"
     assert tree.read("things/missing.yaml") is None and tree.read("things") is None
-    assert [tree.kind(path) for path in ("things", "things/a.yaml", "missing")] == ["folder", "file", None]
+    assert [
+        tree.kind(path)
+        for path in ("things", "things/a.yaml", "missing")
+    ] == ["folder", "file", None]
     assert tree.has_data_file("things/b.yaml") and not tree.has_data_file("manifests/things.py")
     assert len(listings) == 1

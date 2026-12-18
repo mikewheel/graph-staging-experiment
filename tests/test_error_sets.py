@@ -47,8 +47,10 @@ class Teams(NodeManifest):
         return ctx.path.startswith("teams/")
 '''
 
-# alice refers to a team whose manifest blocks deletes: the worst case for a
-# compile that mistakes a broken file for a deleted one.
+"""
+alice refers to a team whose manifest blocks deletes: the worst case for a
+compile that mistakes a broken file for a deleted one.
+"""
 BASE = {
     "manifests/people.py": PEOPLE,
     "manifests/teams.py": TEAMS,
@@ -85,7 +87,10 @@ def test_a_file_that_breaks_is_the_only_error(tmp_path, broken, code):
     alice's reference does not dangle."""
     errors = errors_of_both(tmp_path, BASE | {"teams/analytics.yaml": broken})
 
-    assert [(error.code, error.subject) for error in errors] == [(code, "teams/analytics.yaml")]
+    assert [
+        (error.code, error.subject)
+        for error in errors
+    ] == [(code, "teams/analytics.yaml")]
 
 
 def test_a_contested_key_is_the_only_error(tmp_path):
@@ -98,7 +103,10 @@ def test_a_contested_key_is_the_only_error(tmp_path):
 
     errors = errors_of_both(tmp_path, child)
 
-    assert [(error.code, error.subject) for error in errors] == [("DUPLICATE_KEY", "analytics")]
+    assert [
+        (error.code, error.subject)
+        for error in errors
+    ] == [("DUPLICATE_KEY", "analytics")]
 
 
 @pytest.mark.parametrize(
@@ -111,19 +119,27 @@ def test_a_contested_key_is_the_only_error(tmp_path):
 def test_a_contested_key_names_every_claimant_in_path_order(tmp_path, added):
     """The key's holder is outside the delta. It is named with the files that
     joined it."""
-    child = BASE | {path: "id: analytics\n" for path in added}
+    child = BASE | {
+        path: "id: analytics\n"
+        for path in added
+    }
 
     (error,) = errors_of_both(tmp_path, child)
 
     claimants = sorted([*added, "teams/analytics.yaml"])
-    positions = [error.detail.index(path) for path in claimants]
+    positions = [
+        error.detail.index(path)
+        for path in claimants
+    ]
 
     assert error.detail.startswith(f"{len(claimants)} files resolve to this key: ")
     assert positions == sorted(positions)
 
 
-# Employees inherits People's rule and predicate, so both manifests match
-# every person and both carry the rule.
+"""
+Employees inherits People's rule and predicate, so both manifests match
+every person and both carry the rule.
+"""
 STACKED = PEOPLE + '''
 
 class Employees(People):
@@ -132,7 +148,10 @@ class Employees(People):
 
 
 @pytest.mark.parametrize("on_missing", ["fail", "defer"])
-def test_a_rule_shared_by_two_manifests_reports_its_reference_once(tmp_path, on_missing):
+def test_a_rule_shared_by_two_manifests_reports_its_reference_once(
+    tmp_path,
+    on_missing,
+):
     rule = f'target="teams", on_missing="{on_missing}")'
     repo, _, head = mini_repo(
         tmp_path,

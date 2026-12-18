@@ -16,7 +16,10 @@ def _canon(value):
     type, because Python compares `True == 1 == 1.0` and Neo4j stores three
     different values."""
     if isinstance(value, dict):
-        return tuple(sorted(((k, _canon(v)) for k, v in value.items()), key=repr))
+        return tuple(sorted((
+            (k, _canon(v))
+            for k, v in value.items()
+        ), key=repr))
 
     if isinstance(value, (list, tuple)):
         return tuple(_canon(v) for v in value)
@@ -66,4 +69,5 @@ def snapshot(driver, database: str | None = None) -> GraphSnapshot:
             ),
             key=repr,
         )
+
     return GraphSnapshot(nodes=tuple(nodes), relationships=tuple(relationships))

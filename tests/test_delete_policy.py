@@ -141,7 +141,10 @@ def test_block_holds_when_the_dependent_is_edited_in_the_same_commit(tmp_path):
     }
     repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
 
 def test_block_allows_the_delete_once_every_dependent_is_repointed(tmp_path):
@@ -182,7 +185,10 @@ def test_block_holds_when_the_rules_stop_claiming_the_file(tmp_path):
     }
     repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
 
 def test_the_rules_at_the_target_commit_decide_the_policy(tmp_path):
@@ -192,7 +198,10 @@ def test_the_rules_at_the_target_commit_decide_the_policy(tmp_path):
     block_now = without(BASE, "teams/analytics.yaml")
     repo, old, new = mini_repo(tmp_path / "to-block", block_now, parent_files=cascade_then)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
     cascade_now = without(cascade_then, "teams/analytics.yaml")
     repo, old, new = mini_repo(tmp_path / "to-cascade", cascade_now, parent_files=BASE)
@@ -218,7 +227,10 @@ REFERRED_BY_PATH = {
     ],
     ids=["dependent-untouched", "dependent-edited"],
 )
-def test_block_refuses_rekeying_a_node_that_others_point_at(tmp_path, carol_after):
+def test_block_refuses_rekeying_a_node_that_others_point_at(
+    tmp_path,
+    carol_after,
+):
     """alice's id is edited in place, which destroys the node keyed `alice`
     and creates `alicia`. carol's `mentor` names alice's file, so the old
     node has a dependent and block refuses to destroy it."""
@@ -234,7 +246,10 @@ def test_block_refuses_rekeying_a_node_that_others_point_at(tmp_path, carol_afte
 
     assert subject == "alice"
     assert "(carol)-[MENTOR]->(alice)" in detail
-    assert [warning.code for warning in compile_warnings(cs)] == ["REIDENTIFICATION"]
+    assert [
+        warning.code
+        for warning in compile_warnings(cs)
+    ] == ["REIDENTIFICATION"]
 
 
 def test_cascade_repoints_a_path_reference_to_a_rekeyed_file(tmp_path):
@@ -249,7 +264,10 @@ def test_cascade_repoints_a_path_reference_to_a_rekeyed_file(tmp_path):
     assert compile_errors(cs) == []
     assert CreateEdge("carol", "MENTOR", "alicia") in cs
     assert DeleteEdge("carol", "MENTOR", "alice") in cs
-    assert [warning.code for warning in compile_warnings(cs)] == ["REIDENTIFICATION"]
+    assert [
+        warning.code
+        for warning in compile_warnings(cs)
+    ] == ["REIDENTIFICATION"]
 
 
 def test_block_allows_rekeying_once_the_reference_is_dropped(tmp_path):
@@ -274,10 +292,15 @@ def test_block_gates_on_the_labels_the_target_rules_give(tmp_path):
     child = without(BASE, "teams/analytics.yaml") | {"manifests/teams.py": renamed}
     repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
 
-def test_block_holds_when_a_relabelled_dataset_stops_claiming_the_file(tmp_path):
+def test_block_holds_when_a_relabelled_dataset_stops_claiming_the_file(
+    tmp_path,
+):
     """Teams becomes Squads: a new label, and a new folder that the team file
     was not moved to. alice's reference is to the `teams` dataset, and the
     node it found is about to go."""
@@ -285,7 +308,10 @@ def test_block_holds_when_a_relabelled_dataset_stops_claiming_the_file(tmp_path)
     child = BASE | {"manifests/teams.py": squads}
     repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
 
 def test_a_key_reference_to_a_rekeyed_node_is_a_dependent(tmp_path):
@@ -307,7 +333,10 @@ def test_a_key_reference_to_a_rekeyed_node_is_a_dependent(tmp_path):
 
 
 @BOTH_MODES
-def test_block_holds_when_the_dependent_is_rekeyed_in_the_same_commit(tmp_path, mode):
+def test_block_holds_when_the_dependent_is_rekeyed_in_the_same_commit(
+    tmp_path,
+    mode,
+):
     """alice's id is edited in the commit that deletes her team. Her node is
     new, and her file names the team as before."""
     child = without(BASE, "teams/analytics.yaml") | {
@@ -322,7 +351,10 @@ def test_block_holds_when_the_dependent_is_rekeyed_in_the_same_commit(tmp_path, 
 
 
 @BOTH_MODES
-def test_block_holds_when_the_dependent_is_renamed_in_the_same_commit(tmp_path, mode):
+def test_block_holds_when_the_dependent_is_renamed_in_the_same_commit(
+    tmp_path,
+    mode,
+):
     """People are keyed by path, so renaming alice's file deletes her node and
     creates another. The new file names the team as the old one did."""
     by_path = people().replace('    identity = FieldIdentity("id")\n', "")
@@ -339,7 +371,10 @@ def test_block_holds_when_the_dependent_is_renamed_in_the_same_commit(tmp_path, 
 
 
 @BOTH_MODES
-def test_block_holds_for_a_path_reference_from_a_rekeyed_dependent(tmp_path, mode):
+def test_block_holds_for_a_path_reference_from_a_rekeyed_dependent(
+    tmp_path,
+    mode,
+):
     parent = REFERRED_BY_PATH | {"manifests/people.py": people("block")}
     child = without(parent, "people/alice.yaml") | {
         "people/carol.yaml": "id: caroline\nmentor: people/alice.yaml\n",
@@ -352,7 +387,9 @@ def test_block_holds_for_a_path_reference_from_a_rekeyed_dependent(tmp_path, mod
     assert "(caroline)-[MENTOR]->(alice)" in detail
 
 
-def test_block_holds_when_the_edge_type_is_renamed_in_the_same_commit(tmp_path):
+def test_block_holds_when_the_edge_type_is_renamed_in_the_same_commit(
+    tmp_path,
+):
     renamed = people().replace('type="MEMBER_OF"', 'type="BELONGS_TO"')
     child = without(BASE, "teams/analytics.yaml") | {"manifests/people.py": renamed}
     repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
@@ -365,7 +402,11 @@ def test_block_holds_when_the_edge_type_is_renamed_in_the_same_commit(tmp_path):
 
 @BOTH_MODES
 @pytest.mark.parametrize("writer", ["alice", "bob"], ids=["existing-node", "new-node"])
-def test_a_reference_first_written_in_the_deleting_commit_does_not_block(tmp_path, mode, writer):
+def test_a_reference_first_written_in_the_deleting_commit_does_not_block(
+    tmp_path,
+    mode,
+    writer,
+):
     """Nothing referred to the team before. A `team` that first names it in
     the commit that deletes it is an open obligation and not a dependent."""
     parent = BASE | {"people/alice.yaml": "id: alice\n"}
@@ -378,7 +419,10 @@ def test_a_reference_first_written_in_the_deleting_commit_does_not_block(tmp_pat
 
     assert compile_errors(cs) == []
     assert DeleteNode("analytics") in cs
-    assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [(writer, "analytics")]
+    assert [
+        (p.src_key, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ] == [(writer, "analytics")]
 
 
 @BOTH_MODES
@@ -390,11 +434,17 @@ def test_block_wins_when_two_manifests_over_one_file_disagree(tmp_path, mode):
     child = without(parent, "teams/analytics.yaml")
     repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
 
-    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+    assert [
+        subject
+        for subject, _ in blocked(compile_pair(repo, old, new))
+    ] == ["analytics"]
 
 
 @pytest.mark.parametrize("policy", ["cascade", "block"])
-def test_a_file_the_rules_stop_claiming_keeps_the_policy_it_last_had(tmp_path, policy):
+def test_a_file_the_rules_stop_claiming_keeps_the_policy_it_last_had(
+    tmp_path,
+    policy,
+):
     """Teams now wants a charter, which the untouched team file lacks. No rule
     at the target commit claims the file, so the policy it was last under
     decides what becomes of alice's reference."""
@@ -423,7 +473,10 @@ def test_a_refused_plan_still_lists_open_obligations(tmp_path, mode):
     cs = compile_pair(repo, old, new)
 
     assert [subject for subject, _ in blocked(cs)] == ["analytics"]
-    assert sorted((p.src_key, p.dst_key_ref) for p in pending_edges(cs)) == [
+    assert sorted(
+        (p.src_key, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ) == [
         ("alice", "analytics"),
         ("bob", "mna"),
     ]
@@ -445,7 +498,10 @@ def test_a_refused_plan_still_carries_its_warnings(tmp_path, mode):
     cs = compile_pair(repo, old, new)
 
     assert [subject for subject, _ in blocked(cs)] == ["alice"]
-    assert [(w.code, w.subject) for w in compile_warnings(cs)] == [
+    assert [
+        (w.code, w.subject)
+        for w in compile_warnings(cs)
+    ] == [
         ("REIDENTIFICATION", "people/alice.yaml")
     ]
 
@@ -467,7 +523,10 @@ def test_a_node_that_refers_to_itself_is_not_its_own_dependent(tmp_path, mode):
 
     assert compile_errors(cs) == []
     assert DeleteNode("alice") in cs
-    assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [("alicia", "alice")]
+    assert [
+        (p.src_key, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ] == [("alicia", "alice")]
 
 
 def test_a_node_no_file_accounts_for_is_held_by_a_reference_to_it(tmp_path):

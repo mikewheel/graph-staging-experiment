@@ -439,3 +439,29 @@ def test_the_command_exits_zero_when_nothing_is_found(
 
     assert check_layout.main([str(tmp_path)]) == 0
     assert capsys.readouterr().out == ""
+
+
+# --- the repository -----------------------------------------------------------
+
+
+def test_the_repository_follows_its_layout_rules():
+    folders = ("graphstage", "tests", "tools", "scripts", "notebooks")
+    sources = [
+        path
+        for folder in folders
+        for path in sorted((REPO_ROOT / folder).rglob("*"))
+        if path.suffix in check_layout.SUFFIXES and ".ipynb_checkpoints" not in path.parts
+    ]
+    sources.append(REPO_ROOT / "docs" / "conf.py")
+    found = []
+
+    for path in sources:
+        name = str(path.relative_to(REPO_ROOT))
+        text = path.read_text(encoding="utf-8")
+        checker = check_notebook if path.suffix == ".ipynb" else check
+        found.extend(
+            str(finding)
+            for finding in checker(name, text)
+        )
+
+    assert found == []

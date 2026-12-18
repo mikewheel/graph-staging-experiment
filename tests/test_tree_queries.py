@@ -182,14 +182,20 @@ def test_a_tree_query_can_put_a_file_outside_the_diff_in_error(tmp_path):
 
     cs = compile_pair(repo, old, new)
 
-    assert [(error.code, error.subject) for error in compile_errors(cs)] == [
+    assert [
+        (error.code, error.subject)
+        for error in compile_errors(cs)
+    ] == [
         ("IDENTITY_CONFLICT", "things/x.yaml")
     ]
     assert state_ops(cs) == []
 
 
 @pytest.mark.parametrize("mode", ["incremental", "full-refresh"])
-def test_a_key_moved_by_the_tree_is_reported_as_such_when_the_file_is_edited_too(tmp_path, mode):
+def test_a_key_moved_by_the_tree_is_reported_as_such_when_the_file_is_edited_too(
+    tmp_path,
+    mode,
+):
     """The flag arrives and x gains a name in one commit. x's id is the same,
     so the flag is what moved its key."""
     parent = {
@@ -210,7 +216,10 @@ def test_a_key_moved_by_the_tree_is_reported_as_such_when_the_file_is_edited_too
 
 
 @pytest.mark.parametrize("mode", ["incremental", "full-refresh"])
-def test_a_key_moved_by_an_edit_is_reported_as_such_next_to_a_tree_query(tmp_path, mode):
+def test_a_key_moved_by_an_edit_is_reported_as_such_next_to_a_tree_query(
+    tmp_path,
+    mode,
+):
     """The flag is there at both commits, and x's id is edited."""
     parent = {
         "manifests/things.py": THINGS,

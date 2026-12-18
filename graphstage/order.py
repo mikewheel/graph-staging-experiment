@@ -59,8 +59,8 @@ def phase_of(op: StateOp) -> int:
 
 
 def _lexicographic(op: StateOp) -> str:
-    # The canonical serialized form IS the tiebreak: total, deterministic,
-    # and immune to dict/set iteration order by construction.
+    """The canonical serialized form is the tiebreak. It orders any two ops,
+    and it is the same whatever order a dict or a set was built in."""
     return json.dumps(op_to_dict(op), sort_keys=True)
 
 

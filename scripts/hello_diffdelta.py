@@ -26,6 +26,7 @@ def describe(delta: pygit2.DiffDelta) -> str:
     """One DiffDelta, one line. The fields worth knowing about."""
     old, new = delta.old_file, delta.new_file
     status = pygit2.enums.DeltaStatus(delta.status).name
+
     return (
         f"    {delta.status_char()}  {status:<10}"
         f" similarity={delta.similarity:<4}"
@@ -35,7 +36,10 @@ def describe(delta: pygit2.DiffDelta) -> str:
 
 
 def shape(deltas: list[pygit2.DiffDelta]) -> list[tuple[str, str, str]]:
-    return [(d.status_char(), d.old_file.path, d.new_file.path) for d in deltas]
+    return [
+        (d.status_char(), d.old_file.path, d.new_file.path)
+        for d in deltas
+    ]
 
 
 def main() -> None:
@@ -46,14 +50,18 @@ def main() -> None:
     for spec in SPECS:
         print(f"{str(fx.commits[spec.label])[:7]}  {spec.message}")
         raw = fx.deltas(spec.label)
+
         for delta in raw:
             print(describe(delta))  # <- a good place for your first breakpoint
 
         with_renames = fx.deltas(spec.label, find_renames=True)
+
         if shape(with_renames) != shape(raw):
             print("    ...but after diff.find_similar() — rename detection:")
+
             for delta in with_renames:
                 print(describe(delta))
+
         print()
 
     print("Things to notice:")
