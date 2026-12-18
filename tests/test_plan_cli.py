@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from graphstage import (
+    PlanFormatError,
     apply_changeset,
     build_init_plan,
     build_plan,
@@ -75,6 +76,23 @@ def test_plan_json_round_trips(fixture_repo):
 
 
 # --- determinism (SPEC §8): byte-identical plans, always ----------------------
+
+
+@pytest.mark.parametrize(
+    "text, problem",
+    [
+        ("[]", "not a graphstage plan"),
+        ('"plan"', "not a graphstage plan"),
+        ('{"graphstage_plan": 2}', "not a graphstage plan"),
+        ('{"graphstage_plan": 1}', "malformed plan"),
+        ('{"graphstage_plan": 1, "ops": [{"op": "DeleteNode"}]}', "malformed plan"),
+        ('{"graphstage_plan": 1, "ops": [{"op": "Frobnicate"}]}', "malformed plan"),
+        ('{"graphstage_plan": 1, "ops": "none"}', "malformed plan"),
+    ],
+)
+def test_text_that_is_not_a_plan_is_refused_as_such(text, problem):
+    with pytest.raises(PlanFormatError, match=problem):
+        plan_from_json(text)
 
 
 def test_plans_are_byte_identical_across_independent_rebuilds(tmp_path):
