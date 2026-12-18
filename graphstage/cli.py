@@ -19,7 +19,14 @@ from pathlib import Path
 
 from .errors import CompileFailed, GraphStageError
 from .ops import compile_errors
-from .plan import Plan, build_plan, plan_from_json, plan_to_json, render_plan
+from .plan import (
+    Plan,
+    build_plan,
+    describe_annotation,
+    plan_from_json,
+    plan_to_json,
+    render_plan,
+)
 
 
 class _Failure(Exception):
@@ -86,7 +93,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 def _error_lines(failed: CompileFailed) -> str:
     return "\n".join(
-        f"  x {error.code} {error.subject}: {error.detail}"
+        f"  {describe_annotation('x', error)}"
         for error in failed.errors
     )
 

@@ -25,6 +25,7 @@ from .ops import (
     pending_edges,
 )
 from .order import order_state_ops, phase_of
+from .text import visible, visible_block
 
 PLAN_FORMAT = 1
 
@@ -143,29 +144,40 @@ def describe_op(op) -> str:
         SetProps,
     )
 
+    def names(collection) -> str:
+        return ", ".join(visible(name) for name in sorted(collection))
+
     match op:
         case CreateNode(key=key, labels=labels, props=props):
-            label_text = "".join(f":{label}" for label in sorted(labels))
-            return f"+ ({key} {label_text}) props: {', '.join(sorted(props))}"
+            label_text = "".join(f":{visible(label)}" for label in sorted(labels))
+            return f"+ ({visible(key)} {label_text}) props: {names(props)}"
         case SetProps(key=key, set=set_, unset=unset):
             parts = []
             if set_:
-                parts.append(f"set: {', '.join(sorted(set_))}")
+                parts.append(f"set: {names(set_)}")
             if unset:
-                parts.append(f"unset: {', '.join(sorted(unset))}")
-            return f"~ ({key}) {'; '.join(parts)}"
+                parts.append(f"unset: {names(unset)}")
+            return f"~ ({visible(key)}) {'; '.join(parts)}"
         case AddLabel(key=key, label=label):
-            return f"+ ({key}):{label}"
+            return f"+ ({visible(key)}):{visible(label)}"
         case RemoveLabel(key=key, label=label):
-            return f"- ({key}):{label}"
+            return f"- ({visible(key)}):{visible(label)}"
         case CreateEdge(src_key=src, type=rel, dst_key=dst):
-            return f"+ ({src})-[{rel}]->({dst})"
+            return f"+ ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
         case DeleteEdge(src_key=src, type=rel, dst_key=dst):
-            return f"- ({src})-[{rel}]->({dst})"
+            return f"- ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
         case DeleteNode(key=key):
-            return f"- ({key})"
+            return f"- ({visible(key)})"
         case _:
             return repr(op)
+
+
+def describe_annotation(mark: str, annotation: CompileWarning | CompileError) -> str:
+    """A warning or an error as the line `gse plan` prints for it. A detail
+    of several lines keeps them, indented under the first."""
+    detail = visible_block(annotation.detail, "      ")
+
+    return f"{mark} {annotation.code} {visible(annotation.subject)}: {detail}"
 
 
 def render_plan(plan: Plan) -> str:
@@ -188,17 +200,20 @@ def render_plan(plan: Plan) -> str:
     if pending:
         lines.append("Pending obligations (visible, not applied):")
         for p in pending:
-            lines.append(f"  ? ({p.src_key})-[{p.type}]->({p.dst_key_ref})  [unresolved]")
+            lines.append(
+                f"  ? ({visible(p.src_key)})-[{visible(p.type)}]->({visible(p.dst_key_ref)})"
+                "  [unresolved]"
+            )
     warnings = compile_warnings(plan.changeset)
     if warnings:
         lines.append("Warnings:")
         for w in warnings:
-            lines.append(f"  ! {w.code} {w.subject}: {w.detail}")
+            lines.append(f"  {describe_annotation('!', w)}")
     errors = compile_errors(plan.changeset)
     if errors:
         lines.append("Errors (plan is UNAPPLIABLE):")
         for e in errors:
-            lines.append(f"  x {e.code} {e.subject}: {e.detail}")
+            lines.append(f"  {describe_annotation('x', e)}")
 
     lines.append(
         f"Summary: {len(ordered)} op(s), {len(pending)} pending, "

@@ -23,3 +23,21 @@ def is_unicode(text: str) -> bool:
 def printable(text: str) -> str:
     """`text` with each unpaired surrogate spelled as a backslash escape."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def visible(text: str) -> str:
+    """`text` as one printable line: each control character, line break and
+    unpaired surrogate is spelled as a backslash escape. A key or a value
+    printed this way cannot start a new line of a rendering or move the
+    terminal's cursor."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in text
+    )
+
+
+def visible_block(text: str, indent: str) -> str:
+    """`text` with its line breaks kept and every other control character
+    escaped. Lines after the first start with `indent`, so none of them can
+    pass for a line of the rendering it sits in."""
+    return f"\n{indent}".join(visible(line) for line in text.splitlines())
