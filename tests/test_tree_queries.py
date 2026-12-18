@@ -19,6 +19,9 @@ from graphstage import (
     compile_warnings,
     state_ops,
 )
+from graphstage.compile import _EdgeResolver, _moved_by_the_tree
+from graphstage.gitio import TreeView
+from graphstage.loader import load_manifests
 from tests.support.compiler_harness import as_bag, compile_and_check, mini_repo
 
 pytestmark = pytest.mark.compiler
@@ -209,3 +212,29 @@ def test_files_whose_answers_did_not_change_are_left_alone(tmp_path):
     cs = compile_and_check(repo, old, new)
 
     assert cs == [CreateNode("things/y.yaml", frozenset({"Gated", "Thing"}), {"id": "y"})]
+
+
+def recompiled_outside_the_diff(repo, old, new) -> list[str]:
+    """The files `old -> new` recompiles although the diff does not list them."""
+    new_tree = TreeView(repo, new)
+    resolver = _EdgeResolver(load_manifests(repo, new_tree), new_tree)
+    in_the_diff = set(new_tree.data_paths()) - set(TreeView(repo, old).data_paths())
+
+    return _moved_by_the_tree(resolver, TreeView(repo, old), new_tree.data_paths(), in_the_diff)
+
+
+def test_only_files_whose_answers_changed_are_recompiled(tmp_path):
+    """x asks whether the flag exists. A commit that adds the flag changes the
+    answer, and a commit that adds an unrelated file does not."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "manifests/gated.py": gated(),
+        "things/x.yaml": "id: x\n",
+    }
+    repo, old, new = mini_repo(tmp_path / "flag", parent | {"flags/on.yaml": "id: on\n"}, parent_files=parent)
+
+    assert recompiled_outside_the_diff(repo, old, new) == ["things/x.yaml"]
+
+    repo, old, new = mini_repo(tmp_path / "other", parent | {"notes/n.yaml": "id: n\n"}, parent_files=parent)
+
+    assert recompiled_outside_the_diff(repo, old, new) == []

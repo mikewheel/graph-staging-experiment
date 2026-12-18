@@ -147,6 +147,7 @@ def test_reserved_key_property_is_a_parse_error(tmp_path):
         "id: a\nscore: .nan\n",            # NaN breaks value equality — refused
         "id: a\nname: one\nname: two\n",   # a field spelled twice — YAML would keep the last
         'id: a\n"": anonymous\n',          # an empty field name is not a property name
+        'id: a\n"a\\0b": 1\n',             # nor is one that holds a NUL
         "id: a\nsize: 9223372036854775808\n",  # one past the largest 64-bit integer
         b"id: a\nname: caf\xe9\n",         # Latin-1 bytes — not UTF-8
     ],

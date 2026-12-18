@@ -52,6 +52,19 @@ class Teams(NodeManifest):
         return ctx.path.startswith("teams/"){extra}
 '''
 
+# A second manifest over teams/, with a delete policy of its own.
+PROTECTED = '''\
+from graphstage import NodeManifest
+
+
+class Protected(NodeManifest):
+    label = "Protected"
+    on_delete = "block"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/")
+'''
+
 
 def people(on_delete: str = "cascade") -> str:
     return PEOPLE.replace("{on_delete}", on_delete)
@@ -360,3 +373,70 @@ def test_a_reference_first_written_in_the_deleting_commit_does_not_block(tmp_pat
     assert compile_errors(cs) == []
     assert DeleteNode("analytics") in cs
     assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [(writer, "analytics")]
+
+
+@BOTH_MODES
+def test_block_wins_when_two_manifests_over_one_file_disagree(tmp_path, mode):
+    parent = BASE | {
+        "manifests/teams.py": teams("cascade"),
+        "manifests/protected.py": PROTECTED,
+    }
+    child = without(parent, "teams/analytics.yaml")
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+
+@pytest.mark.parametrize("policy", ["cascade", "block"])
+def test_a_file_the_rules_stop_claiming_keeps_the_policy_it_last_had(tmp_path, policy):
+    """Teams now wants a charter, which the untouched team file lacks. No rule
+    at the target commit claims the file, so the policy it was last under
+    decides what becomes of alice's reference."""
+    parent = BASE | {"manifests/teams.py": teams(policy)}
+    child = parent | {"manifests/teams.py": teams(policy, extra=' and "charter" in ctx.data()')}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+
+    if policy == "block":
+        assert [subject for subject, _ in blocked(cs)] == ["analytics"]
+    else:
+        assert compile_errors(cs) == []
+        assert DeleteEdge("alice", "MEMBER_OF", "analytics") in cs
+        assert DeleteNode("analytics") in cs
+
+
+def test_a_refused_refresh_still_lists_open_obligations(tmp_path):
+    """bob's team never existed. The plan that refuses to delete analytics
+    reports that obligation next to the error."""
+    parent = BASE | {"people/bob.yaml": "id: bob\nteam: mna\n"}
+    child = in_mode("full-refresh", without(parent, "teams/analytics.yaml"))
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+
+    assert [subject for subject, _ in blocked(cs)] == ["analytics"]
+    assert sorted((p.src_key, p.dst_key_ref) for p in pending_edges(cs)) == [
+        ("alice", "analytics"),
+        ("bob", "mna"),
+    ]
+
+
+@BOTH_MODES
+def test_a_node_that_refers_to_itself_is_not_its_own_dependent(tmp_path, mode):
+    """alice leads herself, by key, and her id is edited. No other node
+    depends on the old key, so the re-key goes ahead and her reference to it
+    stays open."""
+    parent = {
+        "manifests/people.py": people("block"),
+        "manifests/teams.py": teams(),
+        "people/alice.yaml": "id: alice\nlead: alice\n",
+    }
+    child = parent | {"people/alice.yaml": "id: alicia\nlead: alice\n"}
+    repo, old, new = mini_repo(tmp_path, in_mode(mode, child), parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert DeleteNode("alice") in cs
+    assert [(p.src_key, p.dst_key_ref) for p in pending_edges(cs)] == [("alicia", "alice")]
