@@ -177,6 +177,22 @@ def test_an_open_obligation_is_listed_by_every_plan_until_it_resolves(
     assert pending_edges(cs) == []
 
 
+def test_a_range_that_changes_no_file_lists_the_open_obligations(tmp_path):
+    """Two commits with one tree, as an empty commit leaves, or a commit and
+    its revert. The plan between them has no ops and lists the obligation
+    that a plan over an unrelated edit lists."""
+    files = {
+        "manifests/people.py": PEOPLE_TEAM_RULE.replace("{on_missing}", "defer"),
+        "manifests/teams.py": TEAMS_PLAIN,
+        "people/alice.yaml": "id: alice\nteam: analytics\n",
+    }
+    repo, old, new = mini_repo(tmp_path, files, parent_files=files)
+
+    assert git_delta(repo, old, new) == []
+    assert compile_and_check(repo, old, new) == [PendingEdge("alice", "MEMBER_OF", "analytics")]
+    assert "? (alice)-[MEMBER_OF]->(analytics)  [unresolved]" in render_plan(build_plan(repo, new, new))
+
+
 def test_untouched_fail_reference_errors_when_its_target_vacates(tmp_path):
     """Audit finding C (critical): the target of alice's fail-policy
     reference is deleted; alice's file is not in the delta. The oracle

@@ -851,10 +851,10 @@ def compile_delta(
     Errors are reported in-band as CompileError ops. An erroring changeset
     carries NO state ops: there is no partial plan to mis-apply. They come in
     the two stages `materialize` has: problems with a file or a manifest
-    first, then, once those are fixed, references and deletes."""
-    if not delta:
-        return []
+    first, then, once those are fixed, references and deletes.
 
+    A range that changes no file still compiles: it has no state ops, and
+    lists the obligations open at the target commit as any other plan does."""
     rules_changed = any(
         path.startswith(MANIFEST_DIR)
         for _, path in delta
