@@ -655,21 +655,44 @@ def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> C
     )
 
 
-def _rekey_warning(path: str, old_key: Key, new_key: Key, edited: bool) -> CompileWarning:
-    """The warning for a file whose key moved. The tree is the cause when the
-    file's old content gets the new key in the new tree, and the file's own
-    edit otherwise."""
+def _rekey_warning(
+    path: str,
+    old_key: Key,
+    new_key: Key,
+    edited: bool,
+    *,
+    destroyed: bool,
+    created: bool,
+) -> CompileWarning:
+    """What moved a file's key, and what that does to the graph.
+
+    The tree is the cause when the file's old content gets the new key in the
+    new tree, and the file's own edit otherwise. The node under the old key is
+    destroyed unless another file takes that key in the same commit. The node
+    under the new key is created unless the key was already in the graph, as
+    when two files exchange keys."""
     cause = (
         "identity key edited in place"
         if edited
         else "identity key changed by a rule that reads the tree"
     )
+    old_node = (
+        f"the node keyed {old_key!r} is destroyed"
+        if destroyed
+        else f"another file takes over the node keyed {old_key!r}"
+    )
+
+    if not created:
+        new_node = f"this file takes over the node keyed {new_key!r}"
+    elif destroyed:
+        new_node = f"{new_key!r} created"
+    else:
+        new_node = f"{new_key!r} is created"
 
     return CompileWarning(
         "REIDENTIFICATION",
         path,
-        f"{cause}: {old_key!r} -> {new_key!r}; the node keyed {old_key!r} "
-        f"is destroyed and {new_key!r} created",
+        f"{cause}: {old_key!r} -> {new_key!r}; {old_node} and {new_node}",
     )
 
 
@@ -765,7 +788,16 @@ def _rekeys_after_refresh(
         elif was.path == now.path:
             old_text = old_tree.read(was.path)
             by_the_tree = _key_under(new.manifests, was.path, old_text, new_tree) == now.key
-            warnings.append(_rekey_warning(was.path, was.key, now.key, edited=not by_the_tree))
+            warnings.append(
+                _rekey_warning(
+                    was.path,
+                    was.key,
+                    now.key,
+                    edited=not by_the_tree,
+                    destroyed=was.key not in new.facts,
+                    created=now.key not in old.facts,
+                )
+            )
 
     return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
@@ -1046,7 +1078,7 @@ def _compile_incremental(
 
     resolver = _EdgeResolver(manifests, new_tree)
     errors: list[CompileError] = list(resolver.rule_target_errors())
-    warnings: list[CompileWarning] = []
+    rekeyed: list[tuple[str, Key, Key, bool]] = []
     pending_out: list[PendingEdge] = []
 
     data_paths = new_tree.data_paths()
@@ -1100,9 +1132,7 @@ def _compile_incremental(
 
         if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
             by_the_tree = _key_under(manifests, path, old_text, new_tree) == new_facts.key
-            warnings.append(
-                _rekey_warning(path, old_facts.key, new_facts.key, edited=not by_the_tree)
-            )
+            rekeyed.append((path, old_facts.key, new_facts.key, not by_the_tree))
 
     # --- duplicate keys (B4): the silent dict merge, made loud ---------------
     new_side: dict[Key, FileFacts] = {}
@@ -1135,6 +1165,17 @@ def _compile_incremental(
 
     arriving = set(new_side)
     deleted = set(old_side) - arriving
+    warnings = [
+        _rekey_warning(
+            path,
+            old_key,
+            new_key,
+            edited,
+            destroyed=old_key in deleted,
+            created=new_key not in prev.nodes,
+        )
+        for path, old_key, new_key, edited in rekeyed
+    ]
 
     ops: list[Op] = []
 
