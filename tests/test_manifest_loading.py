@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sys
 
+import pygit2
 import pytest
 
 from graphstage import (
@@ -329,4 +330,122 @@ def test_a_commit_with_rules_carries_no_such_warning(tmp_path):
 
     assert compile_warnings(build_init_plan(repo, head).changeset) == []
     assert compile_warnings(build_plan(repo, old, head).changeset) == []
+
+
+# --- what a manifest may import ------------------------------------------------
+
+IMPORTING = '''\
+from graphstage import NodeManifest
+{statement}
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        {in_matches}
+        return ctx.path.startswith("things/")
+'''
+
+TEAMS = '''\
+from graphstage import NodeManifest
+
+LABEL = "Team"
+
+
+class Teams(NodeManifest):
+    label = LABEL
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/")
+'''
+
+
+@pytest.fixture()
+def checkout(tmp_path, monkeypatch):
+    """The folder of a data repository with Python's import path pointing at
+    it, as when `gse` runs there."""
+    monkeypatch.syspath_prepend(str(tmp_path / "data"))
+
+    yield tmp_path / "data"
+
+    for name in list(sys.modules):
+        if name.split(".")[0] in ("checked_out_rules", "manifests"):
+            del sys.modules[name]
+
+
+def import_error(checkout, statement: str = "", in_matches: str = "pass"):
+    """Commit a manifest that holds the import, check the commit out and
+    return the error compiling it gives."""
+    files = {
+        "manifests/teams.py": TEAMS,
+        "manifests/things.py": IMPORTING.format(statement=statement, in_matches=in_matches),
+        "things/a.yaml": "id: a\n",
+        "checked_out_rules/__init__.py": "",
+        "checked_out_rules/common.py": 'LABEL = "Thing"\n',
+    }
+    repo, _, head = mini_repo(checkout, files)
+
+    for path, text in files.items():
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(text)
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+
+    return error
+
+
+@pytest.mark.parametrize(
+    "statement, named",
+    [
+        ("from checked_out_rules.common import LABEL", "'checked_out_rules.common'"),
+        ("import checked_out_rules.common", "'checked_out_rules'"),
+        ("from checked_out_rules import common", "'checked_out_rules'"),
+        ("from manifests import teams", "'manifests'"),
+    ],
+)
+def test_an_import_served_from_the_working_directory_is_refused(checkout, statement, named):
+    """The helper is in the commit too, but Python would read the checked-out
+    copy, so the same commit could compile to two graphs."""
+    error = import_error(checkout, statement)
+
+    assert f"ImportError: {named} would be read from the working directory" in error.detail
+
+
+def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
+    error = import_error(checkout, in_matches="import checked_out_rules.common")
+
+    assert "Things.matches() raised ImportError" in error.detail
+    assert "would be read from the working directory (checked_out_rules/__init__.py)" in error.detail
+
+
+def test_a_module_python_has_already_imported_is_refused_again(checkout):
+    import_error(checkout, "import checked_out_rules.common")
+    repo = pygit2.Repository(str(checkout))
+
+    with pytest.raises(CompileFailed):
+        materialize(repo, repo.head.target)
+
+
+def test_a_manifest_imports_from_outside_the_repository(tmp_path, monkeypatch):
+    """A package on the import path that is no part of the checkout is the
+    environment's business, like an installed one."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "installed_rules.py").write_text('LABEL = "Thing"\n')
+    monkeypatch.syspath_prepend(str(tmp_path / "elsewhere"))
+    monkeypatch.delitem(sys.modules, "installed_rules", raising=False)
+    source = IMPORTING.format(statement="import re, installed_rules", in_matches="pass")
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": source, "things/a.yaml": "id: a\n"},
+    )
+
+    assert list(materialize(repo, head).nodes) == ["things/a.yaml"]
+
+    del sys.modules["installed_rules"]
 

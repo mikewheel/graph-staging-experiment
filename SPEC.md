@@ -127,6 +127,9 @@ optimization, adopted only when profiling demands — with the oracle as the net
   F1/F2. Mechanics: read blob text, exec into an isolated module namespace,
   collect `NodeManifest` subclasses; discovery order = sorted paths, and the
   unanimity rule makes identity independent of order by construction.
+  A manifest may import the standard library, graphstage and installed
+  packages. An import that Python would serve from the repository's working
+  directory fails the load with `MANIFEST_LOAD_ERROR`.
 - **Purity rule (R-purity):** predicates, identity strategies, and edge logic are
   pure functions of FileContext — no filesystem, clock, network, randomness.
   Not mechanically enforced in v0; enforced by review and by this sentence.
