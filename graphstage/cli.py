@@ -6,9 +6,9 @@
     gse apply plan.json             CAS + transaction (SPEC §7)
     gse apply --init <ref>          bootstrap ledger / cold start
 
-Run it as `python -m graphstage ...` inside the dev container (the bind
-mount makes the repo importable), or install the package for a real `gse`
-entry point.
+Run it as `python -m graphstage ...` inside the dev container, whose
+PYTHONPATH holds the repo, or install the package for a real `gse` entry
+point.
 """
 
 from __future__ import annotations

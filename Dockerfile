@@ -5,8 +5,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
+# PYTHONPATH lets `python -m graphstage` run from any folder, such as the
+# fixture repository under fixtures/.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/workspace \
     IN_CONTAINER=1
 
 WORKDIR /workspace
