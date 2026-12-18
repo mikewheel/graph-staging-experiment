@@ -8,6 +8,7 @@ annotations, and the emitted Cypher text (the §6 harness contract)."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -126,12 +127,13 @@ def test_squash_equals_fold_over_a_manifest_touching_range(fixture_repo):
 # --- the CLI (SPEC §10) -------------------------------------------------------
 
 
-def run_gse(*args: str) -> subprocess.CompletedProcess:
+def run_gse(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "graphstage", *args],
         capture_output=True,
         text=True,
         cwd=REPO_ROOT,
+        env=None if env is None else {**os.environ, **env},
     )
 
 
@@ -177,3 +179,112 @@ def test_cli_plan_json_is_loadable(fixture_repo, tmp_path):
     payload = json.loads(out.read_text())
     assert payload["to_ref"] == sha(fixture_repo, "A1")
     assert [op["op"] for op in payload["ops"]] == ["CreateNode", "CreateNode", "CreateEdge"]
+
+
+# --- CLI failures: one `error:` line, exit status 2 ---------------------------
+
+# A database address nothing listens on, with credentials of its own so the
+# developer's .env is never read for them.
+NO_DATABASE = {
+    "LOCAL_NEO4J_URI": "bolt://127.0.0.1:1",
+    "LOCAL_NEO4J_USER": "neo4j",
+    "LOCAL_NEO4J_PASSWORD": "unused",
+}
+
+
+def assert_plain_failure(result: subprocess.CompletedProcess, *fragments: str) -> None:
+    assert result.returncode == 2, result.stderr
+    assert result.stderr.startswith("error: "), result.stderr
+    assert "Traceback" not in result.stderr
+
+    for fragment in fragments:
+        assert fragment in result.stderr
+
+
+def test_cli_plan_names_a_ref_that_is_not_a_commit(fixture_repo, tmp_path):
+    result = run_gse(
+        "plan", "no-such-ref", sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "'no-such-ref' does not name a commit")
+    assert not (tmp_path / "plan.json").exists()
+
+
+def test_cli_plan_names_a_path_that_is_not_a_repository(tmp_path):
+    result = run_gse("plan", "a", "b", "--repo", str(tmp_path), "--out", str(tmp_path / "plan.json"))
+
+    assert_plain_failure(result, "no git repository at", "--repo")
+
+
+def test_cli_plan_reports_an_unwritable_out_path(fixture_repo, tmp_path):
+    out = tmp_path / "no-such-directory" / "plan.json"
+    result = run_gse(
+        "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+    )
+
+    assert_plain_failure(result, f"cannot write {out}")
+
+
+def test_cli_plan_explains_a_starting_ref_that_does_not_compile(fixture_repo, tmp_path):
+    """B4-DUP holds two files with one key, so there is no state to plan from."""
+    result = run_gse(
+        "plan", sha(fixture_repo, "B4-DUP"), sha(fixture_repo, "B2"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "does not compile, so there is no state to plan from", "DUPLICATE_KEY")
+
+
+def test_cli_apply_needs_exactly_one_of_a_plan_file_and_init(tmp_path):
+    pytest.importorskip("neo4j")
+
+    assert_plain_failure(run_gse("apply", env=NO_DATABASE), "give a plan file or --init")
+    assert_plain_failure(
+        run_gse("apply", str(tmp_path / "plan.json"), "--init", "HEAD", env=NO_DATABASE),
+        "either a plan file or --init",
+    )
+
+
+def test_cli_apply_reports_a_plan_file_it_cannot_use(tmp_path):
+    pytest.importorskip("neo4j")
+    missing = tmp_path / "missing.json"
+    not_json = tmp_path / "not-json.json"
+    not_json.write_text("ops: []\n")
+    not_a_plan = tmp_path / "not-a-plan.json"
+    not_a_plan.write_text('{"format": "something-else"}\n')
+
+    assert_plain_failure(run_gse("apply", str(missing), env=NO_DATABASE), f"cannot read {missing}")
+    assert_plain_failure(run_gse("apply", str(not_json), env=NO_DATABASE), "not JSON")
+    assert_plain_failure(run_gse("apply", str(not_a_plan), env=NO_DATABASE), "not a graphstage plan")
+
+
+def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):
+    pytest.importorskip("neo4j")
+    out = tmp_path / "plan.json"
+    planned = run_gse(
+        "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+    )
+    assert planned.returncode == 0, planned.stderr
+
+    result = run_gse("apply", str(out), env=NO_DATABASE)
+
+    assert_plain_failure(result, "database at ", "ServiceUnavailable")
+
+
+def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):
+    """The tree is compiled before the database is contacted."""
+    pytest.importorskip("neo4j")
+    result = run_gse(
+        "apply", "--init", sha(fixture_repo, "B4-DUP"),
+        "--repo", str(fixture_repo.path),
+        env=NO_DATABASE,
+    )
+
+    assert_plain_failure(result, "does not compile", "DUPLICATE_KEY")

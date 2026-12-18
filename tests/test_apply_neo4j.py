@@ -18,6 +18,7 @@ from __future__ import annotations
 import pytest
 
 from graphstage import (
+    ApplyError,
     CompileFailed,
     LedgerError,
     PlanUnappliable,
@@ -181,8 +182,11 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
         )
     before = snapshot(db)
     plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
-    with pytest.raises(Exception):
+
+    with pytest.raises(ApplyError) as refused:
         apply_plan(db, plan)
+
+    assert "rolled back" in str(refused.value)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
 
 

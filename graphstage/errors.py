@@ -90,3 +90,16 @@ class StalePlanError(GraphStageError):
 class LedgerError(GraphStageError):
     """The (:_StagingMeta) singleton is missing, duplicated, or already
     present when `apply --init` expected a cold start."""
+
+
+class UnknownRefError(GraphStageError):
+    """A git ref given to the compiler names no commit in the repository."""
+
+
+class PlanFormatError(GraphStageError, ValueError):
+    """A plan file is not JSON, or is not a plan this version can read."""
+
+
+class ApplyError(GraphStageError):
+    """The database refused a statement while a plan was being applied. The
+    transaction rolled back, so the graph and the ledger are unchanged."""
