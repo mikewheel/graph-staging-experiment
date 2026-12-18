@@ -355,6 +355,10 @@ class FieldIdentity:
 
     field: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.field, str) or not self.field:
+            raise ValueError(f"FieldIdentity: the field name must be a non-empty string, got {self.field!r}")
+
     def key(self, ctx: FileContext) -> str:
         data = ctx.data()
 
@@ -413,11 +417,18 @@ class EdgeRule:
     on_missing: str = "fail"
 
     def __post_init__(self) -> None:
-        if self.on_missing not in ("fail", "defer"):
+        for name in ("field", "type", "target"):
+            value = getattr(self, name)
+
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"EdgeRule: {name} must be a non-empty string, got {value!r}")
+
+        if not isinstance(self.on_missing, str) or self.on_missing not in ("fail", "defer"):
             raise ValueError(
                 f'EdgeRule(field={self.field!r}): on_missing must be "fail" or "defer", '
                 f"got {self.on_missing!r}"
             )
+
         if not IDENTIFIER_RE.fullmatch(self.type):
             raise ValueError(
                 f"EdgeRule(field={self.field!r}): type {self.type!r} is not a safe "
