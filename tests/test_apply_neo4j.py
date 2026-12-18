@@ -335,8 +335,37 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     with pytest.raises(ApplyError) as refused:
         apply_plan(db, plan)
 
+    assert "`- (analytics)` still has ANNOTATES" in str(refused.value)
     assert "rolled back" in str(refused.value)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
+
+
+def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):
+    """A constraint someone else put on the graph refuses one create. The
+    error names the plan line, and nothing of the plan stays."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    with db.session() as session:
+        session.run("CREATE (:Person {name: 'Bob Okafor'})").consume()
+        session.run(
+            "CREATE CONSTRAINT foreign_person_name IF NOT EXISTS "
+            "FOR (p:Person) REQUIRE p.name IS UNIQUE"
+        ).consume()
+
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+
+    try:
+        with pytest.raises(ApplyError) as refused:
+            apply_plan(db, plan)
+    finally:
+        with db.session() as session:
+            session.run("DROP CONSTRAINT foreign_person_name IF EXISTS").consume()
+
+    assert "the database refused `+ (bob :Person) props: " in str(refused.value)
+    assert "rolled back" in str(refused.value)
+    assert snapshot(db) == before
 
 
 # --- property types reach the database ----------------------------------------

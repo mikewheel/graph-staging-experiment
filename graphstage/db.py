@@ -31,7 +31,9 @@ from urllib.parse import urlsplit, urlunsplit
 from dotenv import load_dotenv
 
 from .errors import ApplyError
+from .ops import DeleteNode
 from .plan import Plan, build_init_plan, describe_op
+from .text import visible
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
@@ -78,7 +80,13 @@ def _run_statements(tx, plan: Plan) -> None:
     from .emit import emit_op
     from .order import order_state_ops
 
-    for op in order_state_ops(plan.changeset):
+    ordered = order_state_ops(plan.changeset)
+    deletes = [op for op in ordered if isinstance(op, DeleteNode)]
+
+    for op in ordered:
+        if deletes and op is deletes[0]:
+            _refuse_unmanaged_relationships(tx, deletes)
+
         for statement in emit_op(op):
             try:
                 # consume() makes the server run the statement now, so a
@@ -90,10 +98,39 @@ def _run_statements(tx, plan: Plan) -> None:
                 ) from exc
 
 
+def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
+    """Raise ApplyError if a node the plan is about to delete still has a
+    relationship.
+
+    Node deletes are the last phase, so the plan's own edges on these nodes
+    are gone and anything left was written by someone else. Neo4j would
+    refuse the delete at commit and name the node by an internal id; this
+    names it by key."""
+    rows = tx.run(
+        "UNWIND $keys AS key MATCH (n:_Staged {_key: key})-[r]-() "
+        "RETURN key, collect(DISTINCT type(r)) AS types ORDER BY key",
+        {"keys": [op.key for op in deletes]},
+    )
+    held = [
+        f"`{describe_op(DeleteNode(row['key']))}` still has "
+        + ", ".join(visible(name) for name in sorted(row["types"]))
+        for row in rows
+    ]
+
+    if not held:
+        return
+
+    more = f" (and {len(held) - 5} more)" if len(held) > 5 else ""
+
+    raise ApplyError(
+        "the plan deletes a node that has relationships the plan does not manage: "
+        f"{'; '.join(held[:5])}{more}; {ROLLED_BACK}"
+    )
+
+
 def _commit(tx) -> None:
     """Commit, turning a refusal at commit time into ApplyError. Neo4j checks
-    some things only then, such as deleting a node that still has
-    relationships the plan does not know about."""
+    some constraints only then."""
     from neo4j.exceptions import Neo4jError
 
     try:
