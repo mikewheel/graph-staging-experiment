@@ -31,7 +31,7 @@ from graphstage import (
     build_plan,
     materialize,
 )
-from graphstage.db import apply_plan, init_ledger
+from graphstage.db import CONSTRAINTS, apply_plan, init_ledger
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
@@ -64,7 +64,7 @@ def expected_db(snap: Snapshot, applied_ref: str) -> GraphSnapshot:
         )
 
     nodes = [db_node(key) for key in snap.nodes]
-    nodes.append(_node_key(["_StagingMeta"], {"applied_ref": applied_ref}))
+    nodes.append(_node_key(["_StagingMeta"], {"applied_ref": applied_ref, "singleton": True}))
     relationships = [
         (db_node(src), rel_type, _canon({}), db_node(dst))
         for (src, rel_type, dst) in snap.edges
@@ -142,6 +142,60 @@ def test_stale_plan_physically_cannot_fire(db, fixture_repo):
 
     assert snapshot(db) == after_first
     assert f"re-plan from {sha(fixture_repo, 'A1')}" in str(stale.value)
+
+
+def test_init_refuses_managed_nodes_left_without_a_ledger(db, fixture_repo):
+    """A cold start deletes nothing. Run over the remains of an earlier
+    graph, it would leave every node the commit does not produce."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A3"))
+
+    with db.session() as session:
+        session.run("MATCH (m:_StagingMeta) DELETE m").consume()
+
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError) as refused:
+        init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    left = len(materialize(repo, sha(fixture_repo, "A3")).nodes)
+
+    assert f"no ledger and {left} managed (:_Staged) node(s)" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_two_cold_starts_at_once_leave_one_ledger(db, fixture_repo):
+    """The first cold start has created its ledger and not yet committed.
+    The second cannot see that node, so only the database can stop it."""
+    repo = fixture_repo.repo
+    outcome: list[BaseException | None] = []
+
+    def second_init() -> None:
+        try:
+            init_ledger(db, repo, sha(fixture_repo, "A1"))
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    waiting = threading.Thread(target=second_init)
+
+    with db.session() as session:
+        for constraint in CONSTRAINTS:
+            session.run(constraint).consume()
+
+        with session.begin_transaction() as first:
+            first.run(
+                "CREATE (m:_StagingMeta {singleton: true, applied_ref: $ref})",
+                ref=sha(fixture_repo, "A0"),
+            ).consume()
+            waiting.start()
+            time.sleep(1.5)  # long enough for the second init to reach its CREATE
+            first.commit()
+
+    waiting.join(timeout=30)
+
+    assert [type(result) for result in outcome] == [LedgerError]
+    assert snapshot(db) == expected_db(Snapshot.empty(), sha(fixture_repo, "A0"))
 
 
 def test_a_plan_for_a_database_with_no_ledger_says_to_init(db, fixture_repo):

@@ -364,10 +364,12 @@ commit the graph currently reflects. Applying a plan is one transaction:
    failure aborts at its own statement.
 3. **Commit** — the graph and the ledger move together, or neither moves.
 
-`gse apply --init <ref>` bootstraps a cold start: the one database
-constraint the design assumes (uniqueness of `_key` on `:_Staged` — created
-outside the transaction, as Neo4j requires), a refusal if a ledger already
-exists, then the ledger and the materialized graph in one transaction.
+`gse apply --init <ref>` bootstraps a cold start: two uniqueness constraints
+(`_key` on `:_Staged`, which the design assumes, and `singleton` on
+`:_StagingMeta`, which holds the ledger to one node — both created outside
+the transaction, as Neo4j requires), a refusal if the database already has a
+ledger or managed nodes, then the ledger and the materialized graph in one
+transaction.
 
 **The foreign-data contract** is deliberately asymmetric. Properties the
 compiler never wrote are *preserved and ignored* — updates merge (`SET n +=

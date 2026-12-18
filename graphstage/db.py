@@ -1,7 +1,8 @@
 """The database side: settings, the ledger, and transactional apply. (SPEC §7.)
 
-The ledger is a singleton `(:_StagingMeta {applied_ref})`. Apply is one
-transaction:
+The ledger is a singleton `(:_StagingMeta {applied_ref})`. It also carries
+`singleton: true`, which a uniqueness constraint holds to one node. Apply is
+one transaction:
 
 1. Compare-and-swap: write-lock the ledger node, read `applied_ref`, and
    move it to the plan's `to_ref` only if it equals the plan's `from_ref`.
@@ -119,34 +120,74 @@ def _locked_ledger(tx) -> list[str | None]:
     return [row["applied_ref"] for row in rows]
 
 
+"""
+What `gse apply --init` asks of the database. Managed nodes are unique by
+`_key`, which the ordering contract assumes (SPEC §5). Every ledger node
+carries `singleton: true`, so the second constraint allows one ledger: of two
+cold starts that begin together, the second waits at its CREATE and fails.
+"""
+CONSTRAINTS = (
+    "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
+    "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
+    "CREATE CONSTRAINT graphstage_one_ledger IF NOT EXISTS "
+    "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+)
+
+
 def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
     """`gse apply --init <ref>`: bootstrap the ledger / cold start.
 
-    Creates the `_key`-uniqueness constraint on :_Staged (the ONLY database
-    constraint the ordering contract assumes, SPEC §5), then in one
-    transaction: refuses if a ledger already exists, creates the
+    Creates the two constraints, then in one transaction: refuses if the
+    database already has a ledger or managed nodes, creates the
     (:_StagingMeta) singleton stamped with applied_ref = <sha of ref>, and
     replays the cold-start plan (materialize + emit-all). Returns the plan
     it applied."""
+    from neo4j.exceptions import ConstraintError
+
     from .errors import LedgerError
 
     plan = build_init_plan(repo, ref)  # raises CompileFailed on a broken tree
+
     with driver.session(database=database) as session:
         # Schema operations cannot share a transaction with data operations.
-        session.run(
-            "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
-            "FOR (n:_Staged) REQUIRE n._key IS UNIQUE"
-        ).consume()
+        for constraint in CONSTRAINTS:
+            session.run(constraint).consume()
+
         with session.begin_transaction() as tx:
-            existing = tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]
-            if existing:
+            if tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]:
                 raise LedgerError(
                     "a (:_StagingMeta) ledger already exists; refusing to re-init "
                     "(wipe the database first if a cold start is really what you want)"
                 )
-            tx.run("CREATE (m:_StagingMeta {applied_ref: $ref})", {"ref": plan.to_ref}).consume()
+
+            managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
+
+            if managed:
+                """
+                A cold start creates and updates. It deletes nothing, so
+                every leftover node the commit does not produce would stay
+                in a graph the ledger calls complete.
+                """
+                raise LedgerError(
+                    f"this database has no ledger and {managed} managed (:_Staged) node(s) "
+                    "left from an earlier graph; remove them before a cold start "
+                    "(MATCH (n:_Staged) DETACH DELETE n)"
+                )
+
+            try:
+                tx.run(
+                    "CREATE (m:_StagingMeta {singleton: true, applied_ref: $ref})",
+                    {"ref": plan.to_ref},
+                ).consume()
+            except ConstraintError as exc:
+                raise LedgerError(
+                    "another `gse apply --init` created the ledger while this one was "
+                    "starting; nothing was written by this one"
+                ) from exc
+
             _run_statements(tx, plan)
             _commit(tx)
+
     return plan
 
 

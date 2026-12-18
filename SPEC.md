@@ -296,7 +296,10 @@ Singleton `(:_StagingMeta {applied_ref})`. One transaction:
    two concurrent applies wait and then see the moved ledger.
 2. Execute statements in phase order. 3. Commit — graph and ledger together.
 
-`gse apply --init <ref>` bootstraps (cold start = materialize + emit-all).
+`gse apply --init <ref>` bootstraps (cold start = materialize + emit-all). It
+refuses a database that already has a ledger or managed nodes. The ledger node
+carries `singleton: true` under a uniqueness constraint, so two cold starts
+cannot both create one.
 `apply` refuses any plan containing a CompileError. Foreign-data contract:
 props the compiler never wrote are preserved and ignored; foreign EDGES block
 managed deletes loudly (plain DELETE) — intentional asymmetry, documented.
