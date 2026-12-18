@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -310,6 +312,96 @@ def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):
     result = run_gse("apply", str(out), env=NO_DATABASE)
 
     assert_plain_failure(result, "database at ", "ServiceUnavailable")
+
+
+@pytest.fixture()
+def vanishing_database():
+    """The address of a server that agrees on a Bolt version and then drops
+    the connection, as a database does when it goes away mid-session."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+
+    def serve():
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+
+            with connection:
+                connection.recv(64)
+                connection.sendall(b"\x00\x00\x04\x05")
+                connection.settimeout(0.2)
+
+                try:
+                    connection.recv(4096)
+                except OSError:
+                    pass
+
+    threading.Thread(target=serve, daemon=True).start()
+
+    yield {**NO_DATABASE, "LOCAL_NEO4J_URI": f"bolt://127.0.0.1:{server.getsockname()[1]}"}
+
+    server.close()
+
+
+def planned(fixture_repo, tmp_path) -> Path:
+    out = tmp_path / "plan.json"
+    result = run_gse(
+        "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+    )
+    assert result.returncode == 0, result.stderr
+
+    return out
+
+
+@pytest.mark.parametrize("database", ["unreachable", "vanishing"])
+def test_cli_apply_reports_a_database_failure_on_one_line(
+    fixture_repo, tmp_path, vanishing_database, database
+):
+    pytest.importorskip("neo4j")
+    env = NO_DATABASE if database == "unreachable" else vanishing_database
+
+    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env=env)
+
+    assert_plain_failure(result, "database at ")
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"LOCAL_NEO4J_URI": "bolt://[::1"},
+        {"LOCAL_NEO4J_URI": "bolt://127.0.0.1:notaport", "IN_CONTAINER": "1"},
+        {"LOCAL_NEO4J_URI": "127.0.0.1:7687"},
+    ],
+)
+def test_cli_apply_reports_settings_it_cannot_use(fixture_repo, tmp_path, settings):
+    pytest.importorskip("neo4j")
+
+    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
+
+    assert_plain_failure(result, "LOCAL_NEO4J_URI")
+
+
+def test_cli_apply_reports_an_env_file_it_cannot_read(fixture_repo, tmp_path):
+    """The settings file is ./.env, read from the folder the command runs in."""
+    pytest.importorskip("neo4j")
+    plan = planned(fixture_repo, tmp_path)
+    (tmp_path / ".env").write_bytes(b"LOCAL_NEO4J_USER=caf\xe9\n")
+
+    result = subprocess.run(
+        [sys.executable, "-m", "graphstage", "apply", str(plan)],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, **NO_DATABASE, "PYTHONPATH": str(REPO_ROOT)},
+    )
+
+    assert_plain_failure(result, "cannot read the database settings", "./.env")
 
 
 def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):

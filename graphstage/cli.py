@@ -14,6 +14,7 @@ point.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from pathlib import Path
@@ -195,8 +196,15 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
     plan = _apply_target(args)
     repo = _open_repo(args.repo) if plan is None else None
-    settings = resolve_settings()
     database_errors = (neo4j.exceptions.Neo4jError, neo4j.exceptions.DriverError)
+
+    try:
+        settings = resolve_settings()
+    except (OSError, ValueError) as exc:
+        raise _Failure(
+            "cannot read the database settings from the environment and ./.env "
+            f"(LOCAL_NEO4J_URI, LOCAL_NEO4J_USER, LOCAL_NEO4J_PASSWORD): {exc}"
+        ) from exc
 
     try:
         driver = neo4j.GraphDatabase.driver(
@@ -206,6 +214,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         raise _Failure(
             f"cannot use LOCAL_NEO4J_URI {settings.uri!r} (expected neo4j:// or bolt://): {exc}"
         ) from exc
+
+    """
+    The driver logs a lost connection as well as raising it. With no handler
+    on its logger, Python would print that record to stderr ahead of the error.
+    """
+    logging.getLogger("neo4j").addHandler(logging.NullHandler())
 
     try:
         if plan is None:
@@ -218,8 +232,10 @@ def _cmd_apply(args: argparse.Namespace) -> int:
     except CompileFailed as exc:
         raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
     except database_errors as exc:
+        reason = " ".join(str(exc).split())
+
         raise _Failure(
-            f"database at {settings.uri} (user {settings.user!r}): {type(exc).__name__}: {exc}"
+            f"database at {settings.uri} (user {settings.user!r}): {type(exc).__name__}: {reason}"
         ) from exc
     finally:
         driver.close()
