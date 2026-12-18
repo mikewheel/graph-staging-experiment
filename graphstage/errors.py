@@ -111,3 +111,8 @@ class PlanFormatError(GraphStageError, ValueError):
 class ApplyError(GraphStageError):
     """The database refused a statement while a plan was being applied. The
     transaction rolled back, so the graph and the ledger are unchanged."""
+
+
+class ApplyInterrupted(GraphStageError):
+    """An apply was asked to stop before its commit. The transaction rolled
+    back, so the graph and the ledger are unchanged."""

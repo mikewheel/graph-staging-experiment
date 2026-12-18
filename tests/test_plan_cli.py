@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -654,3 +655,82 @@ def test_cli_plan_writes_the_plan_before_it_prints(fixture_repo, tmp_path):
     assert out.read_text() == plan_to_json(
         build_plan(fixture_repo.repo, parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"))
     )
+
+
+# --- Ctrl-C --------------------------------------------------------------------
+
+
+def test_cli_reports_an_interrupt_in_one_line(fixture_repo, tmp_path, monkeypatch, capsys):
+    """Ctrl-C while compiling."""
+    from graphstage import cli
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "build_plan", interrupted)
+    out = tmp_path / "plan.json"
+
+    status = cli.main(
+        ["plan", sha(fixture_repo, "A0"), sha(fixture_repo, "A1"),
+         "--repo", str(fixture_repo.path), "--out", str(out)]
+    )
+
+    assert status == 130
+    assert capsys.readouterr().err == "error: interrupted\n"
+    assert not out.exists()
+
+
+def test_ctrl_c_is_held_while_a_transaction_is_open():
+    from graphstage.cli import _held_interrupt
+
+    handler = signal.getsignal(signal.SIGINT)
+
+    with _held_interrupt() as interrupted:
+        assert interrupted() is False
+
+        signal.raise_signal(signal.SIGINT)
+
+        assert interrupted() is True
+
+    assert signal.getsignal(signal.SIGINT) is handler
+
+
+def test_a_second_ctrl_c_ends_the_command_without_waiting():
+    waits_forever = (
+        "import signal\n"
+        "from graphstage.cli import _held_interrupt\n"
+        "with _held_interrupt():\n"
+        "    signal.raise_signal(signal.SIGINT)\n"
+        "    signal.raise_signal(signal.SIGINT)\n"
+        "    print('still waiting')\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", waits_forever],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    )
+
+    assert result.returncode == 130
+    assert result.stdout == ""
+    assert result.stderr.startswith("error: interrupted twice: quit without waiting for the database")
+    assert len(result.stderr.splitlines()) == 1
+
+
+def test_ctrl_c_is_not_held_off_the_main_thread():
+    """Python delivers signals to the main thread, so another thread has
+    nothing to hold and gets no function to ask."""
+    from graphstage.cli import _held_interrupt
+
+    yielded = []
+
+    def open_a_transaction():
+        with _held_interrupt() as interrupted:
+            yielded.append(interrupted)
+
+    thread = threading.Thread(target=open_a_transaction)
+    thread.start()
+    thread.join()
+
+    assert yielded == [None]

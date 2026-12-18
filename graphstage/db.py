@@ -11,6 +11,10 @@ one transaction:
 2. Execute the plan's statements in phase order.
 3. Commit — graph and ledger move together, or neither moves.
 
+An apply can be asked to stop: `apply_plan` and `cold_start` take a
+`stopped` function, call it between statements, and roll back when it
+returns true. The CLI uses it for Ctrl-C.
+
 Foreign-data contract: properties the compiler never wrote are preserved and
 ignored (SetProps is `SET n += $set`); foreign EDGES block managed deletes
 loudly (DeleteNode is plain DELETE, never DETACH). The asymmetry is
@@ -30,7 +34,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .errors import ApplyError
+from .errors import ApplyError, ApplyInterrupted
 from .ops import DeleteNode
 from .plan import Plan, build_init_plan, describe_op
 from .text import visible
@@ -72,9 +76,10 @@ def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings
 ROLLED_BACK = "the transaction was rolled back, so the graph and the ledger are unchanged"
 
 
-def _run_statements(tx, plan: Plan) -> None:
+def _run_statements(tx, plan: Plan, stopped=None) -> None:
     """Run the plan's statements in phase order. A statement the database
-    refuses raises ApplyError naming the op it came from."""
+    refuses raises ApplyError naming the op it came from. `stopped` is asked
+    before each statement and once more after the last."""
     from neo4j.exceptions import Neo4jError
 
     from .emit import emit_op
@@ -85,9 +90,12 @@ def _run_statements(tx, plan: Plan) -> None:
 
     for op in ordered:
         if deletes and op is deletes[0]:
+            _stop_if_asked(stopped)
             _refuse_unmanaged_relationships(tx, deletes)
 
         for statement in emit_op(op):
+            _stop_if_asked(stopped)
+
             try:
                 # consume() makes the server run the statement now, so a
                 # refusal is raised here, against this op.
@@ -96,6 +104,17 @@ def _run_statements(tx, plan: Plan) -> None:
                 raise ApplyError(
                     f"the database refused `{describe_op(op)}`: {exc.message or exc}; {ROLLED_BACK}"
                 ) from exc
+
+    _stop_if_asked(stopped)
+
+
+def _stop_if_asked(stopped) -> None:
+    """Raise ApplyInterrupted if the caller's `stopped` function says to.
+
+    The calls sit between statements. The connection is idle there, so the
+    rollback that follows the exception is an ordinary one."""
+    if stopped is not None and stopped():
+        raise ApplyInterrupted(f"interrupted before the commit; {ROLLED_BACK}")
 
 
 def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
@@ -171,19 +190,51 @@ CONSTRAINTS = (
 )
 
 
-def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
-    """`gse apply --init <ref>`: bootstrap the ledger / cold start.
+def init_ledger(
+    driver,
+    repo,
+    ref,
+    database: str | None = None,
+    *,
+    stopped=None,
+) -> Plan:
+    """`gse apply --init <ref>`: compile the commit's whole graph and start a
+    database from it. Returns the plan it applied."""
+    plan = build_init_plan(repo, ref)  # raises CompileFailed on a broken tree
+    cold_start(driver, plan, database, stopped=stopped)
+
+    return plan
+
+
+def cold_start(
+    driver,
+    plan: Plan,
+    database: str | None = None,
+    *,
+    stopped=None,
+) -> None:
+    """Start a database from a cold-start plan, as `build_init_plan` makes.
 
     Creates the two constraints, then in one transaction: refuses if the
     database already has a ledger or managed nodes, creates the
-    (:_StagingMeta) singleton stamped with applied_ref = <sha of ref>, and
-    replays the cold-start plan (materialize + emit-all). Returns the plan
-    it applied."""
+    (:_StagingMeta) singleton stamped with applied_ref = plan.to_ref, and
+    replays the plan.
+
+    `stopped`, if given, is called between statements. When it returns true
+    the transaction is rolled back and ApplyInterrupted raised. The
+    constraints stay."""
     from neo4j.exceptions import ConstraintError
 
-    from .errors import LedgerError
+    from .errors import LedgerError, PlanUnappliable
+    from .ops import compile_errors
 
-    plan = build_init_plan(repo, ref)  # raises CompileFailed on a broken tree
+    errors = tuple(compile_errors(plan.changeset))
+
+    if errors:
+        raise PlanUnappliable(errors)
+
+    if plan.from_ref is not None:
+        raise LedgerError("a cold start takes a plan with no from_ref; apply this one with apply_plan")
 
     with driver.session(database=database) as session:
         # Schema operations cannot share a transaction with data operations.
@@ -222,13 +273,17 @@ def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
                     "starting; nothing was written by this one"
                 ) from exc
 
-            _run_statements(tx, plan)
+            _run_statements(tx, plan, stopped)
             _commit(tx)
 
-    return plan
 
-
-def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
+def apply_plan(
+    driver,
+    plan: Plan,
+    database: str | None = None,
+    *,
+    stopped=None,
+) -> None:
     """One transaction, per SPEC §7:
 
     1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref. A
@@ -238,7 +293,10 @@ def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
     3. Commit — graph and ledger move together, or neither moves.
 
     Refuses a plan containing CompileError ops (PlanUnappliable) before
-    opening a session at all."""
+    opening a session at all.
+
+    `stopped`, if given, is called between statements. When it returns true
+    the transaction is rolled back and ApplyInterrupted raised."""
     from .errors import LedgerError, PlanUnappliable, StalePlanError
     from .ops import compile_errors
 
@@ -275,5 +333,5 @@ def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
                 "MATCH (m:_StagingMeta) SET m.applied_ref = $to_ref REMOVE m._lock",
                 {"to_ref": plan.to_ref},
             ).consume()
-            _run_statements(tx, plan)
+            _run_statements(tx, plan, stopped)
             _commit(tx)

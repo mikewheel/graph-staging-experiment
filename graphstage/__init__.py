@@ -16,6 +16,7 @@ from .compile import apply_changeset, compile_delta, diff_snapshots, materialize
 from .emit import Statement, emit, emit_op
 from .errors import (
     ApplyError,
+    ApplyInterrupted,
     CompileFailed,
     DataFileError,
     EmitError,
@@ -79,8 +80,8 @@ from .plan import (
 __version__ = "0.1.0"
 
 __all__ = [
-    "AddLabel", "AnnotationOp", "ApplyError", "Changeset", "CompileError",
-    "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
+    "AddLabel", "AnnotationOp", "ApplyError", "ApplyInterrupted", "Changeset",
+    "CompileError", "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
     "DEFAULT_IDENTITY", "DataFileError", "DeleteEdge", "DeleteNode", "Edge",
     "EdgeRule", "EmitError", "FieldIdentity", "FileContext", "GitDelta",
     "GraphStageError", "IdentityStrategy", "Key", "LedgerError",
