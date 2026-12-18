@@ -120,3 +120,31 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
     )
 
     assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+PREDICATE = '''\
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+{matches}
+'''
+
+
+@pytest.mark.parametrize(
+    "matches, returned",
+    [
+        ('    def matches(self, ctx):\n        ctx.path.startswith("things/")', "returned None"),
+        ('    def matches(self, ctx):\n        return ctx.data().get("id")', "returned 'a'"),
+        ("    async def matches(self, ctx):\n        return True", "returned <coroutine"),
+    ],
+)
+def test_a_predicate_must_return_true_or_false(tmp_path, matches, returned):
+    """A predicate with no `return` used to match nothing, and an `async def`
+    one matched every file."""
+    error = load_error(tmp_path, PREDICATE.format(matches=matches))
+
+    assert f"things.Things.matches() {returned}" in error.detail
+    assert "must return True or False (while reading things/a.yaml)" in error.detail

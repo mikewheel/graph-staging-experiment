@@ -18,6 +18,7 @@ Layout of this module:
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -123,6 +124,21 @@ def _matching(
             accepted = lm.manifest.matches(ctx)
         except Exception as exc:
             raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+
+        if not isinstance(accepted, bool):
+            """
+            A predicate with no `return` matches nothing, and an `async def`
+            one returns a coroutine, which is true for every file.
+            """
+            if inspect.iscoroutine(accepted):
+                accepted.close()
+
+            raise _manifest_failure(
+                lm,
+                "matches()",
+                f"returned {accepted!r}, and it must return True or False",
+                ctx,
+            )
 
         if accepted:
             matched.append(lm)
