@@ -20,8 +20,10 @@ down.
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import ClassVar, Mapping, Sequence
 
@@ -135,7 +137,7 @@ class FileContext:
         parsed = self.__dict__.get("_parse")
 
         if parsed is None:
-            parsed = _parse(self.text)
+            parsed = _parse(self.path, self.text)
             object.__setattr__(self, "_parse", parsed)
 
         return parsed
@@ -161,7 +163,7 @@ def same_answers(queries: Sequence[TreeQuery], tree: object) -> bool:
 
 @dataclass(frozen=True)
 class _Parsed:
-    """One data file's YAML, read once."""
+    """One data file's content, read once."""
 
     fields: dict  # the top-level mapping as written; {} when there is none
     problem: str | None  # why the file is not a readable mapping
@@ -196,35 +198,73 @@ class _FieldLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def _parse(text: str) -> _Parsed:
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return _Parsed({}, "not valid UTF-8", ())
+class _JsonObject(dict):
+    """A JSON object that remembers the names it spells more than once.
+    `json` keeps the last value and says nothing."""
 
+    def __init__(self, pairs: list[tuple[str, object]]):
+        super().__init__(pairs)
+        counts = Counter(name for name, _ in pairs)
+        self.repeated = [name for name, count in counts.items() if count > 1]
+
+
+class _Unreadable(Exception):
+    """Why a data file's text does not parse."""
+
+
+def _read_yaml(text: str) -> tuple[object, list[str]]:
     loader = None
 
     try:
         loader = _FieldLoader(text)
-        raw = loader.get_single_data()
+
+        return loader.get_single_data(), loader.repeated
     except yaml.YAMLError as exc:
-        return _Parsed({}, f"unparseable YAML/JSON: {exc}", ())
+        raise _Unreadable(f"unparseable YAML: {exc}") from exc
     except RecursionError:
-        return _Parsed({}, "nested too deeply to read", ())
+        raise _Unreadable("nested too deeply to read") from None
     except Exception as exc:
         """
         PyYAML builds each value as it reads it, and the constructors raise
         errors of their own: ValueError for 2024-02-30 or a date-shaped part
         number, KeyError for `!!bool maybe`.
         """
-        return _Parsed(
-            {},
-            f"a value does not read as its YAML type ({exc}); quote it if it is text",
-            (),
-        )
+        raise _Unreadable(
+            f"a value does not read as its YAML type ({exc}); quote it if it is text"
+        ) from exc
     finally:
         if loader is not None:
             loader.dispose()
+
+
+def _read_json(text: str) -> tuple[object, list[str]]:
+    body = text.removeprefix("\ufeff")
+
+    if not body.strip():
+        return None, []
+
+    try:
+        raw = json.loads(body, object_pairs_hook=_JsonObject)
+    except RecursionError:
+        raise _Unreadable("nested too deeply to read") from None
+    except ValueError as exc:
+        raise _Unreadable(f"unparseable JSON: {exc}") from exc
+
+    return raw, raw.repeated if isinstance(raw, _JsonObject) else []
+
+
+def _parse(path: str, text: str) -> _Parsed:
+    """Read a data file's text. A `.json` file is JSON; `.yaml` and `.yml`
+    are YAML 1.1. An empty file of either kind has no fields."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return _Parsed({}, "not valid UTF-8", ())
+
+    try:
+        raw, repeated = _read_json(text) if path.endswith(".json") else _read_yaml(text)
+    except _Unreadable as exc:
+        return _Parsed({}, str(exc), ())
 
     if raw is None:
         return _Parsed({}, None, ())
@@ -232,7 +272,7 @@ def _parse(text: str) -> _Parsed:
     if not isinstance(raw, Mapping):
         return _Parsed({}, f"top level must be a mapping, got {type(raw).__name__}", ())
 
-    return _Parsed(raw, None, tuple(loader.repeated))
+    return _Parsed(dict(raw), None, tuple(repeated))
 
 
 def file_props(ctx: FileContext) -> dict[str, Scalar]:

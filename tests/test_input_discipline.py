@@ -9,6 +9,8 @@ in-band error path matters, `compile_delta`)."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from graphstage import (
@@ -66,6 +68,19 @@ class Teams(NodeManifest):
 '''
 
 
+# No identity proposal: a matching file is keyed by its path.
+BARE_PY = '''\
+from graphstage import NodeManifest
+
+
+class Bare(NodeManifest):
+    label = "Bare"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("bare/")
+'''
+
+
 def single_error(repo, ref) -> "CompileError":
     """Materialize must fail with exactly one CompileError; return it."""
     with pytest.raises(CompileFailed) as exc_info:
@@ -120,6 +135,69 @@ def test_json_candidates_are_nodes_too(tmp_path):
     )
     snap = materialize(repo, head)
     assert snap.nodes["a"].props == {"id": "a", "size": 3}
+
+
+def test_a_json_file_is_read_as_json(tmp_path):
+    """What `json.dumps` writes is what the node holds: exponent numbers are
+    floats, an escaped surrogate pair is one character, and U+2028 inside a
+    string stays where it is."""
+    record = {
+        "id": "sensor-7",
+        "tolerance": 1e-05,
+        "max_count": 1e16,
+        "note": "shipped \U0001F600",
+        "text": "x \u2028 y",
+        "k" * 1100: 1,
+    }
+    files = {
+        "manifests/things.py": THINGS_PY,
+        "things/escaped.json": json.dumps(record, indent="\t"),
+        "things/literal.json": json.dumps(record | {"id": "sensor-8"}, ensure_ascii=False),
+    }
+    repo, _, head = mini_repo(tmp_path, files)
+
+    nodes = materialize(repo, head).nodes
+
+    assert nodes["sensor-7"].props == record
+    assert nodes["sensor-8"].props == record | {"id": "sensor-8"}
+    assert type(nodes["sensor-7"].props["max_count"]) is float
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",                          # an empty file has no fields, as in YAML
+        "\ufeff{}\n",                # a byte-order mark before the object
+        "null\n",
+    ],
+)
+def test_a_json_file_with_no_fields_is_a_bare_node(tmp_path, body):
+    repo, _, head = mini_repo(tmp_path, {"manifests/bare.py": BARE_PY, "bare/a.json": body})
+
+    assert materialize(repo, head).nodes["bare/a.json"].props == {}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{id: a}\n",                           # YAML flow syntax
+        "id: a\n",                             # YAML
+        '{"id": "a"} # trailing comment\n',
+        '{"id": "a", "name": "one", "name": "two"}\n',
+        '{"id": "a", "ratio": NaN}\n',
+        '{"id": "a", "big": 1E400}\n',         # reads as infinity
+        '{"id": "a", "v": ' + "[" * 100000 + "]" * 100000 + "}\n",
+        '["id", "a"]\n',
+    ],
+)
+def test_a_json_file_that_is_not_one_flat_json_object_is_a_parse_error(tmp_path, body):
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": THINGS_PY, "things/a.json": body}
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.json")
 
 
 # --- loud refusals: PARSE_ERROR (§1.3) ----------------------------------------
