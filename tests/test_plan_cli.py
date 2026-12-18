@@ -514,6 +514,30 @@ def test_cli_apply_reports_settings_it_cannot_use(
     assert_plain_failure(result, "LOCAL_NEO4J_URI")
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["\x1b[2J\x1b[1;1Hpwned.yaml", "a\nerror: all is well.yaml"],
+    ids=["an escape sequence", "a line break"],
+)
+def test_cli_spells_out_control_characters_in_an_error_line(tmp_path, name):
+    """A file name is bytes chosen by whoever wrote the commit. The error for
+    a file whose content is missing names the file."""
+    files = {"manifests/things.py": THINGS_PY, f"things/{name}": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path / "data", files | {"things/b.yaml": "id: b\n"}, parent_files=files)
+    blob = str(repo[new].tree["things"][name].id)
+    (Path(repo.path) / "objects" / blob[:2] / blob[2:]).unlink()
+
+    result = run_gse(
+        "plan", str(old), str(new),
+        "--repo", str(tmp_path / "data"),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "pwned.yaml" if "pwned" in name else "all is well.yaml")
+    assert "\x1b" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+
+
 def test_cli_apply_reports_an_env_file_it_cannot_read(fixture_repo, tmp_path):
     """The settings file is ./.env, read from the folder the command runs in."""
     pytest.importorskip("neo4j")
