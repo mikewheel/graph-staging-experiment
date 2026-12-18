@@ -26,6 +26,7 @@ from .plan import (
     describe_annotation,
     plan_from_json,
     plan_to_json,
+    render_cold_start,
     render_plan,
 )
 
@@ -194,8 +195,7 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
     try:
         if plan is None:
-            applied = init_ledger(driver, repo, args.init)
-            _say(f"ledger initialized at {applied.to_ref[:7]}; cold start applied")
+            _say(render_cold_start(init_ledger(driver, repo, args.init)))
         else:
             apply_plan(driver, plan)
             _say(f"applied: ledger moved {plan.from_ref[:7]} -> {plan.to_ref[:7]}")

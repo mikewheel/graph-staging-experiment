@@ -12,9 +12,12 @@ import pytest
 
 from graphstage import (
     CompileError,
+    CompileWarning,
+    CreateEdge,
     CreateNode,
     PendingEdge,
     Plan,
+    render_cold_start,
     render_plan,
 )
 
@@ -60,3 +63,26 @@ def test_a_detail_of_several_lines_is_indented_under_its_error():
         "      Summary: forged",
         "Summary: 0 op(s), 0 pending, 0 warning(s), 1 error(s)",
     ]
+
+
+def test_a_cold_start_reports_what_it_created_and_what_stays_open():
+    plan = Plan(
+        None,
+        TO,
+        [
+            CreateNode("alice", frozenset({"Person"}), {"id": "alice"}),
+            CreateNode("platform", frozenset({"Team"}), {"id": "platform"}),
+            CreateEdge("alice", "MEMBER_OF", "platform"),
+            PendingEdge("alice", "MENTOR", "bob"),
+            CompileWarning("NO_MANIFESTS", "manifests", "no rules"),
+        ],
+    )
+
+    assert render_cold_start(plan).splitlines() == [
+        "Pending obligations (visible, not applied):",
+        "  ? (alice)-[MENTOR]->(bob)  [unresolved]",
+        "Warnings:",
+        "  ! NO_MANIFESTS manifests: no rules",
+        "ledger initialized at 1111111; cold start applied: 2 node(s), 1 edge(s)",
+    ]
+

@@ -16,8 +16,11 @@ dedicated, blank-slate instance (the compose file provides one).
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -90,6 +93,32 @@ def test_cold_start_materializes_the_whole_tree(db, fixture_repo):
         materialize(fixture_repo.repo, fixture_repo.commits["D2"]), sha(fixture_repo, "D2")
     )
     assert snapshot(db) == expected
+
+
+def test_cli_init_reports_what_it_wrote(db, fixture_repo):
+    """A2 leaves bob's team unresolved. The driver fixture has loaded the
+    database settings into the environment, so the command inherits them."""
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "graphstage",
+            "apply", "--init", sha(fixture_repo, "A2"),
+            "--repo", str(fixture_repo.path),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Pending obligations (visible, not applied):",
+        "  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]",
+        f"ledger initialized at {sha(fixture_repo, 'A2')[:7]}; cold start applied: "
+        "3 node(s), 1 edge(s)",
+    ]
+    assert snapshot(db) == expected_db(
+        materialize(fixture_repo.repo, sha(fixture_repo, "A2")), sha(fixture_repo, "A2")
+    )
 
 
 def test_init_refuses_a_second_ledger(db, fixture_repo):

@@ -17,6 +17,8 @@ from .ops import (
     Changeset,
     CompileError,
     CompileWarning,
+    CreateEdge,
+    CreateNode,
     PendingEdge,
     compile_errors,
     compile_warnings,
@@ -185,38 +187,73 @@ def render_plan(plan: Plan) -> str:
     errors — reviewable like a diff."""
     short_from = (plan.from_ref or "∅")[:7]
     lines = [f"Plan: {short_from} -> {plan.to_ref[:7]}"]
-
     ordered = order_state_ops(plan.changeset)
+
     if not ordered:
         lines.append("  (no state changes)")
+
     current_phase = None
+
     for op in ordered:
         if phase_of(op) != current_phase:
             current_phase = phase_of(op)
             lines.append(f"{PHASE_TITLES[current_phase]}:")
+
         lines.append(f"  {describe_op(op)}")
 
-    pending = pending_edges(plan.changeset)
+    lines.extend(_annotation_lines(plan.changeset))
+    lines.append(
+        f"Summary: {len(ordered)} op(s), {len(pending_edges(plan.changeset))} pending, "
+        f"{len(compile_warnings(plan.changeset))} warning(s), "
+        f"{len(compile_errors(plan.changeset))} error(s)"
+    )
+
+    return "\n".join(lines)
+
+
+def render_cold_start(plan: Plan) -> str:
+    """What `gse apply --init` prints once the graph is written: the open
+    obligations and the warnings, then how much was created."""
+    nodes = sum(isinstance(op, CreateNode) for op in plan.changeset)
+    edges = sum(isinstance(op, CreateEdge) for op in plan.changeset)
+
+    return "\n".join(
+        [
+            *_annotation_lines(plan.changeset),
+            f"ledger initialized at {plan.to_ref[:7]}; cold start applied: "
+            f"{nodes} node(s), {edges} edge(s)",
+        ]
+    )
+
+
+def _annotation_lines(changeset: Changeset) -> list[str]:
+    """A changeset's open obligations, warnings and errors, each group under
+    its heading."""
+    lines: list[str] = []
+    pending = pending_edges(changeset)
+    warnings = compile_warnings(changeset)
+    errors = compile_errors(changeset)
+
     if pending:
         lines.append("Pending obligations (visible, not applied):")
-        for p in pending:
-            lines.append(
-                f"  ? ({visible(p.src_key)})-[{visible(p.type)}]->({visible(p.dst_key_ref)})"
-                "  [unresolved]"
-            )
-    warnings = compile_warnings(plan.changeset)
+        lines.extend(
+            f"  ? ({visible(p.src_key)})-[{visible(p.type)}]->({visible(p.dst_key_ref)})"
+            "  [unresolved]"
+            for p in pending
+        )
+
     if warnings:
         lines.append("Warnings:")
-        for w in warnings:
-            lines.append(f"  {describe_annotation('!', w)}")
-    errors = compile_errors(plan.changeset)
+        lines.extend(
+            f"  {describe_annotation('!', warning)}"
+            for warning in warnings
+        )
+
     if errors:
         lines.append("Errors (plan is UNAPPLIABLE):")
-        for e in errors:
-            lines.append(f"  {describe_annotation('x', e)}")
+        lines.extend(
+            f"  {describe_annotation('x', error)}"
+            for error in errors
+        )
 
-    lines.append(
-        f"Summary: {len(ordered)} op(s), {len(pending)} pending, "
-        f"{len(warnings)} warning(s), {len(errors)} error(s)"
-    )
-    return "\n".join(lines)
+    return lines

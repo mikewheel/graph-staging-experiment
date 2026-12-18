@@ -209,7 +209,7 @@ Start the disposable database and point your `.env` at it (see
 
 ```
 $ python -m graphstage apply --init 6ca9758 --repo .
-ledger initialized at 6ca9758; cold start applied
+ledger initialized at 6ca9758; cold start applied: 2 node(s), 1 edge(s)
 
 $ python -m graphstage plan 6ca9758 773115c --repo . --out plan-a2.json
 $ python -m graphstage apply plan-a2.json

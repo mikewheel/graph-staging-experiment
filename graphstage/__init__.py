@@ -72,6 +72,7 @@ from .plan import (
     describe_op,
     plan_from_json,
     plan_to_json,
+    render_cold_start,
     render_plan,
 )
 
@@ -93,5 +94,6 @@ __all__ = [
     "describe_op", "diff_snapshots", "emit", "emit_op", "git_delta",
     "load_manifests", "materialize", "op_from_dict", "op_to_dict",
     "order_state_ops", "pending_edges", "phase_of", "plan_from_json",
-    "plan_to_json", "render_plan", "resolve_commit", "state_ops",
+    "plan_to_json", "render_cold_start", "render_plan", "resolve_commit",
+    "state_ops",
 ]
