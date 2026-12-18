@@ -91,6 +91,25 @@ class Things(NodeManifest):
 
 READS_SCHEMA = ' and ctx.data()["schema"] >= 2'
 
+# People, claimed by a predicate and keyed by a field that each test chooses.
+CLAIMED = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class People(NodeManifest):
+    label = "Person"
+    identity = FieldIdentity("{key}")
+    on_delete = "cascade"
+
+    def matches(self, ctx):
+        return {predicate}
+'''
+
+IN_FOLDER = 'ctx.path.startswith("people/")'
+HAS_KIND = 'ctx.data().get("kind") == "person"'
+HAS_TYPE = 'ctx.data().get("type") == "person"'
+HAS_SCHEMA = 'ctx.data()["schema"] >= 2'
+
 
 def people(identity: str | None = "id") -> str:
     """manifests/people.py, keyed by a field or (None) by the default, the path."""
@@ -100,6 +119,10 @@ def people(identity: str | None = "id") -> str:
     line = f'    identity = FieldIdentity("{identity}")\n'
 
     return PEOPLE.replace("{imports}", "FieldIdentity, ").replace("{identity}", line)
+
+
+def claimed(predicate: str, key: str = "id") -> str:
+    return CLAIMED.replace("{predicate}", predicate).replace("{key}", key)
 
 
 def reidentification_errors(cs) -> list:
@@ -263,3 +286,67 @@ def test_rules_that_cannot_read_a_deleted_file_do_not_stop_the_plan(tmp_path):
     repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
 
     assert compile_and_check(repo, old, new) == [DeleteNode("b")]
+
+
+@pytest.mark.parametrize(
+    ("old_predicate", "new_predicate", "old_file", "new_file"),
+    [
+        (IN_FOLDER, HAS_KIND, "id: alice\n", "id: alicia\nkind: person\n"),
+        (IN_FOLDER, HAS_SCHEMA, "id: alice\n", "id: alicia\nschema: 2\n"),
+        (HAS_KIND, HAS_TYPE, "id: alice\nkind: person\n", "id: alicia\ntype: person\n"),
+    ],
+    ids=["old-content-unclaimed", "old-content-unreadable", "neither-claims-the-other"],
+)
+def test_a_key_edit_is_warned_about_when_the_new_rules_make_no_node_of_the_old_file(
+    tmp_path,
+    old_predicate,
+    new_predicate,
+    old_file,
+    new_file,
+):
+    """The predicate changes and the file is edited to satisfy it, with its
+    id edited too. The identity strategy is the same at both commits, so the
+    edit moved the key."""
+    parent = {"manifests/people.py": claimed(old_predicate), "people/alice.yaml": old_file}
+    child = {"manifests/people.py": claimed(new_predicate), "people/alice.yaml": new_file}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    (warning,) = compile_warnings(cs)
+    assert warning.code == "REIDENTIFICATION"
+    assert warning.subject == "people/alice.yaml"
+    assert "'alice' -> 'alicia'" in warning.detail
+
+
+@pytest.mark.parametrize(
+    ("old_predicate", "new_predicate", "old_file", "new_file"),
+    [
+        (IN_FOLDER, HAS_KIND, "id: alice\nemail: a@acme\n", "id: alice\nemail: a@acme\nkind: person\n"),
+        (
+            HAS_KIND,
+            HAS_TYPE,
+            "id: alice\nemail: a@acme\nkind: person\n",
+            "id: alice\nemail: a@acme\ntype: person\n",
+        ),
+    ],
+    ids=["old-content-unclaimed", "neither-claims-the-other"],
+)
+def test_an_identity_change_is_refused_when_the_new_rules_make_no_node_of_the_old_file(
+    tmp_path,
+    old_predicate,
+    new_predicate,
+    old_file,
+    new_file,
+):
+    """The same predicate changes, with the identity moved from id to email
+    and the id left alone. The old strategy still gives the old key, so the
+    rules change is what re-keys the file."""
+    parent = {"manifests/people.py": claimed(old_predicate), "people/alice.yaml": old_file}
+    child = {"manifests/people.py": claimed(new_predicate, key="email"), "people/alice.yaml": new_file}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert "people/alice.yaml: 'alice' -> 'a@acme'" in error.detail

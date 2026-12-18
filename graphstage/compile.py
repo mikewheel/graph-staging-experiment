@@ -687,11 +687,12 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
     old_tree = TreeView(repo, old_ref)
 
     try:
-        old_facts = _evaluate_tree(repo, old_tree).facts
+        old = _evaluate_tree(repo, old_tree)
     except CompileFailed:
-        old_facts = {}  # prev did not come from this tree, so no node traces to a file
+        old = None  # prev did not come from this tree, so no node traces to a file
 
-    errors, warnings = _rekeys_after_refresh(old_facts, new, old_tree)
+    old_facts = old.facts if old else {}
+    errors, warnings = _rekeys_after_refresh(old, new) if old else ([], [])
 
     if not errors:
         errors = _blocked_deletes_after_refresh(prev, old_facts, new, old_tree)
@@ -703,43 +704,104 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
 
 
 def _rekeys_after_refresh(
-    old_facts: dict[Key, FileFacts],
+    old: _TreeFacts,
     new: _TreeFacts,
-    old_tree: TreeView,
 ) -> tuple[list[CompileError], list[CompileWarning]]:
     """Files present at both commits whose key changed, sorted by cause.
 
-    The new rules are run over the OLD content. If that still gives the old
-    key, the file's own edit moved the key, and the result is the same
-    REIDENTIFICATION warning incremental mode gives. Otherwise the rules
-    change moved it, which is REIDENTIFICATION_UNSUPPORTED."""
+    A key moved by the change to the file or to its tree is the same
+    REIDENTIFICATION warning incremental mode gives. A key moved by the rules
+    change is REIDENTIFICATION_UNSUPPORTED."""
+    old_tree, new_tree = old.resolver.tree, new.resolver.tree
     new_by_path = {facts.path: facts for facts in new.facts.values()}
     by_rules: list[tuple[FileFacts, FileFacts]] = []
     warnings: list[CompileWarning] = []
 
-    for was in sorted(old_facts.values(), key=lambda facts: facts.path):
+    for was in sorted(old.facts.values(), key=lambda facts: facts.path):
         now = new_by_path.get(was.path)
 
         if now is None or now.key == was.key:
             continue
 
-        old_text = old_tree.read(was.path)
-
-        try:
-            under_new_rules = _facts_for(
-                new.manifests,
-                FileContext(was.path, old_text, tree=old_tree),
-            )
-        except (_FactProblem, ManifestLoadError):
-            under_new_rules = None
-
-        if under_new_rules is not None and under_new_rules.key == was.key:
-            edited = old_text != new.resolver.tree.read(was.path)
-            warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
+        if _rules_moved_the_key(was, now, old, new):
+            by_rules.append((was, now))
         else:
-            by_rules.append((was, under_new_rules or now))
+            edited = old_tree.read(was.path) != new_tree.read(was.path)
+            warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
 
     return _reidentification_errors(by_rules), warnings
+
+
+def _rules_moved_the_key(
+    was: FileFacts,
+    now: FileFacts,
+    old: _TreeFacts,
+    new: _TreeFacts,
+) -> bool:
+    """Whether the rules change gave a file its new key, and not the change to
+    the file or to its tree.
+
+    Each rule set is run over the other commit's version of the file. New
+    rules that give the old version its old key leave the file alone, so the
+    file's own change moved the key, and any other key is their doing. When
+    they make no node of the old version, the old rules are asked about the
+    new one: the target's key means the rules change was not needed for it.
+    When neither rule set makes a node of the other's version, the identity
+    strategies that keyed the old version are applied to the new one."""
+    old_tree, new_tree = old.resolver.tree, new.resolver.tree
+    under_new_rules = _key_under(new.manifests, was.path, old_tree.read(was.path), old_tree)
+
+    if under_new_rules is not None:
+        return under_new_rules != was.key
+
+    new_text = new_tree.read(now.path)
+    under_old_rules = _key_under(old.manifests, now.path, new_text, new_tree)
+
+    if under_old_rules is not None:
+        return under_old_rules != now.key
+
+    ctx = FileContext(now.path, new_text, tree=new_tree)
+
+    return _key_by_strategies(was.matched, ctx) != now.key
+
+
+def _key_under(
+    manifests: tuple[LoadedManifest, ...],
+    path: str,
+    text: str,
+    tree: TreeView,
+) -> Key | None:
+    """The key a rule set gives one version of a file in one tree. None when
+    the rules make no node of it or cannot be run over it: the rules, the
+    text and the tree may come from different commits."""
+    try:
+        facts = _facts_for(manifests, FileContext(path, text, tree=tree))
+    except (_FactProblem, ManifestLoadError):
+        return None
+
+    return facts.key if facts is not None else None
+
+
+def _key_by_strategies(matched: tuple[LoadedManifest, ...], ctx: FileContext) -> Key | None:
+    """The key the identity strategies of these manifests give a file, whether
+    or not their predicates accept it. None when they give no single key."""
+    keys = set()
+
+    for lm in matched:
+        strategy = lm.manifest.identity
+
+        if strategy is None:
+            continue
+
+        try:
+            keys.add(strategy.key(ctx))
+        except Exception:
+            return None
+
+    if not keys:
+        return DEFAULT_IDENTITY.key(ctx)
+
+    return keys.pop() if len(keys) == 1 else None
 
 
 def _reidentification_errors(rekeyed: list[tuple[FileFacts, FileFacts]]) -> list[CompileError]:
