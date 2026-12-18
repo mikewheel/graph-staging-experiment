@@ -809,6 +809,8 @@ class Everything(NodeManifest):
         ".archive/old.yaml",
         "things/Mary Ann.json",
         "things/v1.2/part-7.yaml",
+        "things/.yaml",
+        ".json",
     ],
 )
 def test_a_path_reference_resolves_whatever_the_path_is_made_of(

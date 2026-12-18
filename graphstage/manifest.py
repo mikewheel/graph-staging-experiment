@@ -54,7 +54,7 @@ Auto-hydration candidates (manifest-spec §5): a string shaped like the path
 of a data file in a git tree. The lookup against the tree decides whether it
 is a reference, so this only spares the lookup for strings no tree can hold.
 """
-PATH_REF_RE = re.compile(r"[^/\x00]+(?:/[^/\x00]+)*\.(?:ya?ml|json)")
+PATH_REF_RE = re.compile(r"(?:[^/\x00]+/)*[^/\x00]*\.(?:ya?ml|json)")
 
 
 def is_path_reference(value: str) -> bool:
