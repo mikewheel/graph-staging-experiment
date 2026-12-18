@@ -97,3 +97,24 @@ def test_a_contested_key_is_the_only_error(tmp_path):
     errors = errors_of_both(tmp_path, child)
 
     assert [(error.code, error.subject) for error in errors] == [("DUPLICATE_KEY", "analytics")]
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        ["teams/zzz.yaml"],
+        ["teams/aaa.yaml", "teams/zzz.yaml"],
+    ],
+)
+def test_a_contested_key_names_every_claimant_in_path_order(tmp_path, added):
+    """The key's holder is outside the delta. It is named with the files that
+    joined it."""
+    child = BASE | {path: "id: analytics\n" for path in added}
+
+    (error,) = errors_of_both(tmp_path, child)
+
+    claimants = sorted([*added, "teams/analytics.yaml"])
+    positions = [error.detail.index(path) for path in claimants]
+
+    assert error.detail.startswith(f"{len(claimants)} files resolve to this key: ")
+    assert positions == sorted(positions)

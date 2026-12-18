@@ -334,14 +334,32 @@ def _sorted_errors(errors: list[CompileError]) -> list[CompileError]:
     return sorted(errors, key=lambda e: (e.code, e.subject, e.detail))
 
 
-def _duplicate_key(key: Key, claimants: Iterable[str]) -> CompileError:
+def _duplicate_key(key: Key, claimants: Iterable[FileFacts]) -> CompileError:
     """One global namespace: the same key from different files would merge
     silently in a keyed dict, so it is an error instead (SPEC §0.1, B4)."""
-    return CompileError("DUPLICATE_KEY", key, f"two files, one key: {'; '.join(claimants)}")
+    claims = [
+        f"{facts.path} (via {facts.identity_used()})"
+        for facts in sorted(claimants, key=lambda facts: facts.path)
+    ]
+
+    return CompileError(
+        "DUPLICATE_KEY",
+        key,
+        f"{len(claims)} files resolve to this key: {'; '.join(claims)}",
+    )
 
 
-def _claim(facts: FileFacts) -> str:
-    return f"{facts.path} (via {facts.identity_used()})"
+def _claimants(
+    resolver: _EdgeResolver,
+    data_paths: Iterable[str],
+    key: Key,
+) -> list[FileFacts]:
+    """Every file of the resolver's tree that resolves to `key`."""
+    return [
+        facts
+        for facts in (resolver.facts_at(path) for path in data_paths)
+        if facts is not None and facts.key == key
+    ]
 
 
 # --- materialize: the oracle --------------------------------------------------
@@ -388,10 +406,10 @@ def _walk_tree(repo: pygit2.Repository, tree: TreeView) -> _TreeFacts:
     facts_by_key: dict[Key, FileFacts] = {}
 
     for key in sorted(claimants):
-        candidates = sorted(claimants[key], key=lambda f: f.path)
+        candidates = claimants[key]
 
         if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
+            errors.append(_duplicate_key(key, candidates))
         else:
             facts_by_key[key] = candidates[0]
 
@@ -1090,20 +1108,20 @@ def _compile_incremental(
     new_side: dict[Key, FileFacts] = {}
 
     for key in sorted(new_claimants):
-        candidates = sorted(new_claimants[key], key=lambda f: f.path)
+        candidates = new_claimants[key]
+        held_outside_the_delta = key in prev.nodes and key not in old_side
 
-        if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
-        elif key in prev.nodes and key not in old_side:
-            # Collides with a file NOT in this delta. Finding the other
-            # claimant costs one tree scan — error path only.
-            claimant = candidates[0]
-            others = [
-                _claim(other)
-                for other in (resolver.facts_at(path) for path in data_paths if path != claimant.path)
-                if other is not None and other.key == key
-            ]
-            errors.append(_duplicate_key(key, [_claim(claimant), *others]))
+        if len(candidates) > 1 or held_outside_the_delta:
+            # The error names every file of the tree with this key, as the rebuild does.
+            claimants = _claimants(resolver, data_paths, key)
+
+            if len(claimants) < 2:
+                raise ValueError(
+                    f"ledger drift: the previous state holds a node keyed {key!r} "
+                    "that no file of the old tree produces"
+                )
+
+            errors.append(_duplicate_key(key, claimants))
         else:
             new_side[key] = candidates[0]
 
