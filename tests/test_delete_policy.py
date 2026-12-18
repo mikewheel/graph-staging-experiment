@@ -1,0 +1,263 @@
+"""Delete policy: what `on_delete="block"` refuses, in both compile modes.
+
+A delete is refused while a surviving node's file still refers to the deleted
+node. Each test builds a two-commit repo and compiles the second commit from
+the rebuilt state of the first.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from graphstage import (
+    CreateEdge,
+    DeleteEdge,
+    DeleteNode,
+    compile_errors,
+    compile_warnings,
+    state_ops,
+)
+from tests.support.compiler_harness import compile_and_check, compile_pair, mini_repo
+
+pytestmark = pytest.mark.compiler
+
+PEOPLE = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class People(NodeManifest):
+    label = "Person"
+    identity = FieldIdentity("id")
+    on_delete = "{on_delete}"
+    edges = [
+        EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer"),
+        EdgeRule(field="lead", type="LED_BY", target="people", on_missing="defer"),
+    ]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("people/")
+'''
+
+TEAMS = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Teams(NodeManifest):
+    label = "Team"
+    identity = FieldIdentity("id")
+    on_delete = "{on_delete}"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/"){extra}
+'''
+
+
+def people(on_delete: str = "cascade") -> str:
+    return PEOPLE.replace("{on_delete}", on_delete)
+
+
+def teams(on_delete: str = "block", extra: str = "") -> str:
+    return TEAMS.replace("{on_delete}", on_delete).replace("{extra}", extra)
+
+
+BASE = {
+    "manifests/people.py": people(),
+    "manifests/teams.py": teams(),
+    "people/alice.yaml": "id: alice\nteam: analytics\n",
+    "teams/analytics.yaml": "id: analytics\n",
+}
+
+
+def without(files: dict[str, str], *paths: str) -> dict[str, str]:
+    return {
+        path: text
+        for path, text in files.items()
+        if path not in paths
+    }
+
+
+def blocked(cs) -> list[tuple[str, str]]:
+    """(subject, detail) of every BLOCKED_DELETE in a changeset, after
+    asserting that an erroring changeset carries no state ops."""
+    errors = compile_errors(cs)
+
+    if errors:
+        assert state_ops(cs) == []
+
+    return [
+        (error.subject, error.detail)
+        for error in errors
+        if error.code == "BLOCKED_DELETE"
+    ]
+
+
+def test_block_refuses_a_delete_while_a_member_still_refers_to_it(tmp_path):
+    child = without(BASE, "teams/analytics.yaml")
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "teams/analytics.yaml" in detail
+    assert "(alice)-[MEMBER_OF]->(analytics)" in detail
+
+
+def test_block_holds_when_the_dependent_is_edited_in_the_same_commit(tmp_path):
+    """alice's file changes in the commit that deletes her team, and still
+    names the team. Editing the dependent does not release the delete."""
+    child = without(BASE, "teams/analytics.yaml") | {
+        "people/alice.yaml": "id: alice\nteam: analytics\nname: Alice\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+
+def test_block_allows_the_delete_once_every_dependent_is_repointed(tmp_path):
+    parent = BASE | {"teams/platform.yaml": "id: platform\n"}
+    child = without(parent, "teams/analytics.yaml") | {
+        "people/alice.yaml": "id: alice\nteam: platform\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert DeleteNode("analytics") in cs
+    assert CreateEdge("alice", "MEMBER_OF", "platform") in cs
+
+
+def test_block_holds_when_the_same_commit_touches_a_manifest(tmp_path):
+    """A change under manifests/ sends the compile through full-refresh mode.
+    The delete policy applies there too."""
+    child = without(BASE, "teams/analytics.yaml") | {
+        "manifests/people.py": people() + "\n# an unrelated edit\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "analytics"
+    assert "(alice)-[MEMBER_OF]->(analytics)" in detail
+
+
+def test_block_holds_when_the_rules_stop_claiming_the_file(tmp_path):
+    """The team file stays, and Teams no longer matches it. No rule at the
+    target commit claims the file, so it keeps the policy it last had."""
+    child = BASE | {
+        "manifests/teams.py": teams(extra=' and "retired" not in ctx.data()'),
+        "teams/analytics.yaml": "id: analytics\nretired: true\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+
+def test_the_rules_at_the_target_commit_decide_the_policy(tmp_path):
+    """One range flips the policy and deletes the team. The policy in force
+    is the one written at the commit being compiled to."""
+    cascade_then = BASE | {"manifests/teams.py": teams("cascade")}
+    block_now = without(BASE, "teams/analytics.yaml")
+    repo, old, new = mini_repo(tmp_path / "to-block", block_now, parent_files=cascade_then)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+    cascade_now = without(cascade_then, "teams/analytics.yaml")
+    repo, old, new = mini_repo(tmp_path / "to-cascade", cascade_now, parent_files=BASE)
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert DeleteNode("analytics") in cs
+    assert DeleteEdge("alice", "MEMBER_OF", "analytics") in cs
+
+
+REFERRED_BY_PATH = {
+    "manifests/teams.py": teams(),
+    "people/alice.yaml": "id: alice\n",
+    "people/carol.yaml": "id: carol\nmentor: people/alice.yaml\n",
+}
+
+
+@pytest.mark.parametrize(
+    "carol_after",
+    [
+        "id: carol\nmentor: people/alice.yaml\n",
+        "id: carol\nmentor: people/alice.yaml\nname: Carol\n",
+    ],
+    ids=["dependent-untouched", "dependent-edited"],
+)
+def test_block_refuses_rekeying_a_node_that_others_point_at(tmp_path, carol_after):
+    """alice's id is edited in place, which destroys the node keyed `alice`
+    and creates `alicia`. carol's `mentor` names alice's file, so the old
+    node has a dependent and block refuses to destroy it."""
+    parent = REFERRED_BY_PATH | {"manifests/people.py": people("block")}
+    child = parent | {
+        "people/alice.yaml": "id: alicia\n",
+        "people/carol.yaml": carol_after,
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+    ((subject, detail),) = blocked(cs)
+
+    assert subject == "alice"
+    assert "(carol)-[MENTOR]->(alice)" in detail
+    assert [warning.code for warning in compile_warnings(cs)] == ["REIDENTIFICATION"]
+
+
+def test_cascade_repoints_a_path_reference_to_a_rekeyed_file(tmp_path):
+    """The same edit under cascade: carol's reference follows alice's file to
+    its new key."""
+    parent = REFERRED_BY_PATH | {"manifests/people.py": people("cascade")}
+    child = parent | {"people/alice.yaml": "id: alicia\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert CreateEdge("carol", "MENTOR", "alicia") in cs
+    assert DeleteEdge("carol", "MENTOR", "alice") in cs
+    assert [warning.code for warning in compile_warnings(cs)] == ["REIDENTIFICATION"]
+
+
+def test_block_allows_rekeying_once_the_reference_is_dropped(tmp_path):
+    parent = REFERRED_BY_PATH | {"manifests/people.py": people("block")}
+    child = parent | {
+        "people/alice.yaml": "id: alicia\n",
+        "people/carol.yaml": "id: carol\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    assert DeleteNode("alice") in cs
+
+
+def test_block_gates_on_the_labels_the_target_rules_give(tmp_path):
+    """One commit renames the Team label to Squad and deletes a team that
+    alice still names. The reference is to a `teams` node under either label,
+    so the delete is refused."""
+    renamed = teams().replace('label = "Team"', 'label = "Squad"')
+    child = without(BASE, "teams/analytics.yaml") | {"manifests/teams.py": renamed}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+
+def test_a_key_reference_to_a_rekeyed_node_is_a_dependent(tmp_path):
+    """bob's `lead` names alice's KEY. Re-keying alice leaves that reference
+    pointing at nothing, which is what block exists to refuse."""
+    parent = {
+        "manifests/people.py": people("block"),
+        "manifests/teams.py": teams(),
+        "people/alice.yaml": "id: alice\n",
+        "people/bob.yaml": "id: bob\nlead: alice\n",
+    }
+    child = parent | {"people/alice.yaml": "id: alicia\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    ((subject, detail),) = blocked(compile_pair(repo, old, new))
+
+    assert subject == "alice"
+    assert "(bob)-[LED_BY]->(alice)" in detail

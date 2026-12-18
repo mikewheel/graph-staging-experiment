@@ -77,6 +77,22 @@ def as_bag(ops) -> list[str]:
     return sorted(json.dumps(op_to_dict(op), sort_keys=True) for op in ops)
 
 
+def compile_pair(repo, old, new) -> Changeset:
+    """Compile old -> new from the rebuilt state of `old`."""
+    prev = materialize(repo, old)
+
+    return compile_delta(prev, repo, old, new, git_delta(repo, old, new))
+
+
+def compile_and_check(repo, old, new) -> Changeset:
+    """Compile old -> new and assert the oracle invariant (SPEC §8)."""
+    prev = materialize(repo, old)
+    cs = compile_delta(prev, repo, old, new, git_delta(repo, old, new))
+    assert apply_changeset(prev, cs) == materialize(repo, new)
+
+    return cs
+
+
 # --- synthetic one-commit repos for input-discipline tests --------------------
 
 _SIG_TIME = 1_767_225_600  # the fixture's fixed epoch; determinism everywhere

@@ -17,7 +17,15 @@ from __future__ import annotations
 
 import pytest
 
-from graphstage import LedgerError, PlanUnappliable, StalePlanError, Snapshot, build_plan, materialize
+from graphstage import (
+    CompileFailed,
+    LedgerError,
+    PlanUnappliable,
+    Snapshot,
+    StalePlanError,
+    build_plan,
+    materialize,
+)
 from graphstage.db import apply_plan, init_ledger
 from tests.support.compiler_harness import PARENT
 from tests.support.fixture_repo import MAIN_LABELS
@@ -83,6 +91,15 @@ def test_init_refuses_a_second_ledger(db, fixture_repo):
     init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
     with pytest.raises(LedgerError):
         init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+
+def test_init_refuses_a_tree_that_does_not_compile(db, fixture_repo):
+    """B4-DUP holds two files with one key. The tree is compiled before the
+    database is touched, so nothing is written."""
+    with pytest.raises(CompileFailed):
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "B4-DUP"))
+
+    assert snapshot(db).is_empty
 
 
 # --- the database-level oracle ------------------------------------------------

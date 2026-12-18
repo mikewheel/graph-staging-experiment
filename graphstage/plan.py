@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from .errors import CompileFailed
 from .ops import (
     Changeset,
     CompileError,
@@ -63,15 +64,21 @@ def build_plan(repo, from_ref, to_ref) -> Plan:
 
 
 def build_init_plan(repo, ref) -> Plan:
-    """The cold-start plan: materialize(ref) emitted as creates, from_ref
-    None. What `gse apply --init` replays onto an empty database."""
-    from .compile import diff_snapshots, materialize
-    from .gitio import resolve_commit
+    """The cold-start plan: the whole tree at `ref` compiled from nothing,
+    from_ref None. What `gse apply --init` replays onto an empty database.
+    Raises CompileFailed for a tree that does not compile."""
+    from .compile import compile_delta
+    from .gitio import git_delta, resolve_commit
     from .model import Snapshot
 
     commit = resolve_commit(repo, ref)
-    snapshot = materialize(repo, commit)
-    return Plan(None, str(commit.id), diff_snapshots(Snapshot.empty(), snapshot))
+    changeset = compile_delta(Snapshot.empty(), repo, None, commit, git_delta(repo, None, commit))
+    errors = compile_errors(changeset)
+
+    if errors:
+        raise CompileFailed(tuple(errors))
+
+    return Plan(None, str(commit.id), changeset)
 
 
 def _sorted_dicts(ops) -> list[dict]:
