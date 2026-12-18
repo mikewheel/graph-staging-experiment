@@ -119,6 +119,11 @@ optimization, adopted only when profiling demands — with the oracle as the net
 - Non-scalar YAML values (lists/maps) → `CompileError PARSE_ERROR` in v0:
   scalars-only is a declared boundary (§1), enforced loudly rather than
   serialized silently.
+- A data file nests collections at most 100 deep and holds at most 1,000,000
+  keys and values, where each YAML alias counts as a copy of the value it
+  names. A file past either limit, or one with an alias inside the value it
+  names, is unreadable: `CompileError PARSE_ERROR` when a manifest claims it,
+  and `{}` to a predicate that reads it.
 
 ## 2. Manifests — deltas on top of manifest-spec
 
