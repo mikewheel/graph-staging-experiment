@@ -30,6 +30,9 @@ import yaml
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
 
+# One exists()/children() call a rule made, with the answer it got.
+TreeQuery = tuple[str, str, object]
+
 # Reserved names (SPEC §1.3): the compiler's own addressing scheme.
 RESERVED_PROP = "_key"
 RESERVED_LABELS = ("_Staged", "_StagingMeta")
@@ -75,24 +78,18 @@ class FileContext:
 
     def exists(self, path: str) -> bool:
         """Does any path (blob or directory) exist in this file's tree?"""
-        if self.tree is None:
-            return False
-        return path in self.tree.tree
+        answer = self.tree is not None and path in self.tree.tree
+        self._note("exists", path, answer)
+
+        return answer
 
     def children(self, path: str) -> list[str]:
         """Immediate child paths of a directory in this tree, sorted
-        (repo-relative; empty for a missing or non-directory path). For
-        folder-node mode later."""
-        if self.tree is None:
-            return []
-        try:
-            entry = self.tree.tree if path in ("", ".") else self.tree.tree[path]
-        except KeyError:
-            return []
-        if not hasattr(entry, "__iter__"):
-            return []
-        prefix = "" if path in ("", ".") else f"{path.rstrip('/')}/"
-        return sorted(f"{prefix}{child.name}" for child in entry)
+        (repo-relative; empty for a missing or non-directory path)."""
+        answer = self._children(path)
+        self._note("children", path, tuple(answer))
+
+        return answer
 
     def data(self) -> dict[str, Scalar]:
         """The file's fields: a flat mapping of str -> scalar, parsed once and
@@ -105,6 +102,52 @@ class FileContext:
             cached = _parse_data(self.path, self.text)
             object.__setattr__(self, "_data", cached)
         return cached
+
+    def _children(self, path: str) -> list[str]:
+        if self.tree is None:
+            return []
+
+        folder = path.strip("/")
+        at_root = folder in ("", ".")
+
+        try:
+            entry = self.tree.tree if at_root else self.tree.tree[folder]
+        except KeyError:
+            return []
+
+        if not hasattr(entry, "__iter__"):
+            return []
+
+        prefix = "" if at_root else f"{folder}/"
+
+        return sorted(f"{prefix}{child.name}" for child in entry)
+
+    def _note(self, kind: str, path: str, answer: object) -> None:
+        queries = self.__dict__.get("_queries")
+
+        if queries is None:
+            queries = []
+            object.__setattr__(self, "_queries", queries)
+
+        queries.append((kind, path, answer))
+
+
+def tree_queries(ctx: FileContext) -> tuple[TreeQuery, ...]:
+    """Every exists()/children() call made on this context, with its answer."""
+    return tuple(ctx.__dict__.get("_queries", ()))
+
+
+def same_answers(queries: Sequence[TreeQuery], tree: object) -> bool:
+    """Whether `tree` gives every recorded tree query the answer it got before."""
+    probe = FileContext("", "", tree=tree)
+
+    for kind, path, answer in queries:
+        now = probe.exists(path) if kind == "exists" else tuple(probe.children(path))
+
+        if now != answer:
+            return False
+
+    return True
 
 
 def _parse_data(path: str, text: str) -> dict[str, Scalar]:

@@ -36,7 +36,10 @@ from .manifest import (
     DEFAULT_IDENTITY,
     PATH_REF_RE,
     FileContext,
+    TreeQuery,
     canon,
+    same_answers,
+    tree_queries,
 )
 from .model import Edge, Key, NodeRecord, Snapshot
 from .ops import (
@@ -168,10 +171,11 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
 @dataclass(frozen=True)
 class _Evaluated:
     """One file of one tree, evaluated once: its facts (None when it is not a
-    node) and the problem that stopped it."""
+    node), the problem that stopped it, and the tree queries its rules made."""
 
     facts: FileFacts | None
     problem: CompileError | None
+    queries: tuple[TreeQuery, ...]
 
 
 class _EdgeResolver:
@@ -203,14 +207,14 @@ class _EdgeResolver:
 
     def _evaluate(self, path: str) -> _Evaluated:
         if not self.tree.has_data_file(path):
-            return _Evaluated(None, None)
+            return _Evaluated(None, None, ())
 
         ctx = FileContext(path, self.tree.read(path), tree=self.tree)
 
         try:
-            return _Evaluated(_facts_for(self.manifests, ctx), None)
+            return _Evaluated(_facts_for(self.manifests, ctx), None, tree_queries(ctx))
         except _FactProblem as problem:
-            return _Evaluated(None, problem.op)
+            return _Evaluated(None, problem.op, tree_queries(ctx))
 
     def rule_target_errors(self) -> list[CompileError]:
         """Every EdgeRule.target must name a known dataset (a module under
@@ -587,11 +591,17 @@ def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> C
     )
 
 
-def _rekey_warning(path: str, old_key: Key, new_key: Key) -> CompileWarning:
+def _rekey_warning(path: str, old_key: Key, new_key: Key, edited: bool) -> CompileWarning:
+    cause = (
+        "identity key edited in place"
+        if edited
+        else "identity key changed by a rule that reads the tree"
+    )
+
     return CompileWarning(
         "REIDENTIFICATION",
         path,
-        f"identity key edited in place: {old_key!r} -> {new_key!r}; the node keyed {old_key!r} "
+        f"{cause}: {old_key!r} -> {new_key!r}; the node keyed {old_key!r} "
         f"is destroyed and {new_key!r} created",
     )
 
@@ -694,7 +704,8 @@ def _rekeys_after_refresh(
             under_new_rules = None
 
         if under_new_rules is not None and under_new_rules.key == was.key:
-            warnings.append(_rekey_warning(was.path, was.key, now.key))
+            edited = old_text != new.resolver.tree.read(was.path)
+            warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
         else:
             by_rules.append((was, under_new_rules or now))
 
@@ -798,6 +809,33 @@ def _blocked_deletes_after_refresh(
     return errors
 
 
+def _moved_by_the_tree(
+    resolver: _EdgeResolver,
+    old_tree: TreeView,
+    data_paths: list[str],
+    delta_paths: set[str],
+) -> list[str]:
+    """Files outside the delta whose rules asked the tree a question that the
+    old tree answers differently.
+
+    A predicate that calls ctx.exists() or ctx.children() ties a file's
+    labels, key and node-ness to paths outside the file. Rules are pure, so a
+    file whose every query has the same answer in both trees evaluates the
+    same in both. The rest are compiled as if they had been modified."""
+    moved = []
+
+    for path in data_paths:
+        if path in delta_paths:
+            continue
+
+        queries = resolver.evaluate(path).queries
+
+        if queries and not same_answers(queries, old_tree):
+            moved.append(path)
+
+    return moved
+
+
 def _compile_incremental(
     prev: Snapshot, repo, old_ref, new_ref, delta: GitDelta
 ) -> Changeset:
@@ -812,10 +850,10 @@ def _compile_incremental(
 
     data_paths = new_tree.data_paths()
     delta_paths = {path for _, path in delta}
+    moved = _moved_by_the_tree(resolver, old_tree, data_paths, delta_paths)
     entries = [
-        (status, path)
-        for status, path in sorted(delta)
-        if is_data_path(path)
+        *((status, path, True) for status, path in sorted(delta) if is_data_path(path)),
+        *(("M", path, False) for path in moved),
     ]
 
     # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
@@ -826,7 +864,7 @@ def _compile_incremental(
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
 
-    for status, path in entries:
+    for status, path, edited in entries:
         old_facts = new_facts = None
 
         if status in ("M", "D"):
@@ -860,7 +898,7 @@ def _compile_incremental(
                 new_claimants.setdefault(new_facts.key, []).append(new_facts)
 
         if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
-            warnings.append(_rekey_warning(path, old_facts.key, new_facts.key))
+            warnings.append(_rekey_warning(path, old_facts.key, new_facts.key, edited))
 
     # --- duplicate keys (B4): the silent dict merge, made loud ---------------
     new_side: dict[Key, FileFacts] = {}
@@ -939,8 +977,10 @@ def _compile_incremental(
     diffed against prev, the same as for an arriving node. That costs O(state)
     per compile.
     """
+    reconciled = delta_paths | set(moved)
+
     for path in data_paths:
-        if path in delta_paths:
+        if path in reconciled:
             continue
 
         facts = resolver.facts_at(path)
