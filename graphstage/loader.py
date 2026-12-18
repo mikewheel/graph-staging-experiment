@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import pygit2
 
 from .errors import ManifestLoadError
-from .gitio import TreeView
+from .gitio import MANIFEST_DIR, TreeView
 from .manifest import (
     IDENTIFIER_RE,
     EdgeRule,
@@ -30,6 +30,10 @@ from .manifest import (
     PathIdentity,
 )
 from .text import is_unicode, printable
+
+
+# How error messages name what a tree holds at a path.
+_ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
 
 
 @dataclass(frozen=True)
@@ -55,9 +59,28 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     """
     tree = ref if isinstance(ref, TreeView) else TreeView(repo, ref)
     loaded: list[LoadedManifest] = []
+    root = tree.kind(MANIFEST_DIR.rstrip("/"))
+
+    if root not in (None, "folder"):
+        """
+        Without this check the commit would compile as one with no rules,
+        and the plan would delete every node.
+        """
+        raise ManifestLoadError(
+            MANIFEST_DIR.rstrip("/"),
+            f"is {_ENTRY[root]} in this commit; rules are read from a folder of "
+            "regular files, and links and submodules are not followed",
+        )
+
     for path, source in tree.manifest_sources():
         if not is_unicode(path):
             raise ManifestLoadError(printable(path), "the file's name is not valid UTF-8")
+
+        if tree.kind(path) != "file":
+            raise ManifestLoadError(
+                path,
+                f"is {_ENTRY[tree.kind(path)]}; links and submodules are not followed",
+            )
 
         if not is_unicode(source):
             raise ManifestLoadError(path, "not valid UTF-8")

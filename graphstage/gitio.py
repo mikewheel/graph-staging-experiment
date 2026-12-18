@@ -104,6 +104,22 @@ class TreeView:
         """Every candidate data-file path, sorted."""
         return [p for p in tree_paths(self.repo, self.tree) if is_data_path(p)]
 
+    def kind(self, path: str) -> str | None:
+        """What this tree holds at `path`: "file", "link" (a symbolic link),
+        "folder", "submodule", or None for nothing."""
+        if path not in self.tree:
+            return None
+
+        entry = self.tree[path]
+
+        if entry.type_str == "tree":
+            return "folder"
+
+        if entry.type_str == "commit":
+            return "submodule"
+
+        return "link" if entry.filemode == pygit2.enums.FileMode.LINK else "file"
+
     def has_data_file(self, path: str) -> bool:
         """Existence-gate for auto-hydration: is this exact path a candidate
         data file in THIS tree? (One tree lookup; no walk.)"""

@@ -93,6 +93,59 @@ def compile_and_check(repo, old, new) -> Changeset:
     return cs
 
 
+# --- trees written byte by byte ------------------------------------------------
+
+LINK, SUBMODULE = b"120000", b"160000"
+
+
+def raw_tree(repo, entries: dict[bytes, object]) -> pygit2.Oid:
+    """A tree holding what TreeBuilder will not write: names that are not
+    UTF-8, symbolic links and submodules.
+
+    A value is a dict (a folder), bytes (a file's content), `(LINK, target)`
+    or `(SUBMODULE, twenty_byte_commit_id)`."""
+    records = []
+
+    for name, value in entries.items():
+        if isinstance(value, dict):
+            records.append((name + b"/", b"40000", name, raw_tree(repo, value).raw))
+        elif isinstance(value, tuple) and value[0] == SUBMODULE:
+            records.append((name, SUBMODULE, name, value[1]))
+        elif isinstance(value, tuple):
+            records.append((name, value[0], name, repo.create_blob(value[1]).raw))
+        else:
+            records.append((name, b"100644", name, repo.create_blob(value).raw))
+
+    # Git sorts a folder as if its name ended in a slash.
+    body = b"".join(mode + b" " + name + b"\0" + raw for _, mode, name, raw in sorted(records))
+
+    return repo.write(pygit2.enums.ObjectType.TREE, body)
+
+
+def raw_repo(dest, entries: dict[bytes, object], *, parent_files: dict[str, str] | None = None):
+    """`mini_repo` for a head commit whose tree is given as `raw_tree`
+    entries. Returns (repo, old_oid_or_None, new_oid)."""
+    repo = pygit2.init_repository(str(dest), initial_head="main")
+    sig = pygit2.Signature("mini", "mini@graph-staging.local", _SIG_TIME, 0)
+    old_oid = None
+
+    if parent_files is not None:
+        old_tree = _tree_from_snapshot(repo, parent_files)
+        old_oid = repo.create_commit(None, sig, sig, "parent", old_tree, [])
+
+    new_sig = pygit2.Signature("mini", "mini@graph-staging.local", _SIG_TIME + 60, 0)
+    new_oid = repo.create_commit(
+        "refs/heads/main",
+        new_sig,
+        new_sig,
+        "head",
+        raw_tree(repo, entries),
+        [old_oid] if old_oid else [],
+    )
+
+    return repo, old_oid, new_oid
+
+
 # --- synthetic one-commit repos for input-discipline tests --------------------
 
 _SIG_TIME = 1_767_225_600  # the fixture's fixed epoch; determinism everywhere

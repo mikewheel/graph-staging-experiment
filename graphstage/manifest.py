@@ -293,11 +293,17 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
     str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
     content, a non-mapping top level, repeated or empty or non-string field
     names, non-scalar values (lists/maps/null), integers outside 64 bits,
-    non-finite floats, the reserved `_key` field, and a file name, field name
-    or string that is not valid Unicode all raise DataFileError, and the
-    compile reports PARSE_ERROR for the file."""
+    non-finite floats, the reserved `_key` field, a symbolic link, and a file
+    name, field name or string that is not valid Unicode all raise
+    DataFileError, and the compile reports PARSE_ERROR for the file."""
     if not is_unicode(ctx.path):
         raise DataFileError(printable(ctx.path), "the file's name is not valid UTF-8")
+
+    if ctx.tree is not None and ctx.tree.kind(ctx.path) == "link":
+        raise DataFileError(
+            ctx.path,
+            "is a symbolic link; data is read from regular files, and links are not followed",
+        )
 
     parsed = ctx._parsed()
 
