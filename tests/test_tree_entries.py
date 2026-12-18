@@ -241,6 +241,26 @@ def test_an_object_missing_from_the_repository_is_named(tmp_path, path, named):
     assert "partial clone" in str(failure.value)
 
 
+@pytest.mark.parametrize("left", [b"", b"not a git object"], ids=["empty", "overwritten"])
+@pytest.mark.parametrize("path", ["things/a.yaml", "manifests/things.py", "things"])
+def test_a_damaged_object_is_named(tmp_path, path, left):
+    """A crash or a full disk can leave an object file empty or half written.
+    Reading it ended in a traceback from the git library."""
+    child = PARENT | {"things/a.yaml": "id: a\nsize: 3\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=PARENT)
+    oid = str(repo[old].tree[path].id)
+    stored = Path(repo.path) / "objects" / oid[:2] / oid[2:]
+    stored.chmod(0o644)
+    stored.write_bytes(left)
+    repo = pygit2.Repository(repo.path)
+
+    with pytest.raises(MissingObjectError) as failure:
+        build_plan(repo, str(old), str(new))
+
+    assert f"{path}{'/' if path == 'things' else ''}: git object {oid} cannot be read" in str(failure.value)
+    assert "git fsck" in str(failure.value)
+
+
 def test_a_tree_view_lists_its_tree_once(tmp_path, monkeypatch):
     """Every read is answered from one listing of the tree. Asking git for a
     path at a time costs a parse of the folder per file in it."""

@@ -45,6 +45,11 @@ def _stored(
         raise MissingObjectError(
             f"{path}: git object {oid} is not in this repository. {_PARTIAL_CLONE}"
         ) from exc
+    except pygit2.GitError as exc:
+        raise MissingObjectError(
+            f"{path}: git object {oid} cannot be read ({exc}). The repository's object "
+            "store is damaged, and `git fsck` lists what is."
+        ) from exc
 
 
 def _tree_of(commit: pygit2.Commit) -> pygit2.Tree:
