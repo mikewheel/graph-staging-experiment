@@ -1122,12 +1122,19 @@ def _claiming(
     path: str,
     tree: TreeView,
 ) -> tuple[LoadedManifest, ...]:
-    """The manifests that accept a file of another commit's tree. Rules that
-    raise on such a file were not written for it, and do not claim it."""
-    try:
-        return _matching(manifests, FileContext(path, tree.read(path), tree=tree))
-    except ManifestLoadError:
-        return ()
+    """The manifests that accept a file of another commit's tree. A rule that
+    raises on such a file was not written for it and does not claim it. The
+    others are still asked."""
+    ctx = FileContext(path, tree.read(path), tree=tree)
+    claimed: list[LoadedManifest] = []
+
+    for lm in manifests:
+        try:
+            claimed.extend(_matching((lm,), ctx))
+        except ManifestLoadError:
+            continue
+
+    return tuple(claimed)
 
 
 def _blocked_deletes_after_refresh(

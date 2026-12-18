@@ -627,3 +627,44 @@ def test_a_first_reference_holds_the_node_when_a_dependent_goes_with_it(
     assert subject == "analytics"
     assert "(bob)-[MEMBER_OF]->(analytics)" in detail
 
+
+AUDITED = '''\
+from graphstage import NodeManifest
+
+
+class Audited(NodeManifest):
+    label = "Audited"
+    on_delete = "cascade"
+
+    def matches(self, ctx):
+        return ctx.data()["schema"] >= 2
+'''
+
+
+@pytest.mark.parametrize("policy", ["cascade", "block"])
+def test_a_rule_that_cannot_read_the_old_file_leaves_the_others_their_claim(
+    tmp_path,
+    policy,
+):
+    """Teams changes its policy in the commit that deletes the team file. A
+    second manifest added there raises on that file, which has no `schema`.
+    Teams still claims the file, so its policy at the target commit decides."""
+    before = "block" if policy == "cascade" else "cascade"
+    parent = BASE | {
+        "manifests/teams.py": teams(before),
+        "people/alice.yaml": "id: alice\nschema: 2\nteam: analytics\n",
+    }
+    child = without(parent, "teams/analytics.yaml") | {
+        "manifests/teams.py": teams(policy),
+        "manifests/audited.py": AUDITED,
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+
+    if policy == "block":
+        assert [subject for subject, _ in blocked(cs)] == ["analytics"]
+    else:
+        assert compile_errors(cs) == []
+        assert DeleteNode("analytics") in cs
+
