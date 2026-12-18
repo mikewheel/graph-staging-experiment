@@ -98,6 +98,12 @@ class UnknownRefError(GraphStageError):
     """A git ref given to the compiler names no commit in the repository."""
 
 
+class MissingObjectError(GraphStageError):
+    """A git object the compile needs is not in the repository's object
+    store, as in a partial clone. The compiler reads what is on disk and
+    does not fetch."""
+
+
 class PlanFormatError(GraphStageError, ValueError):
     """A plan file is not JSON, or is not a plan this version can read."""
 

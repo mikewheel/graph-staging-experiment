@@ -1,23 +1,30 @@
-"""Symbolic links and submodules in the tree being compiled.
+"""Trees the compiler cannot read as plain files: symbolic links, submodules,
+and objects a partial clone left out.
 
-The compiler reads the regular files of one commit. It does not follow a
-link or enter a submodule, and it says so wherever reading the entry as a
-file would change the graph.
+The compiler reads the regular files of one commit from the object store on
+disk. It does not follow a link, enter a submodule or fetch, and it says so
+wherever going on would change the graph.
 """
 
 from __future__ import annotations
 
 import pytest
 
+from pathlib import Path
+
+import pygit2
+
 from graphstage import (
     CompileFailed,
+    MissingObjectError,
+    build_plan,
     compile_delta,
     compile_errors,
     git_delta,
     materialize,
     state_ops,
 )
-from tests.support.compiler_harness import LINK, SUBMODULE, raw_repo
+from tests.support.compiler_harness import LINK, SUBMODULE, mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -128,3 +135,35 @@ def test_links_and_submodules_no_manifest_claims_are_ignored(tmp_path):
 
     assert cs == []
     assert set(materialize(repo, new).nodes) == {"a", "b"}
+
+
+def without(repo, *objects: pygit2.Oid) -> pygit2.Repository:
+    """The repository reopened after removing loose objects from its store,
+    which is how a partial clone looks to a reader that does not fetch."""
+    for oid in objects:
+        (Path(repo.path) / "objects" / str(oid)[:2] / str(oid)[2:]).unlink()
+
+    return pygit2.Repository(repo.path)
+
+
+@pytest.mark.parametrize(
+    "path, named",
+    [
+        ("things/a.yaml", "things/a.yaml: git object"),
+        ("manifests/things.py", "manifests/things.py: git object"),
+        ("things", "things/: git object"),
+        ("", "its tree is not in this repository"),
+    ],
+)
+def test_an_object_missing_from_the_repository_is_named(tmp_path, path, named):
+    """A blobless clone has the old commit's trees and none of its files."""
+    child = PARENT | {"things/a.yaml": "id: a\nsize: 3\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=PARENT)
+    old_tree = repo[old].tree
+    repo = without(repo, old_tree[path].id if path else old_tree.id)
+
+    with pytest.raises(MissingObjectError) as failure:
+        build_plan(repo, str(old), str(new))
+
+    assert named in str(failure.value)
+    assert "partial clone" in str(failure.value)

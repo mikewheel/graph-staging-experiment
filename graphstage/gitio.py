@@ -19,12 +19,36 @@ from typing import Literal
 
 import pygit2
 
-from .errors import UnknownRefError
+from .errors import MissingObjectError, UnknownRefError
 
 DATA_SUFFIXES = (".yaml", ".yml", ".json")
 MANIFEST_DIR = "manifests/"
 
 GitDelta = list[tuple[Literal["A", "M", "D"], str]]
+
+_PARTIAL_CLONE = (
+    "A partial clone (--filter) leaves objects out, and the compiler reads only "
+    "what is on disk: compile in a full clone."
+)
+
+
+def _stored(repo: pygit2.Repository, oid: pygit2.Oid, path: str) -> pygit2.Object:
+    """The object `oid`, which the tree holds at `path`."""
+    try:
+        return repo[oid]
+    except KeyError as exc:
+        raise MissingObjectError(
+            f"{path}: git object {oid} is not in this repository. {_PARTIAL_CLONE}"
+        ) from exc
+
+
+def _tree_of(commit: pygit2.Commit) -> pygit2.Tree:
+    try:
+        return commit.tree
+    except (KeyError, pygit2.GitError) as exc:
+        raise MissingObjectError(
+            f"commit {str(commit.id)[:7]}: its tree is not in this repository. {_PARTIAL_CLONE}"
+        ) from exc
 
 
 def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
@@ -58,7 +82,7 @@ def tree_paths(repo: pygit2.Repository, tree: pygit2.Tree) -> list[str]:
         for entry in node:
             path = f"{prefix}{entry.name}"
             if entry.type_str == "tree":
-                walk(repo[entry.id], f"{path}/")
+                walk(_stored(repo, entry.id, f"{path}/"), f"{path}/")
             else:
                 out.append(path)
 
@@ -75,7 +99,7 @@ def read_blob(repo: pygit2.Repository, tree: pygit2.Tree, path: str) -> str | No
         return None
     # Bytes that are not UTF-8 survive as surrogates, so the read never
     # raises; the parser reports such a file as PARSE_ERROR.
-    return repo[entry.id].data.decode("utf-8", "surrogateescape")
+    return _stored(repo, entry.id, path).data.decode("utf-8", "surrogateescape")
 
 
 class TreeView:
@@ -85,7 +109,7 @@ class TreeView:
     def __init__(self, repo: pygit2.Repository, ref):
         self.repo = repo
         self.commit = resolve_commit(repo, ref)
-        self.tree = self.commit.tree
+        self.tree = _tree_of(self.commit)
 
     @property
     def sha(self) -> str:
@@ -137,12 +161,19 @@ def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
     commit against the empty tree the wrong way round reports everything as
     deleted).
     """
-    new_commit = resolve_commit(repo, new_ref)
-    if old_ref is None:
-        diff = new_commit.tree.diff_to_tree(swap=True)
-    else:
-        old_commit = resolve_commit(repo, old_ref)
-        diff = repo.diff(old_commit.tree, new_commit.tree)
+    new_tree = _tree_of(resolve_commit(repo, new_ref))
+    old_tree = None if old_ref is None else _tree_of(resolve_commit(repo, old_ref))
+
+    try:
+        if old_tree is None:
+            diff = new_tree.diff_to_tree(swap=True)
+        else:
+            diff = repo.diff(old_tree, new_tree)
+    except (KeyError, pygit2.GitError) as exc:
+        raise MissingObjectError(
+            f"cannot compare the two commits ({exc}). {_PARTIAL_CLONE}"
+        ) from exc
+
     # NEVER diff.find_similar(): the compiler must see renames as D+A.
 
     out: GitDelta = []
