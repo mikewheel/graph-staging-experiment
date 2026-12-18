@@ -96,6 +96,82 @@ def test_text_that_is_not_a_plan_is_refused_as_such(text, problem):
         plan_from_json(text)
 
 
+def plan_text(**changes) -> str:
+    """A well-formed plan file with the given top-level fields replaced."""
+    payload = {
+        "graphstage_plan": 1,
+        "from_ref": "1" * 40,
+        "to_ref": "2" * 40,
+        "ops": [],
+        "pending": [],
+        "warnings": [],
+        "errors": [],
+        "statements": [],
+    }
+
+    return json.dumps({**payload, **changes})
+
+
+@pytest.mark.parametrize(
+    "changes, problem",
+    [
+        ({"to_ref": None}, "'to_ref' must be a full commit id"),
+        ({"to_ref": 7}, "'to_ref' must be a full commit id"),
+        ({"to_ref": ["2" * 40]}, "'to_ref' must be a full commit id"),
+        ({"to_ref": "main"}, "'to_ref' must be a full commit id"),
+        ({"to_ref": "2" * 40 + "\n"}, "'to_ref' must be a full commit id"),
+        ({"from_ref": 5}, "'from_ref' must be a full commit id or null"),
+        ({"from_ref": ""}, "'from_ref' must be a full commit id or null"),
+        ({"errors": {}}, "'errors' must be a list"),
+        ({"ops": ["DeleteNode"]}, "unknown op: 'DeleteNode'"),
+        ({"ops": [{"op": ["DeleteNode"], "key": "k"}]}, "unknown op"),
+        (
+            {"ops": [{"op": "CreateNode", "key": "k", "labels": "Thing", "props": {}}]},
+            "CreateNode.labels must be a list of strings, not 'Thing'",
+        ),
+        (
+            {"ops": [{"op": "CreateNode", "key": ["k"], "labels": [], "props": {}}]},
+            "CreateNode.key must be a string",
+        ),
+        ({"ops": [{"op": "DeleteNode", "key": 5}]}, "DeleteNode.key must be a string, not 5"),
+        (
+            {"ops": [{"op": "CreateNode", "key": "k", "labels": [], "props": {"a": None}}]},
+            "CreateNode.props must be an object of strings, numbers and booleans",
+        ),
+        (
+            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": [1]}, "unset": []}]},
+            "SetProps.set must be an object of strings, numbers and booleans",
+        ),
+        (
+            {"ops": [{"op": "SetProps", "key": "k", "set": {}, "unset": "a"}]},
+            "SetProps.unset must be a list of strings",
+        ),
+        (
+            {"ops": [{"op": "CreateEdge", "src": "a", "type": 1, "dst": "b"}]},
+            "CreateEdge.type must be a string",
+        ),
+        (
+            {"errors": [{"op": "CompileError", "code": "X", "subject": None, "detail": ""}]},
+            "CompileError.subject must be a string",
+        ),
+    ],
+)
+def test_a_plan_with_a_field_of_the_wrong_type_is_refused(changes, problem):
+    with pytest.raises(PlanFormatError) as refused:
+        plan_from_json(plan_text(**changes))
+
+    assert str(refused.value).startswith("malformed plan: ")
+    assert problem in str(refused.value)
+
+
+def test_a_well_formed_plan_text_is_read(tmp_path):
+    cold_start = plan_from_json(plan_text(from_ref=None))
+    sha256_repo = plan_from_json(plan_text(from_ref="a" * 64, to_ref="b" * 64))
+
+    assert (cold_start.from_ref, cold_start.to_ref) == (None, "2" * 40)
+    assert (sha256_repo.from_ref, sha256_repo.to_ref) == ("a" * 64, "b" * 64)
+
+
 def test_plans_are_byte_identical_across_independent_rebuilds(tmp_path):
     """Two fresh fixture builds in different directories -> the same SHAs
     (pinned elsewhere) -> byte-identical serialized plans. No dict/set
@@ -316,6 +392,18 @@ def test_cli_apply_reports_a_plan_file_it_cannot_use(tmp_path):
     assert_plain_failure(run_gse("apply", str(missing), env=NO_DATABASE), f"cannot read {missing}")
     assert_plain_failure(run_gse("apply", str(not_json), env=NO_DATABASE), "not JSON")
     assert_plain_failure(run_gse("apply", str(not_a_plan), env=NO_DATABASE), "not a graphstage plan")
+
+
+def test_cli_apply_refuses_a_plan_that_would_blank_the_ledger(tmp_path):
+    """Refused while the file is read, before any connection is made."""
+    pytest.importorskip("neo4j")
+    no_target = tmp_path / "plan.json"
+    no_target.write_text(plan_text(to_ref=None))
+
+    assert_plain_failure(
+        run_gse("apply", str(no_target), env=NO_DATABASE),
+        "malformed plan: 'to_ref' must be a full commit id, not None",
+    )
 
 
 def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):

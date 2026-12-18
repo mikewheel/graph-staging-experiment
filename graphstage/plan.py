@@ -10,6 +10,7 @@ file pins the IR *and* the §6 harness contract at once.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 from .errors import CompileFailed, PlanFormatError
@@ -114,7 +115,7 @@ def plan_from_json(text: str) -> Plan:
     """Rebuild a Plan from its wire form. Statements are not read back —
     apply re-emits from the ops, and emission is deterministic, so the two
     are the same text by construction. Raises PlanFormatError for text that
-    is not a plan."""
+    is not a plan, including a plan with a field of the wrong type."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -125,15 +126,38 @@ def plan_from_json(text: str) -> Plan:
     if not isinstance(payload, dict) or payload.get("graphstage_plan") != PLAN_FORMAT:
         raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {text[:80]!r}")
 
-    try:
-        changeset: Changeset = [op_from_dict(d) for d in payload["ops"]]
+    changeset: Changeset = []
 
-        for section in ("warnings", "errors", "pending"):
+    try:
+        for section in ("ops", "warnings", "errors", "pending"):
+            if not isinstance(payload[section], list):
+                raise ValueError(f"{section!r} must be a list")
+
             changeset.extend(op_from_dict(d) for d in payload[section])
 
-        return Plan(payload["from_ref"], payload["to_ref"], changeset)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise PlanFormatError(f"malformed plan: {type(exc).__name__}: {exc}") from exc
+        from_ref, to_ref = payload["from_ref"], payload["to_ref"]
+    except KeyError as exc:
+        raise PlanFormatError(f"malformed plan: it has no {exc.args[0]!r}") from exc
+    except ValueError as exc:
+        raise PlanFormatError(f"malformed plan: {exc}") from exc
+
+    """
+    Apply writes to_ref to the ledger as it stands, so a null there would
+    leave the ledger with no ref and no command able to move it.
+    """
+    if not _is_commit_id(to_ref):
+        raise PlanFormatError(f"malformed plan: 'to_ref' must be a full commit id, not {to_ref!r:.60}")
+
+    if from_ref is not None and not _is_commit_id(from_ref):
+        raise PlanFormatError(
+            f"malformed plan: 'from_ref' must be a full commit id or null, not {from_ref!r:.60}"
+        )
+
+    return Plan(from_ref, to_ref, changeset)
+
+
+def _is_commit_id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
 
 
 def describe_op(op) -> str:
