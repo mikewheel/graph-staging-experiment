@@ -47,10 +47,21 @@ RESERVED_LABELS = ("_Staged", "_StagingMeta")
 # get interpolated into emitted text must match this.
 IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
-# Auto-hydration candidates (manifest-spec §5): a relative path-like string
-# ending in a data-file extension. Looked up against the tree, never the
-# filesystem, so a weird value simply fails to resolve and stays inert.
-PATH_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*\.(?:ya?ml|json)$")
+"""
+Auto-hydration candidates (manifest-spec §5): a string shaped like the path
+of a data file in a git tree. The lookup against the tree decides whether it
+is a reference, so this only spares the lookup for strings no tree can hold.
+"""
+PATH_REF_RE = re.compile(r"[^/\x00]+(?:/[^/\x00]+)*\.(?:ya?ml|json)")
+
+
+def is_path_reference(value: str) -> bool:
+    """Whether a string could be the path of a data file in a tree: relative,
+    ending in a data-file extension, with no empty, `.` or `..` segment."""
+    if PATH_REF_RE.fullmatch(value) is None:
+        return False
+
+    return not any(segment in (".", "..") for segment in value.split("/"))
 
 
 def canon(field: str) -> str:

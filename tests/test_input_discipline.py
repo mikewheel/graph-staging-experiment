@@ -691,6 +691,70 @@ def test_global_keys_do_not_cross_stitch_types(tmp_path):
     assert snap.edges == frozenset()  # no cross-type stitch, ever
 
 
+# Every data file is a node, keyed by its path.
+EVERYTHING_PY = '''\
+from graphstage import NodeManifest
+
+
+class Everything(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return True
+'''
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "things/zoë.yaml",
+        "things/日本.yml",
+        ".archive/old.yaml",
+        "things/Mary Ann.json",
+        "things/v1.2/part-7.yaml",
+    ],
+)
+def test_a_path_reference_resolves_whatever_the_path_is_made_of(tmp_path, target):
+    """A string equal to the path of a node's file is an edge to that node."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/everything.py": EVERYTHING_PY,
+            "a.yaml": f"buddy: {json.dumps(target, ensure_ascii=False)}\n",
+            target: "{}\n",
+        },
+    )
+
+    assert materialize(repo, head).edges == frozenset({("a.yaml", "BUDDY", target)})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "./things/b.yaml",
+        "things//b.yaml",
+        "things/../things/b.yaml",
+        "/things/b.yaml",
+        "things/b.yaml/",
+        "see things/b.yaml for details",
+    ],
+)
+def test_a_string_that_is_not_exactly_a_tree_path_stays_a_property(tmp_path, value):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/everything.py": EVERYTHING_PY,
+            "a.yaml": f"buddy: {json.dumps(value)}\n",
+            "things/b.yaml": "{}\n",
+        },
+    )
+
+    snap = materialize(repo, head)
+
+    assert snap.edges == frozenset()
+    assert snap.nodes["a.yaml"].props == {"buddy": value}
+
+
 def test_auto_hydration_ignores_paths_that_are_not_nodes(tmp_path):
     """An auto-hydration candidate resolves only if the named path is a data
     file that IS a node in this tree. A path that exists but matches no

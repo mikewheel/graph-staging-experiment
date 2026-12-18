@@ -34,11 +34,11 @@ from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
 from .loader import LoadedManifest, load_manifests
 from .manifest import (
     DEFAULT_IDENTITY,
-    PATH_REF_RE,
     FileContext,
     TreeQuery,
     canon,
     file_props,
+    is_path_reference,
     same_answers,
     tree_queries,
 )
@@ -321,7 +321,7 @@ def _resolve_edges(
         if field_name in declared_fields:
             continue
         value = facts.props[field_name]
-        if not isinstance(value, str) or not PATH_REF_RE.match(value):
+        if not isinstance(value, str) or not is_path_reference(value):
             continue
         rel = canon(field_name)
         if not rel:
