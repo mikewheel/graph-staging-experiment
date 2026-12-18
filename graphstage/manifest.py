@@ -344,9 +344,16 @@ class FieldIdentity:
 
     def key(self, ctx: FileContext) -> str:
         data = ctx.data()
+
         if self.field not in data:
             raise MissingIdentityFieldError(self.field)
-        return str(data[self.field])
+
+        key = str(data[self.field])
+
+        if not key.strip():
+            raise MissingIdentityFieldError(self.field, "blank")
+
+        return key
 
     def describe(self) -> str:
         return f'FieldIdentity("{self.field}")'

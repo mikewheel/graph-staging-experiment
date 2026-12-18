@@ -365,6 +365,27 @@ def test_a_manifest_whose_name_is_not_utf8_is_a_load_error(tmp_path):
     assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/caf\\udce9.py")
 
 
+@pytest.mark.parametrize(
+    "body, state",
+    [
+        ("name: A\n", "absent"),
+        ('id: ""\nname: A\n', "blank"),
+        ('id: "   "\nname: A\n', "blank"),
+    ],
+)
+def test_an_identity_field_with_no_value_is_refused(tmp_path, body, state):
+    """A blank id would key the node as an empty string, and every reference
+    left blank would resolve to it."""
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body}
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MISSING_IDENTITY_FIELD", "things/a.yaml")
+    assert f"field 'id' is {state} in the file" in error.detail
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,

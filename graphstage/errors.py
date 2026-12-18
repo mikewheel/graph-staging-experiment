@@ -39,12 +39,14 @@ class DataFileError(GraphStageError):
 
 
 class MissingIdentityFieldError(GraphStageError):
-    """FieldIdentity's field is absent from the file. Becomes CompileError
-    MISSING_IDENTITY_FIELD once the compile loop adds file/manifest context."""
+    """FieldIdentity's field is absent from the file, or blank. Becomes
+    CompileError MISSING_IDENTITY_FIELD once the compile loop adds
+    file/manifest context."""
 
-    def __init__(self, field: str):
-        super().__init__(f"identity field {field!r} is absent")
+    def __init__(self, field: str, state: str = "absent"):
+        super().__init__(f"identity field {field!r} is {state}")
         self.field = field
+        self.state = state
 
 
 class ManifestLoadError(GraphStageError):

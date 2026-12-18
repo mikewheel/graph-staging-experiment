@@ -165,7 +165,7 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                     "MISSING_IDENTITY_FIELD",
                     ctx.path,
                     f"{lm.qualname} proposes {strategy.describe()}, "
-                    f"but field {exc.field!r} is absent from the file",
+                    f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
         except Exception as exc:
@@ -173,8 +173,13 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                 lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
             ) from exc
 
-        if not isinstance(key, str):
-            raise _manifest_failure(lm, "identity.key()", f"returned {key!r}, and a key is a string", ctx)
+        if not isinstance(key, str) or not key.strip():
+            raise _manifest_failure(
+                lm,
+                "identity.key()",
+                f"returned {key!r}, and a key is a string that is not blank",
+                ctx,
+            )
 
         proposals.append((lm, key))
 
