@@ -130,6 +130,20 @@ def test_non_candidate_files_are_invisible(tmp_path):
     assert set(snap.nodes) == {"a"}
 
 
+def test_a_data_file_name_ends_with_its_extension(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+            "things/b.yaml\n": "id: b\n",
+            "things/c.yaml.bak": "id: c\n",
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
 def test_unmatched_candidate_is_silently_ignored(tmp_path):
     """A candidate matching ZERO manifests is silently ignored in v0 — not a
     node, not a warning."""

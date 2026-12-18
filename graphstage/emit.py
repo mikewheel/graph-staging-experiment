@@ -52,7 +52,7 @@ def _safe(name: str, kind: str) -> str:
     identifier, backtick-quoted (with backticks doubled, per openCypher)
     otherwise. Only the truly unrenderable — an empty name — is refused:
     legal data must never crash plan emission."""
-    if IDENTIFIER_RE.match(name):
+    if IDENTIFIER_RE.fullmatch(name):
         return name
     if not name:
         raise EmitError(f"cannot render an empty {kind} in Cypher text")

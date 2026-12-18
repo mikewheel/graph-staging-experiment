@@ -43,9 +43,11 @@ INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 RESERVED_PROP = "_key"
 RESERVED_LABELS = ("_Staged", "_StagingMeta")
 
-# Cypher-safe unquoted identifier — labels, edge types, property names that
-# get interpolated into emitted text must match this.
-IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+"""
+A Cypher-safe unquoted identifier. Labels and declared edge types must match
+it in full: `$` also matches before a trailing newline, so use `fullmatch`.
+"""
+IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 """
 Auto-hydration candidates (manifest-spec §5): a string shaped like the path
@@ -416,7 +418,7 @@ class EdgeRule:
                 f'EdgeRule(field={self.field!r}): on_missing must be "fail" or "defer", '
                 f"got {self.on_missing!r}"
             )
-        if not IDENTIFIER_RE.match(self.type):
+        if not IDENTIFIER_RE.fullmatch(self.type):
             raise ValueError(
                 f"EdgeRule(field={self.field!r}): type {self.type!r} is not a safe "
                 "relationship identifier"

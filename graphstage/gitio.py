@@ -2,10 +2,10 @@
 
 Two disciplines live here, both load-bearing:
 
-- Candidate discovery (SPEC §1.3): data files are tree paths matching
-  `\\.(ya?ml|json)$` outside manifests/. Everything else is invisible to the
-  compiler — no node, no error. A stray README cannot detonate a path-based
-  predicate.
+- Candidate discovery (SPEC §1.3): data files are tree paths ending in
+  `.yaml`, `.yml` or `.json` outside manifests/. Everything else is invisible
+  to the compiler — no node, no error. A stray README cannot detonate a
+  path-based predicate.
 
 - Raw deltas (SPEC §3): statuses old_ref -> new_ref with rename detection
   OFF — `find_similar()` is never called. Renames MUST arrive as D+A;
@@ -15,14 +15,13 @@ Two disciplines live here, both load-bearing:
 
 from __future__ import annotations
 
-import re
 from typing import Literal
 
 import pygit2
 
 from .errors import UnknownRefError
 
-DATA_FILE_RE = re.compile(r"\.(ya?ml|json)$")
+DATA_SUFFIXES = (".yaml", ".yml", ".json")
 MANIFEST_DIR = "manifests/"
 
 GitDelta = list[tuple[Literal["A", "M", "D"], str]]
@@ -44,7 +43,7 @@ def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
 
 
 def is_data_path(path: str) -> bool:
-    return bool(DATA_FILE_RE.search(path)) and not path.startswith(MANIFEST_DIR)
+    return path.endswith(DATA_SUFFIXES) and not path.startswith(MANIFEST_DIR)
 
 
 def is_manifest_path(path: str) -> bool:

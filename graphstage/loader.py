@@ -95,7 +95,7 @@ def _validated(path: str, cls: type[NodeManifest]) -> NodeManifest:
     name = cls.__name__
 
     label = getattr(cls, "label", None)
-    if not isinstance(label, str) or not IDENTIFIER_RE.match(label):
+    if not isinstance(label, str) or not IDENTIFIER_RE.fullmatch(label):
         raise ManifestLoadError(
             path,
             f"{name}.label must be a Cypher-safe identifier starting with a letter, "
