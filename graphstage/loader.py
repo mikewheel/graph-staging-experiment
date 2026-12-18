@@ -38,11 +38,17 @@ from .manifest import (
     NodeManifest,
     PathIdentity,
 )
-from .text import is_unicode, printable
+from .text import failure, is_unicode, printable, shown
 
 
 # How error messages name what a tree holds at a path.
 _ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
+
+"""
+What manifest code can raise that the compiler reports as MANIFEST_LOAD_ERROR.
+`sys.exit()` in a manifest would otherwise end the compile with its status.
+"""
+RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 
 
 @dataclass(frozen=True)
@@ -100,8 +106,8 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
 
         try:
             run = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>", checkout)
-        except Exception as exc:
-            raise ManifestLoadError(path, f"{type(exc).__name__}: {exc}") from exc
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, failure(exc)) from exc
 
         classes = _manifest_classes(path, run)
 
@@ -383,16 +389,14 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
     property is held to the same rules as a class attribute."""
     try:
         manifest = cls()
-    except Exception as exc:
-        raise ManifestLoadError(path, f"{name} could not be instantiated: {exc}") from exc
+    except RAISED_BY_RULES as exc:
+        raise ManifestLoadError(path, f"{name} could not be instantiated: {failure(exc)}") from exc
 
     def declared(attribute: str) -> object:
         try:
             return getattr(manifest, attribute, None)
-        except Exception as exc:
-            raise ManifestLoadError(
-                path, f"{name}.{attribute} raised {type(exc).__name__}: {exc}"
-            ) from exc
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, f"{name}.{attribute} raised {failure(exc)}") from exc
 
     label = declared("label")
 
@@ -400,7 +404,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
         raise ManifestLoadError(
             path,
             f"{name}.label must be a Cypher-safe identifier starting with a letter, "
-            f"got {label!r} (the leading-letter rule also keeps the reserved "
+            f"got {shown(label)} (the leading-letter rule also keeps the reserved "
             "_Staged/_StagingMeta namespace out of reach)",
         )
 
@@ -418,7 +422,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
 
     if not isinstance(on_delete, str) or on_delete not in ("block", "cascade"):
         raise ManifestLoadError(
-            path, f'{name}.on_delete must be "block" or "cascade", got {on_delete!r}'
+            path, f'{name}.on_delete must be "block" or "cascade", got {shown(on_delete)}'
         )
 
     edges = declared("edges")
@@ -430,7 +434,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
     if not is_a_sequence_of_rules:
         raise ManifestLoadError(
             path,
-            f"{name}.edges must be a list or tuple of EdgeRule instances, got {edges!r}",
+            f"{name}.edges must be a list or tuple of EdgeRule instances, got {shown(edges)}",
         )
 
     return manifest

@@ -433,6 +433,79 @@ def test_a_class_made_by_an_installed_factory_is_a_manifest(
     del sys.modules["rules_kit"]
 
 
+MUTE = '''\
+class Mute(Exception):
+    def __str__(self):
+        raise RuntimeError
+
+
+raise Mute
+'''
+
+
+@pytest.mark.parametrize(
+    "source, detail",
+    [
+        ("import sys\n\nsys.exit(3)\n", "SystemExit: 3"),
+        ("exit()\n", "SystemExit: None"),
+        ("raise GeneratorExit\n", "GeneratorExit"),
+        (MUTE, "Mute"),
+    ],
+    ids=["sys.exit(3)", "exit()", "GeneratorExit", "an exception with no text"],
+)
+def test_a_manifest_module_that_ends_the_process_is_a_load_error(
+    tmp_path,
+    source,
+    detail,
+):
+    """`sys.exit()` in a manifest used to end `gse plan` with that status and
+    no output: status 0 for a bare `exit()`."""
+    error = load_error(tmp_path, source)
+
+    assert error.detail == detail
+
+
+def test_a_predicate_that_ends_the_process_is_a_load_error(tmp_path):
+    matches = '    def matches(self, ctx):\n        raise SystemExit("giving up")'
+    error = load_error(tmp_path, PREDICATE.format(matches=matches))
+
+    assert "things.Things.matches() raised SystemExit: giving up (while reading things/a.yaml)" in error.detail
+
+
+ODD_VALUES = '''\
+from graphstage import EdgeRule, NodeManifest
+
+RULE = EdgeRule(field="part_of", type="PART_OF", target="things")
+
+
+class Things(NodeManifest):
+{body}
+'''
+
+
+@pytest.mark.parametrize(
+    "body, detail",
+    [
+        ("    label = object()", "got <object object> ("),
+        ('    label = "Thing"\n    edges = (rule for rule in [RULE])', "got <generator object Things.<genexpr>>"),
+        (
+            '    label = "Thing"\n\n    async def matches(self, ctx):\n        return True',
+            "returned <coroutine object Things.matches>, and",
+        ),
+        ('    label = "Thing"\n    edges = [object()] * 40', "got [<object object>, <object object>, <obj"),
+    ],
+    ids=["an object", "a generator", "a coroutine", "a long list"],
+)
+def test_an_error_detail_holds_no_memory_address(tmp_path, body, detail):
+    """A default `repr` carries the object's address, so the same commit gave
+    a different error on every run, and a different plan file."""
+    error = load_error(tmp_path, ODD_VALUES.format(body=body))
+
+    assert detail in error.detail
+    assert " at 0x" not in error.detail
+    assert len(error.detail) < 300
+
+
 FROM_A_FACTORY = '''\
 from graphstage import EdgeRule, FieldIdentity, NodeManifest
 

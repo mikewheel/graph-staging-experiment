@@ -32,7 +32,7 @@ from .errors import (
     PlanUnappliable,
 )
 from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
-from .loader import LoadedManifest, load_manifests
+from .loader import RAISED_BY_RULES, LoadedManifest, load_manifests
 from .manifest import (
     DEFAULT_IDENTITY,
     FileContext,
@@ -58,7 +58,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
 )
-from .text import printable
+from .text import failure, printable, shown
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -123,8 +123,8 @@ def _matching(
     for lm in manifests:
         try:
             accepted = lm.manifest.matches(ctx)
-        except Exception as exc:
-            raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "matches()", f"raised {failure(exc)}", ctx) from exc
 
         if not isinstance(accepted, bool):
             """
@@ -137,7 +137,7 @@ def _matching(
             raise _manifest_failure(
                 lm,
                 "matches()",
-                f"returned {accepted!r}, and it must return True or False",
+                f"returned {shown(accepted)}, and it must return True or False",
                 ctx,
             )
 
@@ -188,16 +188,14 @@ def _facts_for(
                     f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
-        except Exception as exc:
-            raise _manifest_failure(
-                lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
-            ) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "identity.key()", f"raised {failure(exc)}", ctx) from exc
 
         if not isinstance(key, str) or not key.strip():
             raise _manifest_failure(
                 lm,
                 "identity.key()",
-                f"returned {key!r}, and a key is a string that is not blank",
+                f"returned {shown(key)}, and a key is a string that is not blank",
                 ctx,
             )
 
@@ -1051,7 +1049,7 @@ def _key_by_strategies(
 
         try:
             keys.add(strategy.key(ctx))
-        except Exception:
+        except RAISED_BY_RULES:
             return None
 
     if not keys:
