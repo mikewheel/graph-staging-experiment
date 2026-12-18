@@ -199,14 +199,29 @@ def _parse(text: str) -> _Parsed:
     except UnicodeEncodeError:
         return _Parsed({}, "not valid UTF-8", ())
 
-    loader = _FieldLoader(text)
+    loader = None
 
     try:
+        loader = _FieldLoader(text)
         raw = loader.get_single_data()
     except yaml.YAMLError as exc:
         return _Parsed({}, f"unparseable YAML/JSON: {exc}", ())
+    except RecursionError:
+        return _Parsed({}, "nested too deeply to read", ())
+    except Exception as exc:
+        """
+        PyYAML builds each value as it reads it, and the constructors raise
+        errors of their own: ValueError for 2024-02-30 or a date-shaped part
+        number, KeyError for `!!bool maybe`.
+        """
+        return _Parsed(
+            {},
+            f"a value does not read as its YAML type ({exc}); quote it if it is text",
+            (),
+        )
     finally:
-        loader.dispose()
+        if loader is not None:
+            loader.dispose()
 
     if raw is None:
         return _Parsed({}, None, ())

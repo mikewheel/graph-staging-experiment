@@ -163,6 +163,32 @@ def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
     assert error.subject == "things/a.yaml"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "id: a\nshipped: 2024-02-30\n",        # no such day
+        "id: a\npart: 1234-56-78\n",           # a part number shaped like a date
+        "id: a\nat: 2016-12-31 23:59:60\n",    # a leap second
+        "id: a\nn: " + "9" * 5000 + "\n",      # past Python's limit for reading an integer
+        "id: a\nv: " + "[" * 500 + "]" * 500 + "\n",
+        "id: a\nn: !!int abc\n",
+        "id: a\nn: !!bool maybe\n",
+        "id: a\nnote: x\x7fy\n",              # a control character PyYAML refuses to read
+    ],
+)
+def test_a_value_pyyaml_cannot_build_is_a_parse_error(tmp_path, body):
+    """PyYAML raises ValueError, KeyError or RecursionError for these. Both
+    compilers report the file."""
+    files = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(tmp_path, files | {"things/a.yaml": body}, parent_files=files)
+
+    error = single_error(repo, new)
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert compile_errors(cs) == [error]
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,
@@ -207,6 +233,7 @@ def test_content_predicates_ignore_files_they_do_not_claim(tmp_path):
             ".github/workflows/ci.yml": WORKFLOW_YML,
             "deploy/k8s.yaml": "kind: Service\n---\nkind: Deployment\n",
             "notes/broken.yaml": "id: [unclosed\n",
+            "notes/release.yaml": "shipped: 2024-02-30\n",
             "package.json": '{"name": "x", "scripts": {"test": "pytest"}}\n',
         },
     )
