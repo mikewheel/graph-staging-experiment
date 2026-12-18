@@ -638,6 +638,9 @@ def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> C
 
 
 def _rekey_warning(path: str, old_key: Key, new_key: Key, edited: bool) -> CompileWarning:
+    """The warning for a file whose key moved. The tree is the cause when the
+    file's old content gets the new key in the new tree, and the file's own
+    edit otherwise."""
     cause = (
         "identity key edited in place"
         if edited
@@ -740,8 +743,9 @@ def _rekeys_after_refresh(
         if _rules_moved_the_key(was, now, old, new):
             by_rules.append((was, now))
         elif was.path == now.path:
-            edited = old_tree.read(was.path) != new_tree.read(was.path)
-            warnings.append(_rekey_warning(was.path, was.key, now.key, edited))
+            old_text = old_tree.read(was.path)
+            by_the_tree = _key_under(new.manifests, was.path, old_text, new_tree) == now.key
+            warnings.append(_rekey_warning(was.path, was.key, now.key, edited=not by_the_tree))
 
     return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
@@ -1029,8 +1033,8 @@ def _compile_incremental(
     delta_paths = {path for _, path in delta}
     moved = _moved_by_the_tree(resolver, old_tree, data_paths, delta_paths)
     entries = [
-        *((status, path, True) for status, path in sorted(delta) if is_data_path(path)),
-        *(("M", path, False) for path in moved),
+        *((status, path) for status, path in sorted(delta) if is_data_path(path)),
+        *(("M", path) for path in moved),
     ]
 
     # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
@@ -1041,7 +1045,7 @@ def _compile_incremental(
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
 
-    for status, path, edited in entries:
+    for status, path in entries:
         old_facts = new_facts = None
 
         if status in ("M", "D"):
@@ -1075,7 +1079,10 @@ def _compile_incremental(
                 new_claimants.setdefault(new_facts.key, []).append(new_facts)
 
         if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
-            warnings.append(_rekey_warning(path, old_facts.key, new_facts.key, edited))
+            by_the_tree = _key_under(manifests, path, old_text, new_tree) == new_facts.key
+            warnings.append(
+                _rekey_warning(path, old_facts.key, new_facts.key, edited=not by_the_tree)
+            )
 
     # --- duplicate keys (B4): the silent dict merge, made loud ---------------
     new_side: dict[Key, FileFacts] = {}

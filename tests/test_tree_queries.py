@@ -59,6 +59,9 @@ class Crowded(NodeManifest):
 '''
 
 
+BY_THE_TREE = "identity key changed by a rule that reads the tree"
+
+
 def gated(identity: bool = False) -> str:
     if not identity:
         return GATED.replace("{imports}", "").replace("{identity}", "")
@@ -146,7 +149,49 @@ def test_a_tree_query_can_change_the_key_of_a_file_outside_the_diff(tmp_path):
     (warning,) = compile_warnings(cs)
     assert warning.code == "REIDENTIFICATION"
     assert warning.subject == "things/x.yaml"
-    assert "'things/x.yaml' -> 'x'" in warning.detail
+    assert warning.detail.startswith(f"{BY_THE_TREE}: 'things/x.yaml' -> 'x'")
+
+
+@pytest.mark.parametrize("mode", ["incremental", "full-refresh"])
+def test_a_key_moved_by_the_tree_is_reported_as_such_when_the_file_is_edited_too(tmp_path, mode):
+    """The flag arrives and x gains a name in one commit. x's id is the same,
+    so the flag is what moved its key."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "manifests/gated.py": gated(identity=True),
+        "things/x.yaml": "id: x\n",
+    }
+    child = parent | {"flags/on.yaml": "id: on\n", "things/x.yaml": "id: x\nname: X\n"}
+
+    if mode == "full-refresh":
+        child |= {"manifests/things.py": THINGS + "\n# an unrelated edit\n"}
+
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (warning,) = compile_warnings(compile_and_check(repo, old, new))
+
+    assert warning.detail.startswith(f"{BY_THE_TREE}: 'things/x.yaml' -> 'x'")
+
+
+@pytest.mark.parametrize("mode", ["incremental", "full-refresh"])
+def test_a_key_moved_by_an_edit_is_reported_as_such_next_to_a_tree_query(tmp_path, mode):
+    """The flag is there at both commits, and x's id is edited."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "manifests/gated.py": gated(identity=True),
+        "flags/on.yaml": "id: on\n",
+        "things/x.yaml": "id: x\n",
+    }
+    child = parent | {"things/x.yaml": "id: x2\n"}
+
+    if mode == "full-refresh":
+        child |= {"manifests/things.py": THINGS + "\n# an unrelated edit\n"}
+
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (warning,) = compile_warnings(compile_and_check(repo, old, new))
+
+    assert warning.detail.startswith("identity key edited in place: 'x' -> 'x2'")
 
 
 def test_files_whose_answers_did_not_change_are_left_alone(tmp_path):
