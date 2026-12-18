@@ -188,7 +188,7 @@ def render_plan(plan: Plan) -> str:
     if pending:
         lines.append("Pending obligations (visible, not applied):")
         for p in pending:
-            lines.append(f"  ? ({p.src_key})-[{p.type}]->({p.dst_key_ref})  [target absent]")
+            lines.append(f"  ? ({p.src_key})-[{p.type}]->({p.dst_key_ref})  [unresolved]")
     warnings = compile_warnings(plan.changeset)
     if warnings:
         lines.append("Warnings:")

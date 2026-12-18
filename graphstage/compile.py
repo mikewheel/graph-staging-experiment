@@ -1158,7 +1158,9 @@ def _compile_incremental(
     vanished, re-keyed, or lost the gating label), or trip a fail policy.
     Labels do not identify the manifests that govern a node, so each untouched
     file is evaluated against the new tree and its whole outgoing edge set is
-    diffed against prev, the same as for an arriving node. That costs O(state)
+    diffed against prev, the same as for an arriving node. Its open
+    obligations are reported whether or not its edges changed, so a plan
+    lists every obligation open at the target commit. That costs O(state)
     per compile.
     """
     reconciled = delta_paths | set(moved)
@@ -1191,10 +1193,6 @@ def _compile_incremental(
 
         # A failing reference counts even when a second rule still yields the same edge.
         errors.extend(edge_errors)
-
-        if desired == previous:
-            continue  # the common case: nothing this delta did concerns this node
-
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, previous))
 

@@ -20,8 +20,10 @@ from graphstage import (
     CompileFailed,
     CreateEdge,
     DeleteEdge,
+    PendingEdge,
     Snapshot,
     apply_changeset,
+    build_plan,
     compile_delta,
     compile_errors,
     compile_warnings,
@@ -29,6 +31,7 @@ from graphstage import (
     materialize,
     pending_edges,
     plan_to_json,
+    render_plan,
     state_ops,
 )
 from tests.support.compiler_harness import compile_and_check, mini_repo
@@ -145,6 +148,28 @@ def test_declared_edge_drops_when_target_loses_the_gate_label(tmp_path):
         ("alice", "MEMBER_OF", "analytics")
     ]
     assert materialize(repo, new).edges == frozenset()
+
+
+def test_an_open_obligation_is_listed_by_every_plan_until_it_resolves(tmp_path):
+    """alice's team does not exist. Each later plan lists the obligation,
+    whether or not it touches alice, until the team arrives."""
+    rules = {
+        "manifests/people.py": PEOPLE_TEAM_RULE.replace("{on_missing}", "defer"),
+        "manifests/teams.py": TEAMS_PLAIN,
+    }
+    first = rules | {"people/alice.yaml": "id: alice\nteam: analytics\n"}
+    unrelated = first | {"people/bob.yaml": "id: bob\n"}
+    resolved = unrelated | {"teams/analytics.yaml": "id: analytics\n"}
+    open_obligation = [PendingEdge("alice", "MEMBER_OF", "analytics")]
+
+    repo, old, new = mini_repo(tmp_path / "unrelated", unrelated, parent_files=first)
+    assert pending_edges(compile_and_check(repo, old, new)) == open_obligation
+    assert "? (alice)-[MEMBER_OF]->(analytics)  [unresolved]" in render_plan(build_plan(repo, old, new))
+
+    repo, old, new = mini_repo(tmp_path / "resolved", resolved, parent_files=unrelated)
+    cs = compile_and_check(repo, old, new)
+    assert CreateEdge("alice", "MEMBER_OF", "analytics") in cs
+    assert pending_edges(cs) == []
 
 
 def test_untouched_fail_reference_errors_when_its_target_vacates(tmp_path):
