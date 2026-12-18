@@ -13,6 +13,7 @@ import pytest
 from graphstage import (
     AddLabel,
     CreateNode,
+    DeleteNode,
     build_init_plan,
     compile_errors,
     compile_warnings,
@@ -73,6 +74,22 @@ class Interns(NodeManifest):
     def matches(self, ctx):
         return "school" in ctx.data()
 '''
+
+# Things, optionally gated on a field that only files of the current format have.
+THINGS = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+    on_delete = "cascade"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/"){gate}
+'''
+
+READS_SCHEMA = ' and ctx.data()["schema"] >= 2'
 
 
 def people(identity: str | None = "id") -> str:
@@ -229,3 +246,20 @@ def test_a_manifest_with_no_identity_proposal_adds_labels_only(tmp_path):
     cs = compile_and_check(repo, old, new)
 
     assert cs == [AddLabel("alice", "Intern")]
+
+
+def test_rules_that_cannot_read_a_deleted_file_do_not_stop_the_plan(tmp_path):
+    """The new predicate reads `schema`, which the old-format file b never
+    had. The same commit deletes b, and every file left has the field."""
+    parent = {
+        "manifests/things.py": THINGS.replace("{gate}", ""),
+        "things/a.yaml": "id: a\nschema: 2\n",
+        "things/b.yaml": "id: b\n",
+    }
+    child = {
+        "manifests/things.py": THINGS.replace("{gate}", READS_SCHEMA),
+        "things/a.yaml": "id: a\nschema: 2\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    assert compile_and_check(repo, old, new) == [DeleteNode("b")]

@@ -730,7 +730,7 @@ def _rekeys_after_refresh(
                 new.manifests,
                 FileContext(was.path, old_text, tree=old_tree),
             )
-        except _FactProblem:
+        except (_FactProblem, ManifestLoadError):
             under_new_rules = None
 
         if under_new_rules is not None and under_new_rules.key == was.key:
@@ -793,6 +793,19 @@ def _changed_modules(was: FileFacts, now: FileFacts) -> str:
     return ", ".join(modules) or MANIFEST_DIR
 
 
+def _claiming(
+    manifests: tuple[LoadedManifest, ...],
+    path: str,
+    tree: TreeView,
+) -> tuple[LoadedManifest, ...]:
+    """The manifests that accept a file of another commit's tree. Rules that
+    raise on such a file were not written for it, and do not claim it."""
+    try:
+        return _matching(manifests, FileContext(path, tree.read(path), tree=tree))
+    except ManifestLoadError:
+        return ()
+
+
 def _blocked_deletes_after_refresh(
     prev: Snapshot,
     old_facts: dict[Key, FileFacts],
@@ -804,13 +817,13 @@ def _blocked_deletes_after_refresh(
 
     The rules at the target commit decide (SPEC §4): they are run over the
     node's old file, and give both its policy and the labels a reference to
-    it is gated on. A file none of them claims keeps the labels and the
-    policy of the rules that last claimed it."""
+    it is gated on. A file none of them claims, or none of them can read,
+    keeps the labels and the policy of the rules that last claimed it."""
     restored: dict[Key, NodeRecord] = {}
     governing: dict[Key, tuple[LoadedManifest, ...]] = {}
     vacated: dict[str, Key] = {}
 
-    for key in prev.nodes.keys() - new.snapshot.nodes.keys():
+    for key in sorted(prev.nodes.keys() - new.snapshot.nodes.keys()):
         record = prev.nodes[key]
         was = old_facts.get(key)
 
@@ -818,8 +831,7 @@ def _blocked_deletes_after_refresh(
             restored[key], governing[key] = record, ()
             continue
 
-        ctx = FileContext(was.path, old_tree.read(was.path), tree=old_tree)
-        claimed = _matching(new.manifests, ctx)
+        claimed = _claiming(new.manifests, was.path, old_tree)
 
         if claimed:
             record = NodeRecord(frozenset(lm.manifest.label for lm in claimed), record.props)
