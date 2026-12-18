@@ -877,6 +877,29 @@ def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
     assert state_ops(cs) == []
 
 
+def test_a_predicate_that_raises_names_the_same_file_in_a_plan_and_a_rebuild(
+    tmp_path,
+):
+    """Two files make matches() raise, and the error names one of them: the
+    first in the tree, whichever of the two the change added."""
+    source = THINGS_PY.replace(
+        'return ctx.path.startswith("things/")',
+        'return ctx.data()["kind"] == "thing"',
+    )
+    parent = {
+        "manifests/things.py": source,
+        "things/a.yaml": "id: a\nkind: thing\n",
+        "things/m.yaml": "id: m\nkind: thing\n",
+    }
+    files = parent | {"things/a.yaml": "id: a\n", "things/z.yaml": "id: z\n"}
+    repo, old, new = mini_repo(tmp_path, files, parent_files=parent)
+
+    error = single_error(repo, new)
+
+    assert error.detail == "things.Things.matches() raised KeyError: 'kind' (while reading things/a.yaml)"
+    assert compile_errors(compile_pair(repo, old, new)) == [error]
+
+
 def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(
     tmp_path,
 ):

@@ -1229,16 +1229,17 @@ def _moved_by_the_tree(
     A predicate that calls ctx.exists() or ctx.children() ties a file's
     labels, key and node-ness to paths outside the file. Rules are pure, so a
     file whose every query has the same answer in both trees evaluates the
-    same in both. The rest are compiled as if they had been modified."""
+    same in both. The rest are compiled as if they had been modified.
+
+    Every file of the new tree is evaluated here, in the order the rebuild
+    reads them, so a rule that raises is reported against the same file by
+    both."""
     moved = []
 
     for path in data_paths:
-        if path in delta_paths:
-            continue
-
         queries = resolver.evaluate(path).queries
 
-        if queries and not same_answers(queries, old_tree):
+        if path not in delta_paths and queries and not same_answers(queries, old_tree):
             moved.append(path)
 
     return moved
