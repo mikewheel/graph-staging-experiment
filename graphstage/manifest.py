@@ -31,7 +31,7 @@ import yaml
 
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
-from .text import is_unicode, printable
+from .text import is_unicode, printable, shown
 
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
@@ -322,13 +322,13 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         raise DataFileError(ctx.path, parsed.problem)
 
     if parsed.repeated:
-        raise DataFileError(ctx.path, f"field {parsed.repeated[0]!r} appears more than once")
+        raise DataFileError(ctx.path, f"field {shown(parsed.repeated[0])} appears more than once")
 
     props: dict[str, Scalar] = {}
 
     for field, value in parsed.fields.items():
         if not isinstance(field, str):
-            raise DataFileError(ctx.path, f"field names must be strings, got {field!r}")
+            raise DataFileError(ctx.path, f"field names must be strings, got {shown(field)}")
 
         if field == "" or "\x00" in field or not is_unicode(field):
             raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
@@ -355,7 +355,9 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
             )
 
         if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
-            raise DataFileError(ctx.path, f"field {field!r}: integer {value} does not fit in 64 bits")
+            raise DataFileError(
+                ctx.path, f"field {field!r}: integer {shown(value)} does not fit in 64 bits"
+            )
 
         props[field] = value
 

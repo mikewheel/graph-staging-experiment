@@ -407,6 +407,33 @@ def test_an_identity_field_with_no_value_is_refused(tmp_path, body, state):
     assert f"field 'id' is {state} in the file" in error.detail
 
 
+@pytest.mark.parametrize(
+    "body, said",
+    [
+        ("id: a\nsize: 0x" + "f" * 4000 + "\n", "field 'size': integer <an integer of 16000 bits> does not fit"),
+        ("id: a\nsize: 0b" + "1" * 15000 + "\n", "field 'size': integer <an integer of 15000 bits> does not fit"),
+        ("id: a\n? 0x" + "f" * 4000 + "\n: 1\n", "field names must be strings, got <an integer of 16000 bits>"),
+        ("id: a\nsize: 0x1" + "0" * 20 + "\n", "field 'size': integer 1208925819614629174706176 does not fit"),
+    ],
+    ids=["hexadecimal", "binary", "as a field name", "short enough to print"],
+)
+def test_an_integer_too_long_to_print_is_a_parse_error(tmp_path, body, said):
+    """PyYAML reads a hexadecimal or binary integer of any length, and Python
+    refuses to print one of more than 4,300 digits. Writing the error message
+    raised ValueError."""
+    files = {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path, files | {"things/a.yaml": body}, parent_files=files)
+
+    error = single_error(repo, new)
+    (planned,) = compile_errors(
+        compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+    )
+
+    assert error == planned
+    assert error.code == "PARSE_ERROR"
+    assert said in error.detail
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,

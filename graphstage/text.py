@@ -21,11 +21,15 @@ def stable(text: str) -> str:
 
 def shown(value: object) -> str:
     """A value as an error message quotes it: its `repr`, without memory
-    addresses, cut to a readable length."""
+    addresses, cut to a readable length. Python refuses to print an integer
+    of more than 4,300 digits, so such a number is given by its size."""
     try:
         text = stable(repr(value))
     except Exception:
         text = f"<{type(value).__name__} object>"
+
+        if isinstance(value, int):
+            text = f"<an integer of {value.bit_length()} bits>"
 
     return text if len(text) <= 80 else text[:77] + "..."
 
