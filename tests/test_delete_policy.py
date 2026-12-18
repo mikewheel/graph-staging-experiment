@@ -258,6 +258,17 @@ def test_block_gates_on_the_labels_the_target_rules_give(tmp_path):
     assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
 
 
+def test_block_holds_when_a_relabelled_dataset_stops_claiming_the_file(tmp_path):
+    """Teams becomes Squads: a new label, and a new folder that the team file
+    was not moved to. alice's reference is to the `teams` dataset, and the
+    node it found is about to go."""
+    squads = teams().replace('label = "Team"', 'label = "Squad"').replace('"teams/"', '"squads/"')
+    child = BASE | {"manifests/teams.py": squads}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=BASE)
+
+    assert [subject for subject, _ in blocked(compile_pair(repo, old, new))] == ["analytics"]
+
+
 def test_a_key_reference_to_a_rekeyed_node_is_a_dependent(tmp_path):
     """bob's `lead` names alice's KEY. Re-keying alice leaves that reference
     pointing at nothing, which is what block exists to refuse."""

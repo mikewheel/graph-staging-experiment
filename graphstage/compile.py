@@ -943,7 +943,9 @@ def _blocked_deletes_after_refresh(
     The rules at the target commit decide (SPEC §4): they are run over the
     node's old file, and give both its policy and the labels a reference to
     it is gated on. A file none of them claims, or none of them can read,
-    keeps the labels and the policy of the rules that last claimed it."""
+    keeps the policy of the rules that last claimed it. It keeps its labels
+    too, and takes the ones those datasets have at the target commit, so a
+    reference to a relabelled dataset still finds it."""
     restored: dict[Key, NodeRecord] = {}
     governing: dict[Key, tuple[LoadedManifest, ...]] = {}
     vacated: dict[str, Key] = {}
@@ -959,9 +961,17 @@ def _blocked_deletes_after_refresh(
         claimed = _claiming(new.manifests, was.path, old_tree)
 
         if claimed:
-            record = NodeRecord(frozenset(lm.manifest.label for lm in claimed), record.props)
+            labels = frozenset(lm.manifest.label for lm in claimed)
+        else:
+            labels = record.labels.union(
+                *(
+                    new.resolver.dataset_labels.get(lm.dataset, frozenset())
+                    for lm in was.matched
+                )
+            )
 
-        restored[key], governing[key] = record, claimed or was.matched
+        restored[key] = NodeRecord(labels, record.props)
+        governing[key] = claimed or was.matched
         vacated[was.path] = key
 
     held = _dependents(prev, restored, vacated, new.facts.values(), new.snapshot.nodes, new.resolver)
