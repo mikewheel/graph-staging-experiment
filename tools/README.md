@@ -1,8 +1,9 @@
 # tools
 
 Programs for maintaining the repository: two generators for things the test
-suite and the documentation pin down, and a layout checker. Running the
-generators is always safe; *committing* what they produce is a reviewed act.
+suite and the documentation pin down, a layout checker and a diagram
+generator. Running the generators is always safe; *committing* what they
+produce is a reviewed act.
 
 ## `make_fixture.py` — build the demo repository
 
@@ -70,3 +71,18 @@ tracked Python file and notebook.
 it drops any rewrite that would change the syntax tree. Comment runs need a
 hand edit, as does a signature or comprehension that holds a lambda default
 or a string of several lines.
+
+## `make_diagrams.py` — draw the documentation's diagrams
+
+```bash
+just diagrams                     # or: python tools/make_diagrams.py
+```
+
+Writes one SVG per diagram into `docs/diagrams/`. A diagram is a function in
+the tool that places icons, text and arrows by coordinate, and `DIAGRAMS`
+lists them. The icons are the files under `docs/diagrams/icons/`: `logos/`
+for products and `pictograms/` for everything else. Each SVG carries a copy
+of the icons it uses.
+
+To change a diagram, edit its function, run the tool and commit the SVG with
+the code. A test compares each committed SVG with what the tool draws.

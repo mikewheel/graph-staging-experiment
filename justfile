@@ -67,6 +67,10 @@ docs:
     {{ run }} sphinx-build -b html -c docs . docs/_build/html
     @echo "open docs/_build/html/index.html"
 
+# Draw the documentation's diagrams into docs/diagrams/
+diagrams:
+    {{ run }} python tools/make_diagrams.py
+
 # Check the layout of the Python files and notebooks
 layout *paths:
     {{ run }} python tools/check_layout.py "$@"
