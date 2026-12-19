@@ -1,6 +1,6 @@
 # graphstage.loader
 
-Manifest loading from the git tree of the ref being compiled.
+Loading manifests from the commit being compiled.
 
 ```{eval-rst}
 .. automodule:: graphstage.loader

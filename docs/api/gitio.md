@@ -1,6 +1,6 @@
 # graphstage.gitio
 
-Git plumbing: TreeView, candidate discipline, raw GitDelta (renames OFF).
+Reading trees, data files and diffs from git.
 
 ```{eval-rst}
 .. automodule:: graphstage.gitio

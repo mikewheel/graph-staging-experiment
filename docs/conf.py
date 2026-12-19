@@ -1,13 +1,10 @@
 """Sphinx configuration for the graphstage docs site.
 
-The build is deliberately unusual in one way: the SOURCE DIRECTORY is the
-repository root, not docs/. Every canonical markdown file (README.md,
-SETUP.md, ARCHITECTURE.md, the specs, the per-module READMEs) becomes a page
-of the site directly, so the relative links they already use resolve as
-internal site links and the .md files stay the single source of truth —
-maintain the markdown, and the site follows.
+The source directory is the repository root, so the markdown files of the
+repository are the pages of the site and their relative links resolve as site
+links. `include_patterns` names the files that become pages.
 
-Build it (from the repo root):
+Build it from the repository root:
 
     sphinx-build -b html -c docs . docs/_build/html      # or: just docs
 """
@@ -41,11 +38,7 @@ markdown files, listed by name so that no other file joins the site.
 root_doc = "docs/index"
 include_patterns = [
     "README.md",
-    "SETUP.md",
-    "ARCHITECTURE.md",
     "SPEC.md",
-    "git-graph-manifest-spec.md",
-    "git-graph-fixture-v2.md",
     "graphstage/README.md",
     "tests/README.md",
     "tools/README.md",
