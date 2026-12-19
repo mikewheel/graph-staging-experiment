@@ -44,6 +44,7 @@ Use a database that holds nothing else. To start one with Docker:
 
 ```bash
 python3 -c "import secrets; print('LOCAL_NEO4J_URI=bolt://127.0.0.1:7687\nLOCAL_NEO4J_USER=neo4j\nLOCAL_NEO4J_PASSWORD=' + secrets.token_hex(12))" > .env
+chmod 600 .env
 PASSWORD=$(grep '^LOCAL_NEO4J_PASSWORD=' .env | cut -d= -f2)
 docker run -d --name my-graph-neo4j \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
