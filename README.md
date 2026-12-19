@@ -167,3 +167,4 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | [docs/](docs/README.md) | The docs site: tutorial, glossary, API reference and diagrams |
 | [SPEC.md](SPEC.md) | The reference for what the compiler accepts and produces |
 | [AGENTS.md](AGENTS.md) | How a coding agent builds a knowledge graph with graphstage |
+| [plans/](plans/README.md) | What graphstage lacks, with options and a recommendation for each part |
