@@ -54,6 +54,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_neo4j_connectivity.py` | `neo4j` | One round trip to the database |
 | `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
 | `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |
+| `test_agents_guide.py` | `compiler`, `neo4j` for the database part | `AGENTS.md`: its example compiles to the plan it quotes, its commands parse, and its check script runs against a database |
 
 ## The demo repository
 
