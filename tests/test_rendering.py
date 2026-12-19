@@ -47,6 +47,30 @@ def test_a_key_with_line_breaks_stays_on_one_line():
     ]
 
 
+def test_open_obligations_warnings_and_errors_each_sit_under_a_heading():
+    plan = Plan(
+        FROM,
+        TO,
+        [
+            PendingEdge("bob", "MEMBER_OF", "mna"),
+            CompileWarning("REIDENTIFICATION", "people/a.yaml", "key edited in place"),
+            CompileError("DANGLING_REF", "carol", "no team keyed 'ops'"),
+        ],
+    )
+
+    assert render_plan(plan).splitlines() == [
+        "Plan: 0000000 -> 1111111",
+        "  (no state changes)",
+        "Pending obligations (visible, not applied):",
+        "  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]",
+        "Warnings:",
+        "  ! REIDENTIFICATION people/a.yaml: key edited in place",
+        "Errors (plan is UNAPPLIABLE):",
+        "  x DANGLING_REF carol: no team keyed 'ops'",
+        "Summary: 0 op(s), 1 pending, 1 warning(s), 1 error(s)",
+    ]
+
+
 def test_terminal_control_sequences_are_spelled_out():
     """This reference moved the cursor up six lines and cleared the screen
     below it, replacing the real plan with text of its own."""

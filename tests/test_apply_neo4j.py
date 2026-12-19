@@ -569,6 +569,27 @@ def test_an_apply_never_told_to_stop_commits(db, fixture_repo):
     assert ledger_ref(db) == plan.to_ref
 
 
+def test_an_apply_is_asked_before_it_looks_at_the_nodes_it_deletes(
+    db,
+    fixture_repo,
+):
+    """The look for unmanaged relationships is a query of its own, so
+    `stopped` is asked ahead of it as ahead of any statement."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    grown = growth_plan(sha(fixture_repo, "A0"), 2)
+    apply_plan(db, grown)
+    shrink = Plan(grown.to_ref, "e" * 40, [
+        DeleteNode(op.key)
+        for op in grown.changeset
+    ])
+    asked = []
+
+    apply_plan(db, shrink, stopped=lambda: bool(asked.append("asked")))
+
+    assert len(asked) == len(emit(order_state_ops(shrink.changeset))) + 2
+    assert ledger_ref(db) == shrink.to_ref
+
+
 def ledger_ref(driver) -> str:
     with driver.session() as session:
         return session.run("MATCH (m:_StagingMeta) RETURN m.applied_ref AS ref").single()["ref"]

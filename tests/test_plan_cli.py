@@ -642,6 +642,41 @@ def test_cli_plan_prints_what_the_terminal_cannot_show_as_escapes(tmp_path):
     assert "+ (Jos\\xe9 :Thing) props: id, name" in result.stdout
 
 
+HALF_A_PAIR_PY = '''\
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        raise ValueError("no rule for \\udc80")
+'''
+
+
+def test_cli_plan_writes_an_error_whose_text_utf8_cannot_encode(tmp_path):
+    """A rule's own message can quote a file name that is not UTF-8, which
+    reaches it as half of a surrogate pair. The plan file spells that half
+    as an escape, and it reads back as the same text."""
+    data = tmp_path / "data"
+    _, old, new = mini_repo(
+        data,
+        {"manifests/things.py": HALF_A_PAIR_PY, "things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": HALF_A_PAIR_PY},
+    )
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "no rule for \\udc80" in result.stdout
+
+    (error,) = compile_errors(plan_from_json(out.read_text(encoding="utf-8")).changeset)
+
+    assert "no rule for \udc80" in error.detail
+
+
 def test_cli_apply_reads_the_plan_file_as_utf8_whatever_the_locale(tmp_path):
     """The plan is read, and the command gets as far as the database."""
     pytest.importorskip("neo4j")
@@ -779,6 +814,26 @@ def test_ctrl_c_is_held_while_a_transaction_is_open():
         assert interrupted() is True
 
     assert signal.getsignal(signal.SIGINT) is handler
+
+
+def test_ctrl_c_goes_back_to_the_default_after_a_handler_python_cannot_name(
+    monkeypatch,
+):
+    """`signal.signal` returns None for a handler that was installed outside
+    Python, and does not take None back."""
+    from graphstage import cli
+
+    installed = []
+
+    def records(signum, handler):
+        installed.append(handler)
+
+    monkeypatch.setattr(cli.signal, "signal", records)
+
+    with cli._held_interrupt():
+        pass
+
+    assert installed[-1] is signal.SIG_DFL
 
 
 def test_a_second_ctrl_c_ends_the_command_without_waiting():
@@ -1316,6 +1371,24 @@ def test_a_refused_value_is_quoted_briefly():
         plan_from_json(plan_text(ops=[{"op": "DeleteNode", "key": ["k" * 5000]}]))
 
     assert len(str(refused.value)) < 200
+
+
+def test_every_error_the_package_raises_is_a_graphstage_error():
+    """A caller that catches GraphStageError catches all of them, as the
+    command does to print one line."""
+    from graphstage import errors
+
+    raised = [
+        value
+        for value in vars(errors).values()
+        if isinstance(value, type) and value.__module__ == errors.__name__
+    ]
+
+    assert len(raised) >= 14
+    assert all(
+        issubclass(error, errors.GraphStageError)
+        for error in raised
+    )
 
 
 def test_a_plan_format_error_is_still_a_value_error():

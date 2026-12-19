@@ -9,7 +9,9 @@ in-band error path matters, `compile_delta`)."""
 
 from __future__ import annotations
 
+import inspect
 import json
+import sys
 
 import pytest
 
@@ -27,7 +29,7 @@ from graphstage import (
     pending_edges,
     state_ops,
 )
-from graphstage.manifest import MAX_NESTING, MAX_VALUES
+from graphstage.manifest import MAX_NESTING, MAX_VALUES, _parse
 from tests.support.compiler_harness import compile_pair, mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
@@ -667,6 +669,23 @@ def test_what_a_file_reads_as_does_not_depend_on_the_callers_stack(
     )
 
     assert at_depth(400, lambda: reading(repo, head)) == reading(repo, head)
+
+
+def test_a_file_read_with_almost_no_stack_left_is_too_deep_to_read():
+    """The nesting limit keeps PyYAML far from Python's recursion limit. A
+    caller that has used the stack up itself is still given the reason."""
+    text = "a: " + "[" * 90 + "]" * 90 + "\n"
+    depth = len(inspect.stack())
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(depth + 60)
+
+    try:
+        parsed = _parse("things/a.yaml", text)
+    finally:
+        sys.setrecursionlimit(limit)
+
+    assert parsed.problem == "nested too deeply to read"
+    assert _parse("things/a.yaml", text).problem is None
 
 
 @pytest.mark.parametrize("path", ["things/a.yaml", "things/a.json"])
