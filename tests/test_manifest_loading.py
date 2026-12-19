@@ -1,0 +1,451 @@
+"""What the loader accepts as a manifest.
+
+A manifest module is code from the commit being compiled. Each test commits
+one module that declares something the compiler cannot use and checks that
+the compile fails with MANIFEST_LOAD_ERROR naming the module.
+"""
+
+from __future__ import annotations
+
+import sys
+
+import pygit2
+import pytest
+
+from graphstage import (
+    CompileFailed,
+    CompileWarning,
+    DeleteNode,
+    PendingEdge,
+    build_init_plan,
+    build_plan,
+    compile_warnings,
+    load_manifests,
+    materialize,
+    pending_edges,
+)
+from tests.support.compiler_harness import mini_repo
+
+pytestmark = pytest.mark.compiler
+
+THINGS = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = {label!r}
+    identity = FieldIdentity("id")
+    edges = [EdgeRule(field="part_of", type={edge_type!r}, target="things")]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def load_error(tmp_path, source: str, **files: str):
+    """The one MANIFEST_LOAD_ERROR that compiling `source` as
+    manifests/things.py gives."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": source, "things/a.yaml": "id: a\n", **files},
+    )
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+
+    return error
+
+
+@pytest.mark.parametrize(
+    "label, edge_type, named",
+    [
+        ("Thing\n", "PART_OF", "Things.label"),
+        ("Thing", "PART_OF\n", "type 'PART_OF\\n'"),
+    ],
+)
+def test_an_identifier_with_a_trailing_newline_is_refused(tmp_path, label, edge_type, named):
+    """Neo4j would store `Thing` while the compiler tracked `Thing\\n`."""
+    error = load_error(tmp_path, THINGS.format(label=label, edge_type=edge_type))
+
+    assert named in error.detail
+
+
+DECLARES = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest, PathIdentity
+
+RULE = EdgeRule(field="part_of", type="PART_OF", target="things")
+
+
+class Things(NodeManifest):
+    label = "Thing"
+{body}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "body, named",
+    [
+        ("    edges = RULE", "Things.edges must be a list or tuple of EdgeRule instances"),
+        ("    edges = None", "Things.edges must be"),
+        ("    edges = (rule for rule in [RULE])", "Things.edges must be"),
+        ("    edges = {RULE}", "Things.edges must be"),
+        ('    edges = [("part_of", "PART_OF", "things")]', "Things.edges must be"),
+        ("    @property\n    def edges(self):\n        return iter([RULE])", "Things.edges must be"),
+        ("    @property\n    def edges(self):\n        return 1 / 0", "Things.edges raised ZeroDivisionError"),
+        ('    def __init__(self):\n        self.on_delete = "blocked"', "Things.on_delete must be"),
+        ('    def __init__(self):\n        self.label = "_StagingMeta"', "Things.label must be"),
+        ('    def __init__(self):\n        self.identity = "id"', "Things.identity must be"),
+        ('    edges = [EdgeRule(field=["part_of"], type="PART_OF", target="things")]', "field must be a non-empty string"),
+        ('    edges = [EdgeRule(field="part_of", type="PART_OF", target=["a", "b"])]', "target must be a non-empty string"),
+        ('    edges = [EdgeRule(field="part_of", type=None, target="things")]', "type must be a non-empty string"),
+        ('    identity = FieldIdentity(["org", "id"])', "the field name must be a non-empty string"),
+        ('    identity = FieldIdentity("")', "the field name must be a non-empty string"),
+    ],
+)
+def test_a_declaration_the_compiler_cannot_use_is_refused(tmp_path, body, named):
+    """Each of these loaded and then crashed the compile, dropped the rules,
+    or changed the delete policy without a word."""
+    error = load_error(tmp_path, DECLARES.format(body=body))
+
+    assert named in error.detail
+
+
+def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
+    body = (
+        "    edges = (RULE,)\n\n"
+        "    def __init__(self):\n"
+        '        self.identity = FieldIdentity("id")\n'
+        '        self.on_delete = "cascade"'
+    )
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": DECLARES.format(body=body),
+            "things/a.yaml": "id: a\npart_of: b\n",
+            "things/b.yaml": "id: b\n",
+        },
+    )
+
+    assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+PREDICATE = '''\
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+{matches}
+'''
+
+
+@pytest.mark.parametrize(
+    "matches, returned",
+    [
+        ('    def matches(self, ctx):\n        ctx.path.startswith("things/")', "returned None"),
+        ('    def matches(self, ctx):\n        return ctx.data().get("id")', "returned 'a'"),
+        ("    async def matches(self, ctx):\n        return True", "returned <coroutine"),
+    ],
+)
+def test_a_predicate_must_return_true_or_false(tmp_path, matches, returned):
+    """A predicate with no `return` used to match nothing, and an `async def`
+    one matched every file."""
+    error = load_error(tmp_path, PREDICATE.format(matches=matches))
+
+    assert f"things.Things.matches() {returned}" in error.detail
+    assert "must return True or False (while reading things/a.yaml)" in error.detail
+
+
+DATACLASS = '''\
+{future}from dataclasses import dataclass
+from typing import ClassVar
+
+from graphstage import NodeManifest
+
+
+@dataclass(frozen=True)
+class Folder:
+    prefix: str
+    label: ClassVar[str] = "Thing"
+
+
+FOLDER = Folder("things/")
+
+
+class Things(NodeManifest):
+    label = FOLDER.label
+
+    def matches(self, ctx) -> bool:
+        return ctx.path.startswith(FOLDER.prefix)
+'''
+
+
+@pytest.mark.parametrize("future", ["", "from __future__ import annotations\n\n"])
+def test_a_manifest_module_can_define_a_dataclass(tmp_path, future):
+    """With or without the module's own `from __future__ import annotations`."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": DATACLASS.format(future=future),
+            "things/a.yaml": "name: A\n",
+        },
+    )
+
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
+    assert "graphstage_manifests.things" not in sys.modules
+
+
+
+IN_A_LOOP = '''\
+from graphstage import NodeManifest
+
+for folder in ("things", "parts", "tools"):
+
+    class Folder(NodeManifest):
+        label = folder.capitalize()
+        prefix = folder + "/"
+
+        def matches(self, ctx):
+            return ctx.path.startswith(self.prefix)
+'''
+
+IN_A_LIST = '''\
+from graphstage import NodeManifest
+
+
+def folder(name):
+    class Folder(NodeManifest):
+        label = name.capitalize()
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Folder
+
+
+MANIFESTS = [folder("things"), folder("parts")]
+'''
+
+
+@pytest.mark.parametrize("source", [IN_A_LOOP, IN_A_LIST])
+def test_a_manifest_class_without_a_name_of_its_own_is_refused(tmp_path, source):
+    """The loader finds manifests by their module-level names. These classes
+    used to be skipped, and their files left the graph without a word."""
+    error = load_error(tmp_path, source)
+
+    assert "defines NodeManifest subclass Folder with no module-level name of its own" in error.detail
+
+
+FROM_A_FACTORY = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+def folder(name, to):
+    class Folder(NodeManifest):
+        label = name.capitalize()
+        identity = FieldIdentity("id")
+        edges = [EdgeRule(field="part_of", type="PART_OF", target=to, on_missing="defer")]
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Folder
+
+
+Things = folder("things", to="things")
+Parts = folder("parts", to="things")
+Widgets = Things
+'''
+
+
+def test_a_manifest_is_named_by_its_binding_and_loaded_once(tmp_path):
+    """Two classes from one factory are told apart by the names they are
+    bound to, and a second name for a class adds no second manifest."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": FROM_A_FACTORY,
+            "things/a.yaml": "id: a\npart_of: missing\n",
+            "parts/b.yaml": "id: b\npart_of: a\n",
+        },
+    )
+
+    manifests = load_manifests(repo, head)
+    plan = build_init_plan(repo, head)
+
+    assert [lm.qualname for lm in manifests] == ["things.Things", "things.Parts"]
+    assert pending_edges(plan.changeset) == [PendingEdge("a", "PART_OF", "missing")]
+
+
+# --- a commit with no rules ----------------------------------------------------
+
+PLAIN = THINGS.format(label="Thing", edge_type="PART_OF")
+NO_RULES = CompileWarning(
+    "NO_MANIFESTS",
+    "manifests",
+    "this commit declares no NodeManifest, so none of its files becomes a node",
+)
+
+
+def test_a_cold_start_with_a_misnamed_rules_folder_says_it_has_no_rules(tmp_path):
+    repo, _, head = mini_repo(tmp_path, {"manifest/things.py": PLAIN, "things/a.yaml": "id: a\n"})
+
+    assert build_init_plan(repo, head).changeset == [NO_RULES]
+
+
+def test_a_data_change_in_a_repository_with_no_rules_says_so(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"things/a.yaml": "id: a\n", "things/b.yaml": "id: b\n"},
+        parent_files={"things/a.yaml": "id: a\n"},
+    )
+
+    assert build_plan(repo, old, head).changeset == [NO_RULES]
+
+
+def test_removing_the_last_manifest_warns_beside_the_deletes(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": PLAIN, "things/a.yaml": "id: a\n"},
+    )
+
+    assert build_plan(repo, old, head).changeset == [DeleteNode("a"), NO_RULES]
+
+
+def test_a_commit_with_rules_carries_no_such_warning(tmp_path):
+    repo, old, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": PLAIN, "things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": PLAIN},
+    )
+
+    assert compile_warnings(build_init_plan(repo, head).changeset) == []
+    assert compile_warnings(build_plan(repo, old, head).changeset) == []
+
+
+# --- what a manifest may import ------------------------------------------------
+
+IMPORTING = '''\
+from graphstage import NodeManifest
+{statement}
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        {in_matches}
+        return ctx.path.startswith("things/")
+'''
+
+TEAMS = '''\
+from graphstage import NodeManifest
+
+LABEL = "Team"
+
+
+class Teams(NodeManifest):
+    label = LABEL
+
+    def matches(self, ctx):
+        return ctx.path.startswith("teams/")
+'''
+
+
+@pytest.fixture()
+def checkout(tmp_path, monkeypatch):
+    """The folder of a data repository with Python's import path pointing at
+    it, as when `gse` runs there."""
+    monkeypatch.syspath_prepend(str(tmp_path / "data"))
+
+    yield tmp_path / "data"
+
+    for name in list(sys.modules):
+        if name.split(".")[0] in ("checked_out_rules", "manifests"):
+            del sys.modules[name]
+
+
+def import_error(checkout, statement: str = "", in_matches: str = "pass"):
+    """Commit a manifest that holds the import, check the commit out and
+    return the error compiling it gives."""
+    files = {
+        "manifests/teams.py": TEAMS,
+        "manifests/things.py": IMPORTING.format(statement=statement, in_matches=in_matches),
+        "things/a.yaml": "id: a\n",
+        "checked_out_rules/__init__.py": "",
+        "checked_out_rules/common.py": 'LABEL = "Thing"\n',
+    }
+    repo, _, head = mini_repo(checkout, files)
+
+    for path, text in files.items():
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / path).write_text(text)
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+
+    return error
+
+
+@pytest.mark.parametrize(
+    "statement, named",
+    [
+        ("from checked_out_rules.common import LABEL", "'checked_out_rules.common'"),
+        ("import checked_out_rules.common", "'checked_out_rules'"),
+        ("from checked_out_rules import common", "'checked_out_rules'"),
+        ("from manifests import teams", "'manifests'"),
+    ],
+)
+def test_an_import_served_from_the_working_directory_is_refused(checkout, statement, named):
+    """The helper is in the commit too, but Python would read the checked-out
+    copy, so the same commit could compile to two graphs."""
+    error = import_error(checkout, statement)
+
+    assert f"ImportError: {named} would be read from the working directory" in error.detail
+
+
+def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
+    error = import_error(checkout, in_matches="import checked_out_rules.common")
+
+    assert "Things.matches() raised ImportError" in error.detail
+    assert "would be read from the working directory (checked_out_rules/__init__.py)" in error.detail
+
+
+def test_a_module_python_has_already_imported_is_refused_again(checkout):
+    import_error(checkout, "import checked_out_rules.common")
+    repo = pygit2.Repository(str(checkout))
+
+    with pytest.raises(CompileFailed):
+        materialize(repo, repo.head.target)
+
+
+def test_a_manifest_imports_from_outside_the_repository(tmp_path, monkeypatch):
+    """A package on the import path that is no part of the checkout is the
+    environment's business, like an installed one."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "installed_rules.py").write_text('LABEL = "Thing"\n')
+    monkeypatch.syspath_prepend(str(tmp_path / "elsewhere"))
+    monkeypatch.delitem(sys.modules, "installed_rules", raising=False)
+    source = IMPORTING.format(statement="import re, installed_rules", in_matches="pass")
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": source, "things/a.yaml": "id: a\n"},
+    )
+
+    assert list(materialize(repo, head).nodes) == ["things/a.yaml"]
+
+    del sys.modules["installed_rules"]
+

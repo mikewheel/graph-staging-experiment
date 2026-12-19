@@ -18,6 +18,7 @@ Layout of this module:
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -34,11 +35,11 @@ from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
 from .loader import LoadedManifest, load_manifests
 from .manifest import (
     DEFAULT_IDENTITY,
-    PATH_REF_RE,
     FileContext,
     TreeQuery,
     canon,
     file_props,
+    is_path_reference,
     same_answers,
     tree_queries,
 )
@@ -57,6 +58,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
 )
+from .text import printable
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -106,7 +108,7 @@ def _manifest_failure(
     manifest module, since that is where the fix goes."""
     return ManifestLoadError(
         f"{MANIFEST_DIR}{lm.dataset}.py",
-        f"{lm.qualname}.{what} {problem} (while reading {ctx.path})",
+        f"{lm.qualname}.{what} {problem} (while reading {printable(ctx.path)})",
     )
 
 
@@ -122,6 +124,21 @@ def _matching(
             accepted = lm.manifest.matches(ctx)
         except Exception as exc:
             raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+
+        if not isinstance(accepted, bool):
+            """
+            A predicate with no `return` matches nothing, and an `async def`
+            one returns a coroutine, which is true for every file.
+            """
+            if inspect.iscoroutine(accepted):
+                accepted.close()
+
+            raise _manifest_failure(
+                lm,
+                "matches()",
+                f"returned {accepted!r}, and it must return True or False",
+                ctx,
+            )
 
         if accepted:
             matched.append(lm)
@@ -164,7 +181,7 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                     "MISSING_IDENTITY_FIELD",
                     ctx.path,
                     f"{lm.qualname} proposes {strategy.describe()}, "
-                    f"but field {exc.field!r} is absent from the file",
+                    f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
         except Exception as exc:
@@ -172,8 +189,13 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                 lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
             ) from exc
 
-        if not isinstance(key, str):
-            raise _manifest_failure(lm, "identity.key()", f"returned {key!r}, and a key is a string", ctx)
+        if not isinstance(key, str) or not key.strip():
+            raise _manifest_failure(
+                lm,
+                "identity.key()",
+                f"returned {key!r}, and a key is a string that is not blank",
+                ctx,
+            )
 
         proposals.append((lm, key))
 
@@ -315,7 +337,7 @@ def _resolve_edges(
         if field_name in declared_fields:
             continue
         value = facts.props[field_name]
-        if not isinstance(value, str) or not PATH_REF_RE.match(value):
+        if not isinstance(value, str) or not is_path_reference(value):
             continue
         rel = canon(field_name)
         if not rel:
@@ -327,21 +349,40 @@ def _resolve_edges(
         if target_key is not None and target_key in nodes_view:
             edges.add((facts.key, rel, target_key))
 
-    return edges, pending, errors
+    # Two manifests over one file can carry the same rule. Its obligation is reported once.
+    return edges, list(dict.fromkeys(pending)), list(dict.fromkeys(errors))
 
 
 def _sorted_errors(errors: list[CompileError]) -> list[CompileError]:
     return sorted(errors, key=lambda e: (e.code, e.subject, e.detail))
 
 
-def _duplicate_key(key: Key, claimants: Iterable[str]) -> CompileError:
+def _duplicate_key(key: Key, claimants: Iterable[FileFacts]) -> CompileError:
     """One global namespace: the same key from different files would merge
     silently in a keyed dict, so it is an error instead (SPEC §0.1, B4)."""
-    return CompileError("DUPLICATE_KEY", key, f"two files, one key: {'; '.join(claimants)}")
+    claims = [
+        f"{facts.path} (via {facts.identity_used()})"
+        for facts in sorted(claimants, key=lambda facts: facts.path)
+    ]
+
+    return CompileError(
+        "DUPLICATE_KEY",
+        key,
+        f"{len(claims)} files resolve to this key: {'; '.join(claims)}",
+    )
 
 
-def _claim(facts: FileFacts) -> str:
-    return f"{facts.path} (via {facts.identity_used()})"
+def _claimants(
+    resolver: _EdgeResolver,
+    data_paths: Iterable[str],
+    key: Key,
+) -> list[FileFacts]:
+    """Every file of the resolver's tree that resolves to `key`."""
+    return [
+        facts
+        for facts in (resolver.facts_at(path) for path in data_paths)
+        if facts is not None and facts.key == key
+    ]
 
 
 # --- materialize: the oracle --------------------------------------------------
@@ -388,10 +429,10 @@ def _walk_tree(repo: pygit2.Repository, tree: TreeView) -> _TreeFacts:
     facts_by_key: dict[Key, FileFacts] = {}
 
     for key in sorted(claimants):
-        candidates = sorted(claimants[key], key=lambda f: f.path)
+        candidates = claimants[key]
 
         if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
+            errors.append(_duplicate_key(key, candidates))
         else:
             facts_by_key[key] = candidates[0]
 
@@ -637,22 +678,60 @@ def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> C
     )
 
 
-def _rekey_warning(path: str, old_key: Key, new_key: Key, edited: bool) -> CompileWarning:
-    """The warning for a file whose key moved. The tree is the cause when the
-    file's old content gets the new key in the new tree, and the file's own
-    edit otherwise."""
+def _rekey_warning(
+    path: str,
+    old_key: Key,
+    new_key: Key,
+    edited: bool,
+    *,
+    destroyed: bool,
+    created: bool,
+) -> CompileWarning:
+    """What moved a file's key, and what that does to the graph.
+
+    The tree is the cause when the file's old content gets the new key in the
+    new tree, and the file's own edit otherwise. The node under the old key is
+    destroyed unless another file takes that key in the same commit. The node
+    under the new key is created unless the key was already in the graph, as
+    when two files exchange keys."""
     cause = (
         "identity key edited in place"
         if edited
         else "identity key changed by a rule that reads the tree"
     )
+    old_node = (
+        f"the node keyed {old_key!r} is destroyed"
+        if destroyed
+        else f"another file takes over the node keyed {old_key!r}"
+    )
+
+    if not created:
+        new_node = f"this file takes over the node keyed {new_key!r}"
+    elif destroyed:
+        new_node = f"{new_key!r} created"
+    else:
+        new_node = f"{new_key!r} is created"
 
     return CompileWarning(
         "REIDENTIFICATION",
         path,
-        f"{cause}: {old_key!r} -> {new_key!r}; the node keyed {old_key!r} "
-        f"is destroyed and {new_key!r} created",
+        f"{cause}: {old_key!r} -> {new_key!r}; {old_node} and {new_node}",
     )
+
+
+def _no_rules_warning(manifests: tuple[LoadedManifest, ...]) -> list[CompileWarning]:
+    """A commit that declares no manifest compiles to an empty graph. That is
+    what a misnamed rules folder looks like, so the plan says it."""
+    if manifests:
+        return []
+
+    return [
+        CompileWarning(
+            "NO_MANIFESTS",
+            MANIFEST_DIR.rstrip("/"),
+            "this commit declares no NodeManifest, so none of its files becomes a node",
+        )
+    ]
 
 
 # --- the incremental compiler -------------------------------------------------
@@ -668,7 +747,9 @@ def compile_delta(
     from new_ref — guaranteed identical at both refs in incremental mode.
 
     Errors are reported in-band as CompileError ops. An erroring changeset
-    carries NO state ops: there is no partial plan to mis-apply."""
+    carries NO state ops: there is no partial plan to mis-apply. They come in
+    the two stages `materialize` has: problems with a file or a manifest
+    first, then, once those are fixed, references and deletes."""
     if not delta:
         return []
 
@@ -698,10 +779,10 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
         return list(exc.errors)
 
     ops = diff_snapshots(prev, new.snapshot)
-    pending = list(new.pending)
+    notes = [*_no_rules_warning(new.manifests), *new.pending]
 
     if old_ref is None:
-        return [*ops, *pending]
+        return [*ops, *notes]
 
     old_tree = TreeView(repo, old_ref)
 
@@ -717,9 +798,9 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
         errors = _blocked_deletes_after_refresh(prev, old_facts, new, old_tree)
 
     if errors:
-        return [*_sorted_errors(errors), *warnings, *pending]
+        return [*_sorted_errors(errors), *warnings, *notes]
 
-    return [*ops, *warnings, *pending]
+    return [*ops, *warnings, *notes]
 
 
 def _rekeys_after_refresh(
@@ -745,7 +826,16 @@ def _rekeys_after_refresh(
         elif was.path == now.path:
             old_text = old_tree.read(was.path)
             by_the_tree = _key_under(new.manifests, was.path, old_text, new_tree) == now.key
-            warnings.append(_rekey_warning(was.path, was.key, now.key, edited=not by_the_tree))
+            warnings.append(
+                _rekey_warning(
+                    was.path,
+                    was.key,
+                    now.key,
+                    edited=not by_the_tree,
+                    destroyed=was.key not in new.facts,
+                    created=now.key not in old.facts,
+                )
+            )
 
     return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
@@ -1026,7 +1116,7 @@ def _compile_incremental(
 
     resolver = _EdgeResolver(manifests, new_tree)
     errors: list[CompileError] = list(resolver.rule_target_errors())
-    warnings: list[CompileWarning] = []
+    rekeyed: list[tuple[str, Key, Key, bool]] = []
     pending_out: list[PendingEdge] = []
 
     data_paths = new_tree.data_paths()
@@ -1080,33 +1170,51 @@ def _compile_incremental(
 
         if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
             by_the_tree = _key_under(manifests, path, old_text, new_tree) == new_facts.key
-            warnings.append(
-                _rekey_warning(path, old_facts.key, new_facts.key, edited=not by_the_tree)
-            )
+            rekeyed.append((path, old_facts.key, new_facts.key, not by_the_tree))
 
     # --- duplicate keys (B4): the silent dict merge, made loud ---------------
     new_side: dict[Key, FileFacts] = {}
 
     for key in sorted(new_claimants):
-        candidates = sorted(new_claimants[key], key=lambda f: f.path)
+        candidates = new_claimants[key]
+        held_outside_the_delta = key in prev.nodes and key not in old_side
 
-        if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
-        elif key in prev.nodes and key not in old_side:
-            # Collides with a file NOT in this delta. Finding the other
-            # claimant costs one tree scan — error path only.
-            claimant = candidates[0]
-            others = [
-                _claim(other)
-                for other in (resolver.facts_at(path) for path in data_paths if path != claimant.path)
-                if other is not None and other.key == key
-            ]
-            errors.append(_duplicate_key(key, [_claim(claimant), *others]))
+        if len(candidates) > 1 or held_outside_the_delta:
+            # The error names every file of the tree with this key, as the rebuild does.
+            claimants = _claimants(resolver, data_paths, key)
+
+            if len(claimants) < 2:
+                raise ValueError(
+                    f"ledger drift: the previous state holds a node keyed {key!r} "
+                    "that no file of the old tree produces"
+                )
+
+            errors.append(_duplicate_key(key, claimants))
         else:
             new_side[key] = candidates[0]
 
+    """
+    File-level problems are reported on their own, as the rebuild reports
+    them. Carrying on would count a broken file's node as deleted and every
+    reference to it as dangling.
+    """
+    if errors:
+        return _sorted_errors(errors)
+
     arriving = set(new_side)
     deleted = set(old_side) - arriving
+    warnings = [
+        _rekey_warning(
+            path,
+            old_key,
+            new_key,
+            edited,
+            destroyed=old_key in deleted,
+            created=new_key not in prev.nodes,
+        )
+        for path, old_key, new_key, edited in rekeyed
+    ]
+    warnings.extend(_no_rules_warning(manifests))
 
     ops: list[Op] = []
 
@@ -1158,7 +1266,9 @@ def _compile_incremental(
     vanished, re-keyed, or lost the gating label), or trip a fail policy.
     Labels do not identify the manifests that govern a node, so each untouched
     file is evaluated against the new tree and its whole outgoing edge set is
-    diffed against prev, the same as for an arriving node. That costs O(state)
+    diffed against prev, the same as for an arriving node. Its open
+    obligations are reported whether or not its edges changed, so a plan
+    lists every obligation open at the target commit. That costs O(state)
     per compile.
     """
     reconciled = delta_paths | set(moved)
@@ -1189,9 +1299,7 @@ def _compile_incremental(
         previous = outgoing.get(src_key, set())
         desired, node_pending, edge_errors = _resolve_edges(facts, effective, resolver)
 
-        if desired == previous:
-            continue  # the common case: nothing this delta did concerns this node
-
+        # A failing reference counts even when a second rule still yields the same edge.
         errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, previous))

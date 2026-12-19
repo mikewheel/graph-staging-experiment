@@ -333,7 +333,7 @@ are addressed uniformly as `(n:_Staged {_key: $key})`:
 ```
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
              SET n:{Label1}:{Label2}
-SetProps   : MATCH … SET n += $set     /     MATCH … REMOVE n.{p1}, n.{p2}
+SetProps   : MATCH … SET n += $set     (a removed property is null in $set)
 AddLabel   : MATCH … SET n:{L}         RemoveLabel: MATCH … REMOVE n:{L}
 CreateEdge : MATCH (a…), (b…) MERGE (a)-[:{TYPE}]->(b)
 DeleteEdge : MATCH (a…)-[r:{TYPE}]->(b…) DELETE r
@@ -354,19 +354,22 @@ compatibility path. openCypher-targeted, Neo4j-verified, Neptune-intended.
 A single bookkeeping node, `(:_StagingMeta {applied_ref})`, records which
 commit the graph currently reflects. Applying a plan is one transaction:
 
-1. **Compare-and-swap the ledger**: `MATCH (m:_StagingMeta) WHERE
-   m.applied_ref = $from SET m.applied_ref = $to`. If that didn't update
-   exactly one row, the graph has moved since the plan was compiled —
-   abort. There is no window between checking and setting; a stale plan
-   physically cannot fire.
+1. **Compare-and-swap the ledger**: write-lock the ledger node, read
+   `applied_ref`, and move it to the plan's `to_ref` only if it equals the
+   plan's `from_ref`. Otherwise the graph has moved since the plan was
+   compiled — abort. The lock is taken before the read, so of two applies
+   that start together the second waits and then sees the moved ledger; a
+   stale plan physically cannot fire.
 2. **Run the statements** in phase order, each executed eagerly so a
    failure aborts at its own statement.
 3. **Commit** — the graph and the ledger move together, or neither moves.
 
-`gse apply --init <ref>` bootstraps a cold start: the one database
-constraint the design assumes (uniqueness of `_key` on `:_Staged` — created
-outside the transaction, as Neo4j requires), a refusal if a ledger already
-exists, then the ledger and the materialized graph in one transaction.
+`gse apply --init <ref>` bootstraps a cold start: two uniqueness constraints
+(`_key` on `:_Staged`, which the design assumes, and `singleton` on
+`:_StagingMeta`, which holds the ledger to one node — both created outside
+the transaction, as Neo4j requires), a refusal if the database already has a
+ledger or managed nodes, then the ledger and the materialized graph in one
+transaction.
 
 **The foreign-data contract** is deliberately asymmetric. Properties the
 compiler never wrote are *preserved and ignored* — updates merge (`SET n +=

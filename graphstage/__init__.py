@@ -16,6 +16,7 @@ from .compile import apply_changeset, compile_delta, diff_snapshots, materialize
 from .emit import Statement, emit, emit_op
 from .errors import (
     ApplyError,
+    ApplyInterrupted,
     CompileFailed,
     DataFileError,
     EmitError,
@@ -23,6 +24,7 @@ from .errors import (
     LedgerError,
     ManifestLoadError,
     MissingIdentityFieldError,
+    MissingObjectError,
     PlanFormatError,
     PlanUnappliable,
     StalePlanError,
@@ -71,19 +73,21 @@ from .plan import (
     describe_op,
     plan_from_json,
     plan_to_json,
+    render_cold_start,
     render_plan,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "AddLabel", "AnnotationOp", "ApplyError", "Changeset", "CompileError",
-    "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
+    "AddLabel", "AnnotationOp", "ApplyError", "ApplyInterrupted", "Changeset",
+    "CompileError", "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
     "DEFAULT_IDENTITY", "DataFileError", "DeleteEdge", "DeleteNode", "Edge",
     "EdgeRule", "EmitError", "FieldIdentity", "FileContext", "GitDelta",
     "GraphStageError", "IdentityStrategy", "Key", "LedgerError",
     "LoadedManifest", "ManifestLoadError", "MissingIdentityFieldError",
-    "NodeManifest", "NodeRecord", "Op", "PathIdentity", "PendingEdge", "Plan",
+    "MissingObjectError", "NodeManifest", "NodeRecord", "Op", "PathIdentity",
+    "PendingEdge", "Plan",
     "PlanFormatError", "PlanUnappliable", "RemoveLabel", "Scalar", "SetProps",
     "Snapshot", "StalePlanError", "StateOp", "Statement", "TreeView",
     "UnknownRefError", "apply_changeset", "build_init_plan", "build_plan",
@@ -91,5 +95,6 @@ __all__ = [
     "describe_op", "diff_snapshots", "emit", "emit_op", "git_delta",
     "load_manifests", "materialize", "op_from_dict", "op_to_dict",
     "order_state_ops", "pending_edges", "phase_of", "plan_from_json",
-    "plan_to_json", "render_plan", "resolve_commit", "state_ops",
+    "plan_to_json", "render_cold_start", "render_plan", "resolve_commit",
+    "state_ops",
 ]

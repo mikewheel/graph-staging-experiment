@@ -39,12 +39,14 @@ class DataFileError(GraphStageError):
 
 
 class MissingIdentityFieldError(GraphStageError):
-    """FieldIdentity's field is absent from the file. Becomes CompileError
-    MISSING_IDENTITY_FIELD once the compile loop adds file/manifest context."""
+    """FieldIdentity's field is absent from the file, or blank. Becomes
+    CompileError MISSING_IDENTITY_FIELD once the compile loop adds
+    file/manifest context."""
 
-    def __init__(self, field: str):
-        super().__init__(f"identity field {field!r} is absent")
+    def __init__(self, field: str, state: str = "absent"):
+        super().__init__(f"identity field {field!r} is {state}")
         self.field = field
+        self.state = state
 
 
 class ManifestLoadError(GraphStageError):
@@ -83,8 +85,8 @@ class EmitError(GraphStageError):
 
 
 class StalePlanError(GraphStageError):
-    """The compare-and-swap on (:_StagingMeta {applied_ref}) did not update
-    exactly one row: the ledger moved since this plan was compiled (SPEC §7)."""
+    """The ledger is not at the plan's from_ref: the graph moved since this
+    plan was compiled (SPEC §7)."""
 
 
 class LedgerError(GraphStageError):
@@ -96,6 +98,12 @@ class UnknownRefError(GraphStageError):
     """A git ref given to the compiler names no commit in the repository."""
 
 
+class MissingObjectError(GraphStageError):
+    """A git object the compile needs is not in the repository's object
+    store, as in a partial clone. The compiler reads what is on disk and
+    does not fetch."""
+
+
 class PlanFormatError(GraphStageError, ValueError):
     """A plan file is not JSON, or is not a plan this version can read."""
 
@@ -103,3 +111,8 @@ class PlanFormatError(GraphStageError, ValueError):
 class ApplyError(GraphStageError):
     """The database refused a statement while a plan was being applied. The
     transaction rolled back, so the graph and the ledger are unchanged."""
+
+
+class ApplyInterrupted(GraphStageError):
+    """An apply was asked to stop before its commit. The transaction rolled
+    back, so the graph and the ledger are unchanged."""

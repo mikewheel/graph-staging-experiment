@@ -15,19 +15,34 @@ dedicated, blank-slate instance (the compose file provides one).
 
 from __future__ import annotations
 
+import json
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
 import pytest
 
 from graphstage import (
     ApplyError,
+    ApplyInterrupted,
     CompileFailed,
+    CreateNode,
     LedgerError,
+    Plan,
     PlanUnappliable,
     Snapshot,
     StalePlanError,
     build_plan,
+    emit,
     materialize,
+    order_state_ops,
+    plan_to_json,
 )
-from graphstage.db import apply_plan, init_ledger
+from graphstage.cli import main
+from graphstage.db import CONSTRAINTS, apply_plan, cold_start, init_ledger
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
@@ -60,7 +75,7 @@ def expected_db(snap: Snapshot, applied_ref: str) -> GraphSnapshot:
         )
 
     nodes = [db_node(key) for key in snap.nodes]
-    nodes.append(_node_key(["_StagingMeta"], {"applied_ref": applied_ref}))
+    nodes.append(_node_key(["_StagingMeta"], {"applied_ref": applied_ref, "singleton": True}))
     relationships = [
         (db_node(src), rel_type, _canon({}), db_node(dst))
         for (src, rel_type, dst) in snap.edges
@@ -86,6 +101,32 @@ def test_cold_start_materializes_the_whole_tree(db, fixture_repo):
         materialize(fixture_repo.repo, fixture_repo.commits["D2"]), sha(fixture_repo, "D2")
     )
     assert snapshot(db) == expected
+
+
+def test_cli_init_reports_what_it_wrote(db, fixture_repo):
+    """A2 leaves bob's team unresolved. The driver fixture has loaded the
+    database settings into the environment, so the command inherits them."""
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "graphstage",
+            "apply", "--init", sha(fixture_repo, "A2"),
+            "--repo", str(fixture_repo.path),
+        ],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Pending obligations (visible, not applied):",
+        "  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]",
+        f"ledger initialized at {sha(fixture_repo, 'A2')[:7]}; cold start applied: "
+        "3 node(s), 1 edge(s)",
+    ]
+    assert snapshot(db) == expected_db(
+        materialize(fixture_repo.repo, sha(fixture_repo, "A2")), sha(fixture_repo, "A2")
+    )
 
 
 def test_init_refuses_a_second_ledger(db, fixture_repo):
@@ -133,9 +174,125 @@ def test_stale_plan_physically_cannot_fire(db, fixture_repo):
     apply_plan(db, plan)
     after_first = snapshot(db)
 
-    with pytest.raises(StalePlanError):
+    with pytest.raises(StalePlanError) as stale:
         apply_plan(db, plan)  # the ledger has moved to A1; this plan is stale
+
     assert snapshot(db) == after_first
+    assert f"re-plan from {sha(fixture_repo, 'A1')}" in str(stale.value)
+
+
+def test_init_refuses_managed_nodes_left_without_a_ledger(db, fixture_repo):
+    """A cold start deletes nothing. Run over the remains of an earlier
+    graph, it would leave every node the commit does not produce."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A3"))
+
+    with db.session() as session:
+        session.run("MATCH (m:_StagingMeta) DELETE m").consume()
+
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError) as refused:
+        init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    left = len(materialize(repo, sha(fixture_repo, "A3")).nodes)
+
+    assert f"no ledger and {left} managed (:_Staged) node(s)" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_two_cold_starts_at_once_leave_one_ledger(db, fixture_repo):
+    """The first cold start has created its ledger and not yet committed.
+    The second cannot see that node, so only the database can stop it."""
+    repo = fixture_repo.repo
+    outcome: list[BaseException | None] = []
+
+    def second_init() -> None:
+        try:
+            init_ledger(db, repo, sha(fixture_repo, "A1"))
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    waiting = threading.Thread(target=second_init)
+
+    with db.session() as session:
+        for constraint in CONSTRAINTS:
+            session.run(constraint).consume()
+
+        with session.begin_transaction() as first:
+            first.run(
+                "CREATE (m:_StagingMeta {singleton: true, applied_ref: $ref})",
+                ref=sha(fixture_repo, "A0"),
+            ).consume()
+            waiting.start()
+            time.sleep(1.5)  # long enough for the second init to reach its CREATE
+            first.commit()
+
+    waiting.join(timeout=30)
+
+    assert [type(result) for result in outcome] == [LedgerError]
+    assert snapshot(db) == expected_db(Snapshot.empty(), sha(fixture_repo, "A0"))
+
+
+def test_a_plan_for_a_database_with_no_ledger_says_to_init(db, fixture_repo):
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    with pytest.raises(LedgerError) as refused:
+        apply_plan(db, plan)
+
+    assert "no ledger; run `gse apply --init <ref>` first" in str(refused.value)
+    assert snapshot(db) == GraphSnapshot(nodes=(), relationships=())
+
+
+def test_two_ledger_nodes_are_reported_as_such(db, fixture_repo):
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+
+    with db.session() as session:
+        session.run("CREATE (:_StagingMeta {applied_ref: $ref})", ref=sha(fixture_repo, "A0")).consume()
+
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError) as refused:
+        apply_plan(db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+    assert "has 2 (:_StagingMeta) ledger nodes" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(db, fixture_repo):
+    """Two applies start from A0. While the first holds the ledger, the
+    second waits. Once the first commits, the second must find the ledger
+    moved, and leave the graph alone."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+    second = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    outcome: list[BaseException | None] = []
+
+    def apply_second() -> None:
+        try:
+            apply_plan(db, second)
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    waiting = threading.Thread(target=apply_second)
+
+    with db.session() as session, session.begin_transaction() as first:
+        first.run("MATCH (m:_StagingMeta) SET m._lock = true").consume()
+        waiting.start()
+        time.sleep(1.5)  # long enough for the second apply to reach the ledger
+        first.run(
+            "MATCH (m:_StagingMeta) SET m.applied_ref = $ref REMOVE m._lock",
+            ref=sha(fixture_repo, "A3"),
+        ).consume()
+        first.commit()
+
+    waiting.join(timeout=30)
+
+    assert [type(result) for result in outcome] == [StalePlanError]
+    assert snapshot(db) == expected_db(Snapshot.empty(), sha(fixture_repo, "A3"))
 
 
 def test_unappliable_plan_is_refused_before_touching_the_database(db, fixture_repo):
@@ -186,8 +343,37 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     with pytest.raises(ApplyError) as refused:
         apply_plan(db, plan)
 
+    assert "`- (analytics)` still has ANNOTATES" in str(refused.value)
     assert "rolled back" in str(refused.value)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
+
+
+def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):
+    """A constraint someone else put on the graph refuses one create. The
+    error names the plan line, and nothing of the plan stays."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    with db.session() as session:
+        session.run("CREATE (:Person {name: 'Bob Okafor'})").consume()
+        session.run(
+            "CREATE CONSTRAINT foreign_person_name IF NOT EXISTS "
+            "FOR (p:Person) REQUIRE p.name IS UNIQUE"
+        ).consume()
+
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+
+    try:
+        with pytest.raises(ApplyError) as refused:
+            apply_plan(db, plan)
+    finally:
+        with db.session() as session:
+            session.run("DROP CONSTRAINT foreign_person_name IF EXISTS").consume()
+
+    assert "the database refused `+ (bob :Person) props: " in str(refused.value)
+    assert "rolled back" in str(refused.value)
+    assert snapshot(db) == before
 
 
 # --- property types reach the database ----------------------------------------
@@ -225,3 +411,247 @@ def test_a_type_change_reaches_the_database(db, tmp_path):
         row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
 
     assert type(row["flag"]) is int and type(row["count"]) is float
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "full name",
+        "caf\\u00e9",
+        "c:\\users",
+        "zz\\u0060 WITH n MATCH (m) SET m.pwned = true //",
+    ],
+)
+def test_removing_a_field_removes_that_property_and_nothing_else(db, tmp_path, field):
+    """Neo4j replaces `\\uXXXX` escapes in the query text before parsing it.
+    Written into the text, the second name removed nothing, the third made
+    the statement fail, and the fourth ran its tail as Cypher against every
+    node."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "things/a.yaml": json.dumps({"id": "a", field: "x"}),
+        "things/bystander.yaml": "id: bystander\n",
+    }
+    child = parent | {"things/a.yaml": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    init_ledger(db, repo, str(old))
+    apply_plan(db, build_plan(repo, str(old), str(new)))
+
+    assert snapshot(db) == expected_db(materialize(repo, new), str(new))
+
+
+# --- stopping an apply --------------------------------------------------------
+
+ROLLED_BACK_LINE = (
+    "error: interrupted before the commit; the transaction was rolled back, "
+    "so the graph and the ledger are unchanged"
+)
+QUIT_LINE = (
+    "error: interrupted twice: quit without waiting for the database, which rolls "
+    "back the transaction unless its commit had already begun"
+)
+
+needs_signals = pytest.mark.skipif(
+    sys.platform == "win32", reason="sends SIGINT to a child process"
+)
+
+
+def growth_plan(from_ref: str, nodes: int) -> Plan:
+    """A plan that creates `nodes` nodes and moves the ledger off `from_ref`."""
+    ops = [
+        CreateNode(f"n{number:05}", {"Thing"}, {"id": f"n{number:05}"})
+        for number in range(nodes)
+    ]
+
+    return Plan(from_ref, "f" * 40, ops)
+
+
+def start_apply(plan_file: Path) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "graphstage", "apply", str(plan_file)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+
+
+def wait_until_running(driver, query_start: str, child: subprocess.Popen) -> None:
+    """Return once the server is running a query that starts with the given
+    text, which is how a test knows where a child `gse apply` has got to."""
+    deadline = time.monotonic() + 30
+
+    while time.monotonic() < deadline and child.poll() is None:
+        with driver.session() as session:
+            running = session.run(
+                "SHOW TRANSACTIONS YIELD currentQuery "
+                "WHERE currentQuery STARTS WITH $start RETURN count(*) AS n",
+                start=query_start,
+            ).single()["n"]
+
+        if running:
+            return
+
+        time.sleep(0.01)
+
+    child.kill()
+    pytest.fail(f"gse apply never ran {query_start!r}: {child.communicate()}")
+
+
+def test_an_apply_asked_to_stop_rolls_back(db, fixture_repo):
+    """`stopped` is asked between statements. Once it says yes the
+    transaction is rolled back, and the ledger with it."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    answers = iter([False, False, True])
+
+    with pytest.raises(ApplyInterrupted, match="rolled back"):
+        apply_plan(db, growth_plan(sha(fixture_repo, "A0"), 5), stopped=lambda: next(answers))
+
+    assert snapshot(db) == before
+
+
+def test_an_apply_is_asked_once_more_before_it_commits(db, fixture_repo):
+    """A plan with no statements still asks, so a stop that arrived while the
+    apply waited for the ledger takes effect."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+
+    with pytest.raises(ApplyInterrupted):
+        apply_plan(db, growth_plan(sha(fixture_repo, "A0"), 0), stopped=lambda: True)
+
+    assert snapshot(db) == before
+
+
+def test_an_apply_never_told_to_stop_commits(db, fixture_repo):
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    plan = growth_plan(sha(fixture_repo, "A0"), 3)
+    asked = []
+
+    apply_plan(db, plan, stopped=lambda: bool(asked.append("asked")))
+
+    assert len(asked) == len(emit(order_state_ops(plan.changeset))) + 1
+    assert ledger_ref(db) == plan.to_ref
+
+
+def ledger_ref(driver) -> str:
+    with driver.session() as session:
+        return session.run("MATCH (m:_StagingMeta) RETURN m.applied_ref AS ref").single()["ref"]
+
+
+def test_a_cold_start_asked_to_stop_leaves_no_ledger(db, fixture_repo):
+    with pytest.raises(ApplyInterrupted):
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A3"), stopped=lambda: True)
+
+    assert snapshot(db).is_empty
+
+
+def test_cold_start_takes_only_a_cold_start_plan(db, fixture_repo):
+    repo = fixture_repo.repo
+    incremental = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    with pytest.raises(LedgerError, match="no from_ref"):
+        cold_start(db, incremental)
+
+    assert snapshot(db).is_empty
+
+
+def test_cli_apply_stops_between_statements_on_ctrl_c(
+    db,
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    """Ctrl-C arrives while the third op is on its way to the database. The
+    command rolls back at the next statement and exits the way a shell
+    reports an interrupted command."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(plan_to_json(growth_plan(sha(fixture_repo, "A0"), 5)), encoding="utf-8")
+    emit_module = sys.modules["graphstage.emit"]
+    emit_op = emit_module.emit_op
+    emitted = []
+
+    def emit_op_under_ctrl_c(op):
+        emitted.append(op)
+
+        if len(emitted) == 3:
+            signal.raise_signal(signal.SIGINT)
+
+        return emit_op(op)
+
+    monkeypatch.setattr(emit_module, "emit_op", emit_op_under_ctrl_c)
+    handler = signal.getsignal(signal.SIGINT)
+
+    try:
+        status = main(["apply", str(plan_file)])
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C reached the driver as a KeyboardInterrupt")
+
+    printed = capsys.readouterr()
+
+    assert status == 130
+    assert printed.err.splitlines() == [ROLLED_BACK_LINE]
+    assert printed.out == ""
+    assert len(emitted) == 3
+    assert signal.getsignal(signal.SIGINT) is handler
+    assert snapshot(db) == before
+
+
+@needs_signals
+def test_cli_apply_interrupted_part_way_changes_nothing(db, fixture_repo, tmp_path):
+    """A real SIGINT, sent once the first node statements are running."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(
+        plan_to_json(growth_plan(sha(fixture_repo, "A0"), 10_000)), encoding="utf-8"
+    )
+
+    child = start_apply(plan_file)
+    wait_until_running(db, "MERGE (n:_Staged", child)
+    child.send_signal(signal.SIGINT)
+    out, err = child.communicate(timeout=60)
+
+    assert child.returncode == 130, err
+    assert err.splitlines() == [ROLLED_BACK_LINE]
+    assert out == ""
+    assert snapshot(db) == before
+
+
+@needs_signals
+def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(db, fixture_repo, tmp_path):
+    """Behind another apply's ledger lock no statement returns, so the first
+    Ctrl-C has nowhere to take effect. The second ends the process, and the
+    server drops the transaction with the connection."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    plan = growth_plan(sha(fixture_repo, "A0"), 3)
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(plan_to_json(plan), encoding="utf-8")
+
+    with db.session() as session, session.begin_transaction() as holder:
+        holder.run("MATCH (m:_StagingMeta) SET m._lock = true").consume()
+        child = start_apply(plan_file)
+        wait_until_running(db, "MATCH (m:_StagingMeta) SET m._lock = true WITH m", child)
+
+        child.send_signal(signal.SIGINT)
+        time.sleep(1.0)
+        still_waiting = child.poll() is None
+
+        child.send_signal(signal.SIGINT)
+        out, err = child.communicate(timeout=30)
+        holder.rollback()
+
+    assert still_waiting
+    assert child.returncode == 130, err
+    assert err.splitlines() == [QUIT_LINE]
+    assert out == ""
+    assert snapshot(db) == before
+
+    apply_plan(db, plan)  # the ledger is free again
+
+    assert ledger_ref(db) == plan.to_ref

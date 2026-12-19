@@ -103,7 +103,7 @@ class PendingEdge:
 @dataclass(frozen=True)
 class CompileWarning:
     """Loud but non-blocking (fixture B2). Codes: REIDENTIFICATION,
-    PENDING_BACKLOG."""
+    NO_MANIFESTS, PENDING_BACKLOG."""
 
     code: str
     subject: str
@@ -183,8 +183,68 @@ def op_to_dict(op: Op) -> dict:
             raise TypeError(f"not an op: {op!r}")
 
 
+def _is_text(value) -> bool:
+    return isinstance(value, str)
+
+
+def _is_names(value) -> bool:
+    return isinstance(value, (list, tuple, set, frozenset)) and all(
+        isinstance(name, str)
+        for name in value
+    )
+
+
+def _is_props(value) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(name, str) and isinstance(scalar, (str, int, float, bool))
+        for name, scalar in value.items()
+    )
+
+
+"""
+The fields of each op's wire form, each with the check its value must pass
+and the words for a value that fails it.
+"""
+_TEXT = (_is_text, "a string")
+_NAMES = (_is_names, "a list of strings")
+_PROPS = (_is_props, "an object of strings, numbers and booleans")
+_EDGE = {"src": _TEXT, "type": _TEXT, "dst": _TEXT}
+_ANNOTATION = {"code": _TEXT, "subject": _TEXT, "detail": _TEXT}
+
+_WIRE_FIELDS = {
+    "CreateNode": {"key": _TEXT, "labels": _NAMES, "props": _PROPS},
+    "DeleteNode": {"key": _TEXT},
+    "SetProps": {"key": _TEXT, "set": _PROPS, "unset": _NAMES},
+    "AddLabel": {"key": _TEXT, "label": _TEXT},
+    "RemoveLabel": {"key": _TEXT, "label": _TEXT},
+    "CreateEdge": _EDGE,
+    "DeleteEdge": _EDGE,
+    "PendingEdge": {"src": _TEXT, "type": _TEXT, "dst_ref": _TEXT},
+    "CompileWarning": _ANNOTATION,
+    "CompileError": _ANNOTATION,
+}
+
+
 def op_from_dict(d: dict) -> Op:
-    match d["op"]:
+    """The op that `op_to_dict` wrote as `d`. Raises ValueError for anything
+    else: an unknown op name, a missing field, or a field of the wrong type.
+
+    A string where a list belongs would otherwise be read letter by letter,
+    and a number or a list would reach the database as a key."""
+    name = d.get("op") if isinstance(d, dict) else None
+    fields = _WIRE_FIELDS.get(name) if isinstance(name, str) else None
+
+    if fields is None:
+        raise ValueError(f"unknown op: {_brief(d if name is None else name)}")
+
+    for field, (holds, wanted) in fields.items():
+        if field not in d:
+            raise ValueError(f"{name} has no {field!r}")
+
+        if not holds(d[field]):
+            raise ValueError(f"{name}.{field} must be {wanted}, not {_brief(d[field])}")
+
+    match name:
         case "CreateNode":
             return CreateNode(d["key"], frozenset(d["labels"]), dict(d["props"]))
         case "DeleteNode":
@@ -203,7 +263,12 @@ def op_from_dict(d: dict) -> Op:
             return PendingEdge(d["src"], d["type"], d["dst_ref"])
         case "CompileWarning":
             return CompileWarning(d["code"], d["subject"], d["detail"])
-        case "CompileError":
+        case _:
             return CompileError(d["code"], d["subject"], d["detail"])
-        case other:
-            raise ValueError(f"unknown op name: {other!r}")
+
+
+def _brief(value) -> str:
+    """A value as an error message shows it, cut to a readable length."""
+    text = repr(value)
+
+    return text if len(text) <= 60 else text[:57] + "..."

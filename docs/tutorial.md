@@ -209,7 +209,7 @@ Start the disposable database and point your `.env` at it (see
 
 ```
 $ python -m graphstage apply --init 6ca9758 --repo .
-ledger initialized at 6ca9758; cold start applied
+ledger initialized at 6ca9758; cold start applied: 2 node(s), 1 edge(s)
 
 $ python -m graphstage plan 6ca9758 773115c --repo . --out plan-a2.json
 $ python -m graphstage apply plan-a2.json
@@ -222,8 +222,9 @@ apply first checks-and-moves it. Try replaying the same plan:
 
 ```
 $ python -m graphstage apply plan-a2.json
-error: ledger is not at 6ca9758 (CAS matched 0 rows); the graph moved since
-this plan was compiled — re-plan from the current applied_ref
+error: the ledger is at 773115c and this plan starts from 6ca9758, so the
+graph has moved since the plan was compiled; re-plan from
+773115c1ab0ec893064bd518967df2c5524cf844
 ```
 
 A stale plan cannot fire, ever — the check and the data changes commit

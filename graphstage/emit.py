@@ -2,20 +2,18 @@
 
 Managed nodes carry marker label :_Staged and property _key. Emission is
 uniform — per-dataset label matching died with datasets. One op becomes one
-statement (SetProps: up to two — its SET and REMOVE halves), parameterized
-where openCypher allows and interpolated (labels, types, REMOVEd property
-names) where it does not — behind an identifier guard that refuses anything
-unsafe.
+statement. Keys, property names and values travel as parameters. Labels and
+relationship types have no parameter form in openCypher, so they are written
+into the text behind a guard that refuses anything unsafe.
 
 DeleteNode is plain DELETE, never DETACH: unknown foreign edges fail loudly,
 which is a free drift alarm (SPEC §7's foreign-data contract).
 
-Portability notes (unchanged from v1): `SET n += $map` is the one dialect
-risk (fallback: per-property statements, a one-function swap); label
-mutation on Neptune unverified; UNWIND batching is the roadmap optimization
-AND the Neptune transaction-model compatibility path. v0: one statement per
-op, 1:1 error attribution. openCypher-targeted, Neo4j-verified,
-Neptune-intended.
+Portability notes: `SET n += $map`, with its removal of every property whose
+value in the map is null, is the one dialect risk; label mutation on Neptune
+is unverified; UNWIND batching is the roadmap optimization AND the Neptune
+transaction-model compatibility path. v0: one statement per op, 1:1 error
+attribution. openCypher-targeted, Neo4j-verified, Neptune-intended.
 
 Keep this the dumbest code in the repo — if emit is getting clever, the bug
 is upstream.
@@ -48,15 +46,21 @@ class Statement:
 
 
 def _safe(name: str, kind: str) -> str:
-    """A name rendered safely into Cypher text: bare when it is a plain
-    identifier, backtick-quoted (with backticks doubled, per openCypher)
-    otherwise. Only the truly unrenderable — an empty name — is refused:
-    legal data must never crash plan emission."""
-    if IDENTIFIER_RE.match(name):
+    """A label or relationship type written into Cypher text: bare when it is
+    a plain identifier, backtick-quoted otherwise.
+
+    Neo4j replaces `\\uXXXX` escapes in the query text before it parses the
+    query, so a quoted name that holds `\\u0060` ends its own quoting. A name
+    with a backslash or a backtick is refused, and so is an empty one. The
+    compiler produces neither: labels and declared types are identifiers,
+    and `canon()` yields letters, digits and underscores."""
+    if IDENTIFIER_RE.fullmatch(name):
         return name
-    if not name:
-        raise EmitError(f"cannot render an empty {kind} in Cypher text")
-    return "`" + name.replace("`", "``") + "`"
+
+    if not name or "`" in name or "\\" in name:
+        raise EmitError(f"cannot write the {kind} {name!r} into Cypher text")
+
+    return f"`{name}`"
 
 
 def emit_op(op: StateOp) -> list[Statement]:
@@ -69,20 +73,22 @@ def emit_op(op: StateOp) -> list[Statement]:
                 text += "\nSET n:" + ":".join(_safe(label, "label") for label in sorted(labels))
             return [Statement(text, {"key": key, "props": {k: props[k] for k in sorted(props)}})]
         case SetProps(key=key, set=set_, unset=unset):
-            statements = []
-            if set_:
-                statements.append(
-                    Statement(
-                        "MATCH (n:_Staged {_key: $key}) SET n += $set",
-                        {"key": key, "set": {k: set_[k] for k in sorted(set_)}},
-                    )
+            """
+            `SET n += $map` removes a property whose value in the map is
+            null, so removals ride in the same map and no property name from
+            a data file reaches the query text.
+            """
+            changes = dict(set_) | dict.fromkeys(unset)
+
+            if not changes:
+                return []
+
+            return [
+                Statement(
+                    "MATCH (n:_Staged {_key: $key}) SET n += $set",
+                    {"key": key, "set": {name: changes[name] for name in sorted(changes)}},
                 )
-            if unset:
-                removes = ", ".join(f"n.{_safe(name, 'property')}" for name in sorted(unset))
-                statements.append(
-                    Statement(f"MATCH (n:_Staged {{_key: $key}}) REMOVE {removes}", {"key": key})
-                )
-            return statements
+            ]
         case AddLabel(key=key, label=label):
             return [
                 Statement(

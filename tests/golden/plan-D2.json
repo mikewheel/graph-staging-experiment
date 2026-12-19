@@ -26,9 +26,12 @@
       }
     },
     {
-      "cypher": "MATCH (n:_Staged {_key: $key}) REMOVE n.employee_no",
+      "cypher": "MATCH (n:_Staged {_key: $key}) SET n += $set",
       "params": {
-        "key": "frank"
+        "key": "frank",
+        "set": {
+          "employee_no": null
+        }
       }
     }
   ],

@@ -3,10 +3,10 @@
 These strings are hand-written goldens, one of the three places SPEC §8
 licenses them (error content, Cypher text, spot-pins). Emit is supposed to be
 the dumbest code in the repo, and dumb code is pinnable code: managed nodes
-addressed uniformly as (:_Staged {_key}), one statement per op (SetProps: its
-SET and REMOVE halves), parameters for values, interpolation only where
-openCypher forces it (labels, types, REMOVEd property names) — bare for plain
-identifiers, backtick-quoted otherwise, refused only when empty."""
+addressed uniformly as (:_Staged {_key}), one statement per op, parameters
+for keys, property names and values, and interpolation only where openCypher
+forces it (labels and types): bare for plain identifiers, backtick-quoted
+otherwise, refused when the name could end its own quoting."""
 
 from __future__ import annotations
 
@@ -47,17 +47,14 @@ def test_create_node_without_labels_has_no_label_clause():
     assert stmt.cypher == "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key"
 
 
-def test_set_props_emits_set_and_remove_halves():
-    assert emit_op(SetProps("frank", {"name": "Frank"}, ("employee_no", "badge"))) == [
-        Statement(
-            "MATCH (n:_Staged {_key: $key}) SET n += $set",
-            {"key": "frank", "set": {"name": "Frank"}},
-        ),
-        Statement(
-            "MATCH (n:_Staged {_key: $key}) REMOVE n.badge, n.employee_no",
-            {"key": "frank"},
-        ),
-    ]
+def test_set_props_sends_removals_as_nulls_in_the_same_map():
+    (stmt,) = emit_op(SetProps("frank", {"name": "Frank"}, ("employee_no", "badge")))
+
+    assert stmt == Statement(
+        "MATCH (n:_Staged {_key: $key}) SET n += $set",
+        {"key": "frank", "set": {"badge": None, "employee_no": None, "name": "Frank"}},
+    )
+    assert list(stmt.params["set"]) == ["badge", "employee_no", "name"]
 
 
 def test_set_props_with_only_one_direction_emits_one_statement():
@@ -100,20 +97,24 @@ def test_delete_node_is_plain_delete_never_detach():
     assert "DETACH" not in stmt.cypher
 
 
-def test_emit_quotes_non_identifier_names_instead_of_crashing():
-    """Legal data must never crash plan emission (audit 2026-08-02): a YAML
-    field may carry any string name, so REMOVE — the one place prop names hit
-    Cypher text — backtick-quotes non-identifiers, doubling embedded
-    backticks per openCypher. Same treatment for labels and types from
-    hand-built plans."""
-    (stmt,) = emit_op(SetProps("k", {}, ("full name",)))
-    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) REMOVE n.`full name`"
+def test_property_names_stay_out_of_the_query_text():
+    """A field may carry any name. Neo4j replaces `\\uXXXX` escapes in the
+    query text before parsing it, so a name holding `\\u0060` would close a
+    quoted identifier and the rest of the name would run as Cypher."""
+    name = "zz\\u0060 WITH n MATCH (m) SET m.pwned = true //"
+
+    (stmt,) = emit_op(SetProps("k", {"full name": "Ada"}, (name,)))
+
+    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) SET n += $set"
+    assert stmt.params == {"key": "k", "set": {"full name": "Ada", name: None}}
+
+
+def test_labels_and_types_that_are_not_identifiers_are_quoted():
     (stmt,) = emit_op(AddLabel("k", "Weird Label"))
     assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) SET n:`Weird Label`"
-    (stmt,) = emit_op(SetProps("k", {}, ("back`tick",)))
-    assert "REMOVE n.`back``tick`" in stmt.cypher
-    (stmt,) = emit_op(CreateEdge("a", "1ST-CHOICE", "b"))
-    assert "MERGE (a)-[:`1ST-CHOICE`]->(b)" in stmt.cypher
+
+    (stmt,) = emit_op(CreateEdge("a", "1ST_CHOICE", "b"))
+    assert "MERGE (a)-[:`1ST_CHOICE`]->(b)" in stmt.cypher
 
 
 @pytest.mark.parametrize(
@@ -121,12 +122,15 @@ def test_emit_quotes_non_identifier_names_instead_of_crashing():
     [
         CreateEdge("a", "", "b"),
         AddLabel("k", ""),
-        SetProps("k", {}, ("",)),
+        AddLabel("k", "back`tick"),
+        RemoveLabel("k", "X\\u0060 DETACH DELETE n //"),
+        CreateEdge("a", "KNOWS\\u0060]->(b) DETACH DELETE b //", "b"),
+        DeleteEdge("a", "back\\slash", "b"),
     ],
 )
-def test_emit_refuses_only_the_unrenderable(op):
-    """The one guard dumb code keeps: an EMPTY name cannot be rendered, quoted
-    or otherwise. (Compile never produces one — canon()-empty fields stay
-    inert — so this only fires on hand-built or tampered plans.)"""
+def test_emit_refuses_a_name_that_could_end_its_own_quoting(op):
+    """The compiler never produces one: labels and declared types are
+    identifiers, and canon() yields letters, digits and underscores. This
+    guards plans built by hand."""
     with pytest.raises(EmitError):
         emit_op(op)

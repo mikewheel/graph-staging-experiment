@@ -20,8 +20,10 @@ down.
 
 from __future__ import annotations
 
+import json
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import ClassVar, Mapping, Sequence
 
@@ -29,6 +31,7 @@ import yaml
 
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
+from .text import is_unicode, printable
 
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
@@ -40,14 +43,27 @@ INT_MIN, INT_MAX = -(2**63), 2**63 - 1
 RESERVED_PROP = "_key"
 RESERVED_LABELS = ("_Staged", "_StagingMeta")
 
-# Cypher-safe unquoted identifier — labels, edge types, property names that
-# get interpolated into emitted text must match this.
-IDENTIFIER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+"""
+A Cypher-safe unquoted identifier. Labels and declared edge types must match
+it in full: `$` also matches before a trailing newline, so use `fullmatch`.
+"""
+IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
-# Auto-hydration candidates (manifest-spec §5): a relative path-like string
-# ending in a data-file extension. Looked up against the tree, never the
-# filesystem, so a weird value simply fails to resolve and stays inert.
-PATH_REF_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9._-]+)*\.(?:ya?ml|json)$")
+"""
+Auto-hydration candidates (manifest-spec §5): a string shaped like the path
+of a data file in a git tree. The lookup against the tree decides whether it
+is a reference, so this only spares the lookup for strings no tree can hold.
+"""
+PATH_REF_RE = re.compile(r"[^/\x00]+(?:/[^/\x00]+)*\.(?:ya?ml|json)")
+
+
+def is_path_reference(value: str) -> bool:
+    """Whether a string could be the path of a data file in a tree: relative,
+    ending in a data-file extension, with no empty, `.` or `..` segment."""
+    if PATH_REF_RE.fullmatch(value) is None:
+        return False
+
+    return not any(segment in (".", "..") for segment in value.split("/"))
 
 
 def canon(field: str) -> str:
@@ -95,13 +111,14 @@ class FileContext:
         return answer
 
     def data(self) -> dict:
-        """The file's top-level fields as written, parsed once and cached.
+        """The file's top-level fields as written. The file is parsed once,
+        and each call returns its own copy of the mapping.
 
         A file that does not parse to a mapping reads as `{}`, so a predicate
         can test content on any file in the repo. The input discipline
         (SPEC §1.3) applies to the files a manifest claims: see `file_props`.
         """
-        return self._parsed().fields
+        return dict(self._parsed().fields)
 
     def _children(self, path: str) -> list[str]:
         if self.tree is None:
@@ -135,7 +152,7 @@ class FileContext:
         parsed = self.__dict__.get("_parse")
 
         if parsed is None:
-            parsed = _parse(self.text)
+            parsed = _parse(self.path, self.text)
             object.__setattr__(self, "_parse", parsed)
 
         return parsed
@@ -161,7 +178,7 @@ def same_answers(queries: Sequence[TreeQuery], tree: object) -> bool:
 
 @dataclass(frozen=True)
 class _Parsed:
-    """One data file's YAML, read once."""
+    """One data file's content, read once."""
 
     fields: dict  # the top-level mapping as written; {} when there is none
     problem: str | None  # why the file is not a readable mapping
@@ -196,35 +213,71 @@ class _FieldLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def _parse(text: str) -> _Parsed:
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:
-        return _Parsed({}, "not valid UTF-8", ())
+class _JsonObject(dict):
+    """A JSON object that remembers the names it spells more than once.
+    `json` keeps the last value and says nothing."""
 
+    def __init__(self, pairs: list[tuple[str, object]]):
+        super().__init__(pairs)
+        counts = Counter(name for name, _ in pairs)
+        self.repeated = [name for name, count in counts.items() if count > 1]
+
+
+class _Unreadable(Exception):
+    """Why a data file's text does not parse."""
+
+
+def _read_yaml(text: str) -> tuple[object, list[str]]:
     loader = None
 
     try:
         loader = _FieldLoader(text)
-        raw = loader.get_single_data()
+
+        return loader.get_single_data(), loader.repeated
     except yaml.YAMLError as exc:
-        return _Parsed({}, f"unparseable YAML/JSON: {exc}", ())
+        raise _Unreadable(f"unparseable YAML: {exc}") from exc
     except RecursionError:
-        return _Parsed({}, "nested too deeply to read", ())
+        raise _Unreadable("nested too deeply to read") from None
     except Exception as exc:
         """
         PyYAML builds each value as it reads it, and the constructors raise
         errors of their own: ValueError for 2024-02-30 or a date-shaped part
         number, KeyError for `!!bool maybe`.
         """
-        return _Parsed(
-            {},
-            f"a value does not read as its YAML type ({exc}); quote it if it is text",
-            (),
-        )
+        raise _Unreadable(
+            f"a value does not read as its YAML type ({exc}); quote it if it is text"
+        ) from exc
     finally:
         if loader is not None:
             loader.dispose()
+
+
+def _read_json(text: str) -> tuple[object, list[str]]:
+    body = text.removeprefix("\ufeff")
+
+    if not body.strip():
+        return None, []
+
+    try:
+        raw = json.loads(body, object_pairs_hook=_JsonObject)
+    except RecursionError:
+        raise _Unreadable("nested too deeply to read") from None
+    except ValueError as exc:
+        raise _Unreadable(f"unparseable JSON: {exc}") from exc
+
+    return raw, raw.repeated if isinstance(raw, _JsonObject) else []
+
+
+def _parse(path: str, text: str) -> _Parsed:
+    """Read a data file's text. A `.json` file is JSON; `.yaml` and `.yml`
+    are YAML 1.1. An empty file of either kind has no fields."""
+    if not is_unicode(text):
+        return _Parsed({}, "not valid UTF-8", ())
+
+    try:
+        raw, repeated = _read_json(text) if path.endswith(".json") else _read_yaml(text)
+    except _Unreadable as exc:
+        return _Parsed({}, str(exc), ())
 
     if raw is None:
         return _Parsed({}, None, ())
@@ -232,7 +285,7 @@ def _parse(text: str) -> _Parsed:
     if not isinstance(raw, Mapping):
         return _Parsed({}, f"top level must be a mapping, got {type(raw).__name__}", ())
 
-    return _Parsed(raw, None, tuple(loader.repeated))
+    return _Parsed(dict(raw), None, tuple(repeated))
 
 
 def file_props(ctx: FileContext) -> dict[str, Scalar]:
@@ -240,8 +293,18 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
     str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
     content, a non-mapping top level, repeated or empty or non-string field
     names, non-scalar values (lists/maps/null), integers outside 64 bits,
-    non-finite floats and the reserved `_key` field all raise DataFileError,
-    and the compile reports PARSE_ERROR for the file."""
+    non-finite floats, the reserved `_key` field, a symbolic link, and a file
+    name, field name or string that is not valid Unicode all raise
+    DataFileError, and the compile reports PARSE_ERROR for the file."""
+    if not is_unicode(ctx.path):
+        raise DataFileError(printable(ctx.path), "the file's name is not valid UTF-8")
+
+    if ctx.tree is not None and ctx.tree.kind(ctx.path) == "link":
+        raise DataFileError(
+            ctx.path,
+            "is a symbolic link; data is read from regular files, and links are not followed",
+        )
+
     parsed = ctx._parsed()
 
     if parsed.problem is not None:
@@ -256,7 +319,7 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         if not isinstance(field, str):
             raise DataFileError(ctx.path, f"field names must be strings, got {field!r}")
 
-        if field == "" or "\x00" in field:
+        if field == "" or "\x00" in field or not is_unicode(field):
             raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
 
         if field == RESERVED_PROP:
@@ -266,6 +329,12 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
             raise DataFileError(
                 ctx.path,
                 f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
+            )
+
+        if isinstance(value, str) and not is_unicode(value):
+            raise DataFileError(
+                ctx.path,
+                f"field {field!r}: {value!r} holds an unpaired surrogate, which is not valid Unicode",
             )
 
         if isinstance(value, float) and not math.isfinite(value):
@@ -293,11 +362,22 @@ class FieldIdentity:
 
     field: str
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.field, str) or not self.field:
+            raise ValueError(f"FieldIdentity: the field name must be a non-empty string, got {self.field!r}")
+
     def key(self, ctx: FileContext) -> str:
         data = ctx.data()
+
         if self.field not in data:
             raise MissingIdentityFieldError(self.field)
-        return str(data[self.field])
+
+        key = str(data[self.field])
+
+        if not key.strip():
+            raise MissingIdentityFieldError(self.field, "blank")
+
+        return key
 
     def describe(self) -> str:
         return f'FieldIdentity("{self.field}")'
@@ -344,12 +424,19 @@ class EdgeRule:
     on_missing: str = "fail"
 
     def __post_init__(self) -> None:
-        if self.on_missing not in ("fail", "defer"):
+        for name in ("field", "type", "target"):
+            value = getattr(self, name)
+
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"EdgeRule: {name} must be a non-empty string, got {value!r}")
+
+        if not isinstance(self.on_missing, str) or self.on_missing not in ("fail", "defer"):
             raise ValueError(
                 f'EdgeRule(field={self.field!r}): on_missing must be "fail" or "defer", '
                 f"got {self.on_missing!r}"
             )
-        if not IDENTIFIER_RE.match(self.type):
+
+        if not IDENTIFIER_RE.fullmatch(self.type):
             raise ValueError(
                 f"EdgeRule(field={self.field!r}): type {self.type!r} is not a safe "
                 "relationship identifier"

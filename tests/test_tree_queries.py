@@ -22,7 +22,7 @@ from graphstage import (
 from graphstage.compile import _EdgeResolver, _moved_by_the_tree
 from graphstage.gitio import TreeView
 from graphstage.loader import load_manifests
-from tests.support.compiler_harness import as_bag, compile_and_check, mini_repo
+from tests.support.compiler_harness import as_bag, compile_and_check, compile_pair, mini_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -32,6 +32,19 @@ from graphstage import NodeManifest
 
 class Things(NodeManifest):
     label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+# Things again, with the path as their declared identity.
+PATH_KEYED = '''\
+from graphstage import NodeManifest, PathIdentity
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("things/")
@@ -153,6 +166,26 @@ def test_a_tree_query_can_change_the_key_of_a_file_outside_the_diff(tmp_path):
     assert warning.code == "REIDENTIFICATION"
     assert warning.subject == "things/x.yaml"
     assert warning.detail.startswith(f"{BY_THE_TREE}: 'things/x.yaml' -> 'x'")
+
+
+def test_a_tree_query_can_put_a_file_outside_the_diff_in_error(tmp_path):
+    """Things keys x by its path. Once the flag exists Gated claims x as well
+    and proposes its id, so the two rules disagree about a file the commit
+    did not touch."""
+    parent = {
+        "manifests/things.py": PATH_KEYED,
+        "manifests/gated.py": gated(identity=True),
+        "things/x.yaml": "id: x\n",
+    }
+    child = parent | {"flags/on.yaml": "id: on\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_pair(repo, old, new)
+
+    assert [(error.code, error.subject) for error in compile_errors(cs)] == [
+        ("IDENTITY_CONFLICT", "things/x.yaml")
+    ]
+    assert state_ops(cs) == []
 
 
 @pytest.mark.parametrize("mode", ["incremental", "full-refresh"])

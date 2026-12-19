@@ -127,6 +127,9 @@ optimization, adopted only when profiling demands — with the oracle as the net
   F1/F2. Mechanics: read blob text, exec into an isolated module namespace,
   collect `NodeManifest` subclasses; discovery order = sorted paths, and the
   unanimity rule makes identity independent of order by construction.
+  A manifest may import the standard library, graphstage and installed
+  packages. An import that Python would serve from the repository's working
+  directory fails the load with `MANIFEST_LOAD_ERROR`.
 - **Purity rule (R-purity):** predicates, identity strategies, and edge logic are
   pure functions of FileContext — no filesystem, clock, network, randomness.
   Not mechanically enforced in v0; enforced by review and by this sentence.
@@ -211,7 +214,8 @@ Error codes: `DANGLING_REF`, `DUPLICATE_KEY` (two files, one key — B4),
 `IDENTITY_CONFLICT` (unanimity violation — B3), `MISSING_IDENTITY_FIELD`,
 `BLOCKED_DELETE` (E2), `REIDENTIFICATION_UNSUPPORTED` (F2 v0), `PARSE_ERROR`,
 `MANIFEST_LOAD_ERROR`. Warning codes: `REIDENTIFICATION` (B2's destroy+create on
-key edit), `PENDING_BACKLOG` (optional: count of open obligations).
+key edit), `NO_MANIFESTS` (the target commit declares no manifest, so its graph
+is empty), `PENDING_BACKLOG` (optional: count of open obligations).
 
 **Exclusivity (by construction):** per key, a changeset contains exactly one of
 {CreateNode | DeleteNode | (SetProps/AddLabel/RemoveLabel as needed) | nothing}.
@@ -268,7 +272,7 @@ Per-dataset label matching died with datasets; emit matches uniformly:
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
              SET n:{L1}:{L2}...                      # derived labels in text
 SetProps   : MATCH (n:_Staged {_key: $key}) SET n += $set
-             MATCH (n:_Staged {_key: $key}) REMOVE n.{p1}, n.{p2}   # if unset
+                                           # an unset property is null in $set
 AddLabel   : MATCH (n:_Staged {_key: $key}) SET n:{L}
 RemoveLabel: MATCH (n:_Staged {_key: $key}) REMOVE n:{L}
 CreateEdge : MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})
@@ -290,11 +294,16 @@ attribution. openCypher-targeted, Neo4j-verified, Neptune-intended.
 ## 7. Apply — transaction + compare-and-swap
 
 Singleton `(:_StagingMeta {applied_ref})`. One transaction:
-1. `MATCH (m:_StagingMeta) WHERE m.applied_ref = $from SET m.applied_ref = $to`
-   — update count ≠ 1 → abort (stale plan physically cannot fire).
+1. Write-lock the ledger node, then read `applied_ref`. If it is not the
+   plan's `from_ref` → abort (stale plan physically cannot fire). Otherwise
+   set it to the plan's `to_ref`. Locking before reading makes the second of
+   two concurrent applies wait and then see the moved ledger.
 2. Execute statements in phase order. 3. Commit — graph and ledger together.
 
-`gse apply --init <ref>` bootstraps (cold start = materialize + emit-all).
+`gse apply --init <ref>` bootstraps (cold start = materialize + emit-all). It
+refuses a database that already has a ledger or managed nodes. The ledger node
+carries `singleton: true` under a uniqueness constraint, so two cold starts
+cannot both create one.
 `apply` refuses any plan containing a CompileError. Foreign-data contract:
 props the compiler never wrote are preserved and ignored; foreign EDGES block
 managed deletes loudly (plain DELETE) — intentional asymmetry, documented.

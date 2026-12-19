@@ -9,6 +9,8 @@ in-band error path matters, `compile_delta`)."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from graphstage import (
@@ -23,7 +25,7 @@ from graphstage import (
     pending_edges,
     state_ops,
 )
-from tests.support.compiler_harness import mini_repo
+from tests.support.compiler_harness import mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -66,6 +68,19 @@ class Teams(NodeManifest):
 '''
 
 
+# No identity proposal: a matching file is keyed by its path.
+BARE_PY = '''\
+from graphstage import NodeManifest
+
+
+class Bare(NodeManifest):
+    label = "Bare"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("bare/")
+'''
+
+
 def single_error(repo, ref) -> "CompileError":
     """Materialize must fail with exactly one CompileError; return it."""
     with pytest.raises(CompileFailed) as exc_info:
@@ -95,6 +110,20 @@ def test_non_candidate_files_are_invisible(tmp_path):
     assert set(snap.nodes) == {"a"}
 
 
+def test_a_data_file_name_ends_with_its_extension(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+            "things/b.yaml\n": "id: b\n",
+            "things/c.yaml.bak": "id: c\n",
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
 def test_unmatched_candidate_is_silently_ignored(tmp_path):
     """A candidate matching ZERO manifests is silently ignored in v0 — not a
     node, not a warning."""
@@ -120,6 +149,69 @@ def test_json_candidates_are_nodes_too(tmp_path):
     )
     snap = materialize(repo, head)
     assert snap.nodes["a"].props == {"id": "a", "size": 3}
+
+
+def test_a_json_file_is_read_as_json(tmp_path):
+    """What `json.dumps` writes is what the node holds: exponent numbers are
+    floats, an escaped surrogate pair is one character, and U+2028 inside a
+    string stays where it is."""
+    record = {
+        "id": "sensor-7",
+        "tolerance": 1e-05,
+        "max_count": 1e16,
+        "note": "shipped \U0001F600",
+        "text": "x \u2028 y",
+        "k" * 1100: 1,
+    }
+    files = {
+        "manifests/things.py": THINGS_PY,
+        "things/escaped.json": json.dumps(record, indent="\t"),
+        "things/literal.json": json.dumps(record | {"id": "sensor-8"}, ensure_ascii=False),
+    }
+    repo, _, head = mini_repo(tmp_path, files)
+
+    nodes = materialize(repo, head).nodes
+
+    assert nodes["sensor-7"].props == record
+    assert nodes["sensor-8"].props == record | {"id": "sensor-8"}
+    assert type(nodes["sensor-7"].props["max_count"]) is float
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",                          # an empty file has no fields, as in YAML
+        "\ufeff{}\n",                # a byte-order mark before the object
+        "null\n",
+    ],
+)
+def test_a_json_file_with_no_fields_is_a_bare_node(tmp_path, body):
+    repo, _, head = mini_repo(tmp_path, {"manifests/bare.py": BARE_PY, "bare/a.json": body})
+
+    assert materialize(repo, head).nodes["bare/a.json"].props == {}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{id: a}\n",                           # YAML flow syntax
+        "id: a\n",                             # YAML
+        '{"id": "a"} # trailing comment\n',
+        '{"id": "a", "name": "one", "name": "two"}\n',
+        '{"id": "a", "ratio": NaN}\n',
+        '{"id": "a", "big": 1E400}\n',         # reads as infinity
+        '{"id": "a", "v": ' + "[" * 100000 + "]" * 100000 + "}\n",
+        '["id", "a"]\n',
+    ],
+)
+def test_a_json_file_that_is_not_one_flat_json_object_is_a_parse_error(tmp_path, body):
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": THINGS_PY, "things/a.json": body}
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.json")
 
 
 # --- loud refusals: PARSE_ERROR (§1.3) ----------------------------------------
@@ -206,6 +298,101 @@ def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(t
     assert f"expected a mapping node, but found {found}" in error.detail
 
 
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("things/a.yaml", b"id: a\nname: caf\xe9\n"),
+        ("things/a.json", b'{"id": "a", "name": "caf\xe9"}\n'),
+    ],
+)
+def test_content_that_is_not_utf8_is_reported_as_such(tmp_path, path, body):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", path)
+    assert "not valid UTF-8" in error.detail
+
+
+@pytest.mark.parametrize(
+    "path, body, named",
+    [
+        ("things/a.yaml", 'id: a\nnote: "ok \\ud83d\\ude00"\n', "'note'"),  # YAML does not pair them
+        ("things/a.yaml", 'id: a\n"\\ud800": x\n', "ud800"),
+        ("things/a.json", '{"id": "a", "note": "\\ud800"}\n', "'note'"),
+        ("things/a.json", '{"id": "a", "\\udfff": 1}\n', "udfff"),
+    ],
+)
+def test_text_with_an_unpaired_surrogate_is_a_parse_error(tmp_path, path, body, named):
+    """An escape can spell half of a surrogate pair. Such a string cannot be
+    written to a plan file or stored, and the report of it can."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", path)
+    assert named in error.detail
+    assert error.detail.encode("utf-8")
+
+
+def test_a_claimed_file_whose_name_is_not_utf8_is_a_parse_error(tmp_path):
+    """Git stores names as bytes. The report spells the stray byte as an
+    escape."""
+    repo, _, head = raw_repo(
+        tmp_path,
+        {
+            b"bare": {b"Jos\xe9.yaml": b"name: Jose\n"},
+            b"manifests": {b"bare.py": BARE_PY.encode()},
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "bare/Jos\\udce9.yaml")
+
+
+def test_an_unclaimed_file_whose_name_is_not_utf8_is_ignored(tmp_path):
+    repo, _, head = raw_repo(
+        tmp_path,
+        {
+            b"bare": {b"a.yaml": b"name: A\n"},
+            b"manifests": {b"bare.py": BARE_PY.encode()},
+            b"notes": {b"caf\xe9.yaml": b"name: cafe\n"},
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"bare/a.yaml"}
+
+
+def test_a_manifest_whose_name_is_not_utf8_is_a_load_error(tmp_path):
+    repo, _, head = raw_repo(tmp_path, {b"manifests": {b"caf\xe9.py": BARE_PY.encode()}})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/caf\\udce9.py")
+
+
+@pytest.mark.parametrize(
+    "body, state",
+    [
+        ("name: A\n", "absent"),
+        ('id: ""\nname: A\n', "blank"),
+        ('id: "   "\nname: A\n', "blank"),
+    ],
+)
+def test_an_identity_field_with_no_value_is_refused(tmp_path, body, state):
+    """A blank id would key the node as an empty string, and every reference
+    left blank would resolve to it."""
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body}
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MISSING_IDENTITY_FIELD", "things/a.yaml")
+    assert f"field 'id' is {state} in the file" in error.detail
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,
@@ -275,6 +462,34 @@ def test_a_file_claimed_by_content_must_pass_the_discipline(tmp_path):
     assert error.code == "PARSE_ERROR"
     assert error.subject == "misc/spare.yaml"
     assert "tags" in error.detail
+
+
+MEDDLING_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        data = ctx.data()
+        data.pop("kind", None)
+        data.setdefault("status", "active")
+
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_predicate_cannot_change_a_files_fields(tmp_path):
+    """`data()` hands out a copy, so what a predicate does to it stays out of
+    the node's properties and out of the next manifest's view of the file."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": MEDDLING_PY, "things/a.yaml": "id: a\nkind: person\n"},
+    )
+
+    assert materialize(repo, head).nodes["a"].props == {"id": "a", "kind": "person"}
 
 
 def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
@@ -381,7 +596,14 @@ class Things(NodeManifest):
     assert "things/a.yaml" in error.detail
 
 
-def test_an_identity_strategy_must_return_a_string_key(tmp_path):
+@pytest.mark.parametrize(
+    "body, returned",
+    [
+        ("id: 7\n", "returned 7"),
+        ("id: '  '\n", "returned '  '"),
+    ],
+)
+def test_an_identity_strategy_must_return_a_string_key_that_is_not_blank(tmp_path, body, returned):
     source = """\
 from graphstage import FieldIdentity, NodeManifest
 
@@ -399,14 +621,14 @@ class Things(NodeManifest):
         return ctx.path.startswith("things/")
 """
     repo, _, head = mini_repo(
-        tmp_path, {"manifests/things.py": source, "things/a.yaml": "id: 7\n"}
+        tmp_path, {"manifests/things.py": source, "things/a.yaml": body}
     )
 
     error = single_error(repo, head)
 
     assert error.code == "MANIFEST_LOAD_ERROR"
     assert error.subject == "manifests/things.py"
-    assert "identity.key()" in error.detail and "things/a.yaml" in error.detail
+    assert f"identity.key() {returned}" in error.detail and "things/a.yaml" in error.detail
 
 
 def test_manifest_syntax_error_is_a_load_error(tmp_path):
@@ -509,6 +731,70 @@ def test_global_keys_do_not_cross_stitch_types(tmp_path):
     snap = materialize(repo, head)
     assert set(snap.nodes) == {"a", "t1"}
     assert snap.edges == frozenset()  # no cross-type stitch, ever
+
+
+# Every data file is a node, keyed by its path.
+EVERYTHING_PY = '''\
+from graphstage import NodeManifest
+
+
+class Everything(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return True
+'''
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "things/zoë.yaml",
+        "things/日本.yml",
+        ".archive/old.yaml",
+        "things/Mary Ann.json",
+        "things/v1.2/part-7.yaml",
+    ],
+)
+def test_a_path_reference_resolves_whatever_the_path_is_made_of(tmp_path, target):
+    """A string equal to the path of a node's file is an edge to that node."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/everything.py": EVERYTHING_PY,
+            "a.yaml": f"buddy: {json.dumps(target, ensure_ascii=False)}\n",
+            target: "{}\n",
+        },
+    )
+
+    assert materialize(repo, head).edges == frozenset({("a.yaml", "BUDDY", target)})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "./things/b.yaml",
+        "things//b.yaml",
+        "things/../things/b.yaml",
+        "/things/b.yaml",
+        "things/b.yaml/",
+        "see things/b.yaml for details",
+    ],
+)
+def test_a_string_that_is_not_exactly_a_tree_path_stays_a_property(tmp_path, value):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/everything.py": EVERYTHING_PY,
+            "a.yaml": f"buddy: {json.dumps(value)}\n",
+            "things/b.yaml": "{}\n",
+        },
+    )
+
+    snap = materialize(repo, head)
+
+    assert snap.edges == frozenset()
+    assert snap.nodes["a.yaml"].props == {"buddy": value}
 
 
 def test_auto_hydration_ignores_paths_that_are_not_nodes(tmp_path):
