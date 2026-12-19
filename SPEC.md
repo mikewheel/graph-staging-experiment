@@ -1,398 +1,407 @@
-# graph-staging-experiment — SPEC v2.0
+# graphstage reference
 
-**One line:** compile git history of YAML data files, interpreted by Python strategy
-manifests, into reviewable, oracle-verified openCypher migration plans. Terraform's
-plan/apply discipline; git as the state file; the full rebuild as the oracle.
-
-**Thesis:** identity is a declared policy, labels are derived adjectives, edges are
-views over data — and every incremental shortcut is proven against a from-scratch
-rebuild after every commit.
-
-## 0. Document precedence
-
-This spec is one of THREE normative documents. Read all three before writing code.
-
-1. `git-graph-manifest-spec.md` — NORMATIVE for: manifest classes, FileContext,
-   identity strategies + unanimity rule, EdgeRule, auto-hydration + canon(), IR op
-   names, harness contract.
-2. `git-graph-fixture-v2.md` — NORMATIVE for: the commit-by-commit fixture (Phases
-   A–F), expected behaviors, parametrization, coverage map, POC floor.
-3. `SPEC.md` (this file) — NORMATIVE for: state model, IR semantics and additions,
-   ordering, Cypher emission, apply/ledger, invariants, milestones.
-
-Conflicts are resolved by §0.1 below. Anything still ambiguous: STOP AND ASK —
-do not improvise an interface (manifest-spec's own rule, extended to all three).
-
-### 0.1 Supersessions and deliberate deviations
-
-| Topic | Resolution |
-|---|---|
-| YAML manifest (SPEC v1) | DEAD. Python strategy manifests per manifest-spec. |
-| `Key = (dataset, key)` tuple (v1) | DEAD. `Key = str`, one **global namespace** (D1 depends on it). |
-| Required declared keys (v1) | DEAD. Identity = per-manifest policy; repo default `PathIdentity`. |
-| Edge fields consumed, not props (v1) | REVERSED. **Every YAML field is a property.** Edges are derived views. Enables derived indexes (§1.2). |
-| `MANIFEST_DRIFT` refusal (v1) | DEAD. Manifest-touching diffs trigger **full-refresh mode** (§3.3). F2 (identity change) refuses with `REIDENTIFICATION_UNSUPPORTED` in v0; oracle-defined semantics kept as xfail. |
-| `SetProps(key, props)` (uploads §7) | CORRECTED to `SetProps(key, set, unset)`. Props-only cannot express D2's field removal; the oracle invariant fails without `unset`. |
-| No warning vehicle in IR (uploads) | ADDED `CompileWarning` annotation op (B2 requires a loud, testable warning). |
-| `on_missing="defer"`, `on_delete="cascade"` base defaults (uploads §4/§6) | Framework defaults are LOUD: `fail` / `block` (ratified 2026-08-01; re-confirmed 2026-08-02). Fixture manifests declare their quiet policies EXPLICITLY (Teams already does; People's team rule adds `on_missing="defer"`). Fixture behavior unchanged. Flip = one line in `NodeManifest`/`EdgeRule` if overruled. |
-| Fixture addition (RATIFIED 2026-08-02) | **B4 (compile-error):** two DIFFERENT files whose strategies yield the SAME key → `DUPLICATE_KEY` naming both files and both strategies. Same-key-same-file = label stacking (D1, fine); same-key-different-files = silent merge in the oracle dict = data loss. Fires under the `FieldIdentity` parametrization; the `PathIdentity` variant compiles clean (paths are tree-unique) — assert both rows. Ambiguity is loud. |
+What the compiler reads, what it produces and what it refuses. Section numbers are stable: the code and the tests cite them as `SPEC §n`.
 
 ## 1. State model
 
 ```python
 Scalar = str | int | float | bool
 Key = str
-# One global namespace. PathIdentity keys are tree-unique by construction;
-# FieldIdentity keys are author-managed. Same key from multiple manifests on the
-# SAME file = one node, stacked labels (D1). Same key from DIFFERENT files =
-# CompileError DUPLICATE_KEY (B4). If you want namespacing, prefix your ids.
+Edge = tuple[Key, str, Key]          # (source key, relationship type, target key)
 
 @dataclass(frozen=True)
 class NodeRecord:
-    """Everything the graph knows about one node.
-
-    `labels` are adjectives, not tattoos: derived on every compile from manifest
-    predicates over file content, so they appear and vanish as content changes
-    (fixture D1/D2). Never treat a label as identity — the key is identity.
-
-    `props` is the totality of the file's fields, INCLUDING reference fields like
-    `team` or `mentor`. Edges are derived views over these props; retaining the
-    raw datum is what lets pending/reverse indexes be recomputed from state alone
-    (§1.2) and keeps the author's file the honest record. Scalars only in v0.
-    """
     labels: frozenset[str]
     props: dict[str, Scalar]
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One complete photograph of the graph implied by one git tree.
-
-    Two producers, one type: `materialize(repo, ref)` builds it by full compile
-    (the ORACLE, and the full-refresh/cold-start path), and
-    `apply_changeset(prev, cs)` builds it by advancing the previous photograph
-    (the incremental path under test). Every correctness claim in this project
-    reduces to equality between the two — that is the headline invariant (§8).
-
-    Contains only graph truth: nodes and edges. Pending obligations and
-    unresolved reference candidates are DERIVED views (§1.2), never stored, so
-    state can never drift from its own bookkeeping.
-
-    Frozen: snapshots are values. To change one, compile and apply a changeset.
-    """
     nodes: dict[Key, NodeRecord]
-    edges: frozenset[tuple[Key, str, Key]]   # (src_key, REL_TYPE, dst_key)
+    edges: frozenset[Edge]
 ```
 
-### 1.1 Reference resolution (both compile modes)
+A `Snapshot` is the graph one commit implies.
 
-- **Declared rules** (`EdgeRule`): the field value is a KEY. Target resolves iff a
-  node with that key exists in (prev state ∪ this changeset's creates) AND its
-  labels include the target manifest's label — global keys must not cross-stitch
-  types (a Person keyed `mna` never satisfies `target="teams"`). Unresolved →
-  policy: `defer` → `PendingEdge` annotation; `fail` → `CompileError DANGLING_REF`.
-- **Auto-hydration**: the field value is a PATH-LIKE string (regex per
-  manifest-spec §5). Resolves iff the path exists as a data file in the NEW tree;
-  the edge target key is obtained by running identity resolution on THAT file's
-  FileContext (one file read; pure). Unresolved → inert prop, no obligation.
+| Part | Rule |
+|---|---|
+| Node | One data file that at least one manifest matches |
+| Key | The node's identity. Keys share one namespace across the whole repository, and two files that resolve to one key are a `DUPLICATE_KEY` error |
+| Labels | The `label` of every manifest that matches the file, computed again on every compile |
+| Properties | Every top-level field of the file, including the fields that hold references |
+| Edge | Derived from a property: a declared rule or a path reference (§1.1). Edges carry no properties, and two nodes have at most one edge of a type in each direction |
+| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0` |
 
-### 1.2 Derived views (no persisted indexes in v0)
+### 1.1 Reference resolution
 
-At the start of every incremental compile, derive from `prev` + manifests:
-- **Pending index**: nodes whose declared-rule fields (present in props) have no
-  corresponding edge and whose target key is absent → consulted on every ADD so
-  a newly arriving target materializes waiting edges (A3).
-- **Reverse candidate index**: path-like prop values that do not resolve →
-  keyed by target path; consulted on every ADD (C3).
+| | Declared rule | Path reference |
+|---|---|---|
+| Written as | `EdgeRule(field, type, target)` in a manifest | Nothing: any string field whose value is the path of a data file |
+| Field value | The key of the target node. A value of another type is converted with `str()` | A relative path ending in `.yaml`, `.yml` or `.json`, with no empty, `.` or `..` segment |
+| Resolves when | A node with that key exists and carries a label of the `target` dataset | The path is a data file in the commit and that file is a node |
+| Target key | The field value | The key of the file at that path |
+| Edge type | The rule's `type` | `canon(field)`: `mentor` gives `MENTOR`, `reportsTo` gives `REPORTS_TO`, `works-with` gives `WORKS_WITH` |
+| Unresolved | `on_missing="fail"`: a `DANGLING_REF` error. `on_missing="defer"`: a `PendingEdge` | The value stays a plain property |
 
-Cost is O(state) per compile. Persisted incremental indexes are a roadmap
-optimization, adopted only when profiling demands — with the oracle as the net.
+A field with a declared rule is never read as a path reference. `canon` keeps ASCII letters and digits only, and a field name that has none gives no edge.
+
+### 1.2 Derived views
+
+Open obligations and unresolved path references are computed from the properties on every compile and stored nowhere. Each compile resolves the references of every file of the target commit, so:
+
+- an edge is created in the commit that adds its target, even when the source file is unchanged;
+- an edge is deleted in the commit that removes its target, re-keys it or takes away the label a rule requires;
+- every plan lists every obligation that is open at its target commit.
 
 ### 1.3 Input discipline
 
-- Candidate data files = tree paths matching `\.(ya?ml|json)$` outside
-  `manifests/`. Everything else is invisible to the compiler (no node, no
-  error) — a stray README cannot detonate a path-based predicate.
-- A candidate matching ZERO manifests is silently ignored in v0 (not a node,
-  not a warning).
-- Reserved names: `_key` (property), `_Staged` and `_StagingMeta` (labels).
-  A data file declaring `_key` → `CompileError PARSE_ERROR`.
-- Non-scalar YAML values (lists/maps) → `CompileError PARSE_ERROR` in v0:
-  scalars-only is a declared boundary (§1), enforced loudly rather than
-  serialized silently.
-- A data file nests collections at most 100 deep and holds at most 1,000,000
-  keys and values, where each YAML alias counts as a copy of the value it
-  names. A file past either limit, or one with an alias inside the value it
-  names, is unreadable: `CompileError PARSE_ERROR` when a manifest claims it,
-  and `{}` to a predicate that reads it.
+A candidate data file is a path ending in `.yaml`, `.yml` or `.json` outside `manifests/`. Every other file is ignored. A candidate that no manifest matches is ignored too, whatever it holds.
 
-## 2. Manifests — deltas on top of manifest-spec
+A file that a manifest matches must be a flat mapping of field names to scalars. Each row is a `PARSE_ERROR` naming the file:
 
-- Manifests are loaded **from the git tree at the ref being compiled** (never the
-  working directory). This preserves versioning-for-free and is load-bearing for
-  F1/F2. Mechanics: read blob text, exec into an isolated module namespace,
-  collect `NodeManifest` subclasses; discovery order = sorted paths, and the
-  unanimity rule makes identity independent of order by construction.
-  A manifest may import the standard library, graphstage and installed
-  packages. An import that Python would serve from the repository's working
-  directory fails the load with `MANIFEST_LOAD_ERROR`.
-- **Purity rule (R-purity):** predicates, identity strategies, and edge logic are
-  pure functions of FileContext — no filesystem, clock, network, randomness.
-  Not mechanically enforced in v0; enforced by review and by this sentence.
-- **Security posture:** manifest code executes at compile time with the
-  compiler's privileges. v0 is for single-author repos; run compiles inside the
-  container. Multi-tenant hardening is roadmap, not a v0 promise.
-- Framework defaults are loud (`fail`/`block`) per §0.1; fixture manifests carry
-  their policies explicitly.
+| Content | Example |
+|---|---|
+| Text that does not parse, or is not UTF-8 | |
+| A top level that is not a mapping | a list, a bare string |
+| A value that is not a string, number or boolean | a list, a nested mapping, `null`, an empty value, an unquoted date |
+| A float that is not finite | `.inf`, `.nan` |
+| An integer outside 64 bits | |
+| A field name that is repeated, empty, not a string, or `_key` | |
+| A symbolic link in place of a regular file | |
+| More than 100 levels of nesting, or more than 1,000,000 keys and values with each YAML alias counted as a copy of what it names | |
 
-## 3. Compilation model
+A `.json` file is strict JSON. A `.yaml` or `.yml` file is YAML 1.1 as PyYAML's safe loader reads it:
+
+| Unquoted text | Read as |
+|---|---|
+| `yes`, `no`, `on`, `off`, `true`, `false` in any case | A boolean |
+| `0123`, `0x1F`, `1_000` | The integers 83, 31 and 1000 |
+| `12:30:00` | The integer 45000 |
+| `2024-01-15` | A date, which is refused |
+| `1e3` | The string `1e3` |
+
+Quote any text that could be read as another type.
+
+`ctx.data()` returns `{}` for a file that does not parse, so a predicate can test the content of any file. A file matched only by its content is therefore not a node while it is unreadable, and no error names it.
+
+Reserved names: the property `_key` and the labels `_Staged` and `_StagingMeta`.
+
+## 2. Manifests
+
+A manifest is a `NodeManifest` subclass in a Python file under `manifests/` of the data repository. The compiler reads manifest code from the commit it compiles, so a change of rules is a commit like any other.
 
 ```python
-materialize(repo, ref) -> Snapshot
-# THE ORACLE and the full-refresh/cold-start compiler. Full walk of the tree:
-# load manifests at ref; for each data file, evaluate predicates (labels),
-# resolve identity (unanimity), collect props; then resolve all edges (§1.1).
-# Pure: (repo, ref) fully determine the output.
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
 
-GitDelta = list[tuple[Literal["A", "M", "D"], str]]
-# Raw statuses old_ref→new_ref from pygit2 with rename detection OFF — never
-# call find_similar(). Renames MUST arrive as D+A; B1 tests exactly this, and
-# pygit2's similarity heuristic would helpfully break the test if allowed.
 
-compile_delta(prev: Snapshot, repo, old_ref, new_ref, delta: GitDelta) -> Changeset
-# THE SYSTEM UNDER TEST. Touches only delta files plus the derived views (§1.2).
-# Manifests are loaded ONCE, from new_ref: in incremental mode they are
-# guaranteed identical at both refs (any manifests/ change routes to §3.3).
-#
-# OLD-KEY RESOLUTION (the rule that makes M and D implementable under
-# FieldIdentity — Snapshot stores no paths, and a deleted file's content is
-# absent from the new tree): for every M or D entry, compute the OLD key by
-# running identity resolution on the file's OLD content (FileContext against
-# old_ref's tree; delta files only, so this stays cheap). For A and M, the NEW
-# key comes from new content. An M whose old and new keys differ compiles as
-# destroy+create plus CompileWarning REIDENTIFICATION (B2). Old PROPS for
-# SetProps come from prev state — the ledger is authoritative — not from
-# re-parsing the old blob.
+class People(NodeManifest):
+    label = "Person"
+    identity = FieldIdentity("id")
+    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer")]
+    on_delete = "block"
 
-apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot
-# Pure fold of state ops in phase order; annotations are no-ops. The local
-# train's engine, and the left-hand side of the headline invariant.
+    def matches(self, ctx):
+        return ctx.path.startswith("people/")
 ```
 
-```python
-Changeset = list[Op]        # unordered facts + annotations, straight from compile
-```
+| Attribute | Value | Default |
+|---|---|---|
+| `label` | The label of matching nodes: a letter followed by letters, digits and underscores | required |
+| `identity` | `FieldIdentity("field")`, `PathIdentity()` or `None` | `None` |
+| `edges` | A list or tuple of `EdgeRule` | `()` |
+| `on_delete` | `"block"` or `"cascade"` (§3.5) | `"block"` |
+| `matches(ctx)` | Whether the manifest claims the file. It must return `True` or `False` | required |
+
+### 2.1 FileContext
+
+`matches` and the identity strategies see one file through a `FileContext`:
+
+| Member | Returns |
+|---|---|
+| `ctx.path` | The file's path from the repository root |
+| `ctx.data()` | The top-level fields as a dict; `{}` when the file does not parse to a mapping |
+| `ctx.raw()` | The file's bytes |
+| `ctx.exists(path)` | Whether the commit holds a file or folder at `path`, written without a leading slash |
+| `ctx.children(path)` | The sorted paths directly inside a folder; `[]` for anything else. `""` is the root |
+
+A file whose manifests called `exists` or `children` is compiled again whenever one of those answers changes, so its labels and key follow the tree.
+
+### 2.2 Identity
+
+| Strategy | Key | A file rename | An edit of the `id` field |
+|---|---|---|---|
+| `FieldIdentity("id")` | `str()` of the field's value | Changes nothing | Deletes the node and creates another, with a `REIDENTIFICATION` warning |
+| `PathIdentity()` | The file's path | Deletes the node and creates another | Updates a property |
+
+- Every matching manifest that declares an identity must give the same key, or the file is an `IDENTITY_CONFLICT`.
+- A file whose matching manifests declare none is keyed by `PathIdentity`.
+- A missing or blank identity field is a `MISSING_IDENTITY_FIELD`.
+
+### 2.3 EdgeRule
+
+| Argument | Meaning |
+|---|---|
+| `field` | The field that holds the target's key |
+| `type` | The relationship type: a letter followed by letters, digits and underscores |
+| `target` | The dataset of the target: the name of a manifest module, so `"teams"` is `manifests/teams.py`. The target node must carry the label of a manifest in that module |
+| `on_missing` | `"fail"` (default) or `"defer"` |
+
+One field gives at most one edge per rule. A relationship that needs properties of its own is modelled as a node with two references.
+
+### 2.4 Loading
+
+| Rule | Detail |
+|---|---|
+| Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
+| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. Classes it imports belong to the package they came from |
+| A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
+| Imports | The standard library, graphstage and installed packages. A relative import, and a module Python would read from the repository's working directory, are refused |
+| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR` |
+| No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
+
+Manifest code must be a pure function of its `FileContext`: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
+
+## 3. Compilation
+
+### 3.1 `materialize(repo, ref) -> Snapshot`
+
+Builds the graph of one commit from nothing: load the manifests, evaluate every candidate file (labels, key, properties), then resolve every reference. The result depends on the repository and the commit alone. A commit that does not compile raises `CompileFailed` with its errors.
+
+### 3.2 `compile_delta(prev, repo, old_ref, new_ref, delta) -> Changeset`
+
+Compiles the change from one commit to another into a list of ops (§4). `prev` is the graph at `old_ref` and `delta` is `git_delta(repo, old_ref, new_ref)`: a list of `("A" | "M" | "D", path)` with rename detection off, so a rename is a delete and an add.
+
+| Step | Rule |
+|---|---|
+| Old key | For a modified or deleted file, identity is resolved on the file's old content |
+| New key | For an added or modified file, identity is resolved on its new content |
+| Reconciliation | Per key. A key on both sides is one node, updated in place, whichever paths it was read from |
+| Old properties | Taken from `prev` |
+| References | Resolved for every file of the new commit (§1.2) |
+
+A modified file whose key changes is a delete and a create, with a `REIDENTIFICATION` warning.
 
 ### 3.3 Mode selection
 
-Any path under `manifests/` in the delta → **full-refresh mode**: run
-`materialize(repo, new_ref)`, diff it against `prev` with the keyed differ
-(v1's two-snapshot diff, alive and well), emit only the delta (F1). v0 refreshes
-the whole tree — "affected datasets" scoping is roadmap. If the refresh implies
-re-identification of existing nodes (an identity strategy changed — F2), v0
-refuses with `CompileError REIDENTIFICATION_UNSUPPORTED`; the xfail oracle test
-documents the target semantics for the future implementation.
+| Mode | Chosen when | Method |
+|---|---|---|
+| Incremental | The diff has no path under `manifests/` | §3.2 |
+| Full refresh | The diff has a path under `manifests/`, or `old_ref` is `None` | `materialize(repo, new_ref)`, compared with `prev` by key |
 
-## 4. IR
+Full refresh applies the delete policy and gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
 
-Seven **state ops** (generators — one elementary move per degree of freedom:
-node existence ×2, labels ×2, props ×1 bidirectional, edge existence ×2):
+### 3.4 Errors
+
+`compile_delta` reports errors as `CompileError` ops inside the changeset. A changeset with an error has no state ops. Errors arrive in rounds, and a round is reported once the one before it is clear:
+
+1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`.
+2. Problems between nodes: `DANGLING_REF` and `BLOCKED_DELETE`. Full refresh reports `DANGLING_REF`, `REIDENTIFICATION_UNSUPPORTED` and `BLOCKED_DELETE` one kind at a time, in that order.
+
+`materialize` raises the errors of round 1, or else the `DANGLING_REF` errors.
+
+### 3.5 Deletes
+
+A node is deleted when no file of the new commit resolves to its key. Its outgoing edges are deleted with it. Edges into it are deleted because their sources no longer resolve.
+
+The policy comes from the manifests of the target commit that match the node's old file:
+
+| `on_delete` | Effect |
+|---|---|
+| `"block"` on any of them | The delete is a `BLOCKED_DELETE` error while a surviving file still refers to the node and that reference continues an edge the node had. The error lists the edges |
+| `"cascade"` on all of them | The delete goes through |
+
+A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it.
+
+### 3.6 `apply_changeset(prev, changeset) -> Snapshot`
+
+Applies the state ops of a changeset to a snapshot in phase order (§5). It raises `PlanUnappliable` for a changeset that holds an error, and `ValueError` for an op whose precondition fails, such as creating a node that exists. `diff_snapshots(prev, new)` returns the ops that turn one snapshot into another.
+
+## 4. Ops
+
+State ops, each one statement against the database:
 
 ```python
-CreateNode(key, labels: frozenset[str], props: dict)
-DeleteNode(key)                              # policy expansion happens in compile
-SetProps(key, set: dict, unset: tuple[str, ...])   # delta BOTH directions (§0.1)
+CreateNode(key, labels, props)
+DeleteNode(key)
+SetProps(key, set, unset)        # properties to write, property names to remove
 AddLabel(key, label)
 RemoveLabel(key, label)
 CreateEdge(src_key, type, dst_key)
 DeleteEdge(src_key, type, dst_key)
 ```
 
-Three **annotation ops** (no state change, no Cypher):
+Annotations, which change nothing:
 
 ```python
-PendingEdge(src_key, type, dst_key_ref)      # visible deferred obligation (A2)
-CompileWarning(code, subject, detail)        # loud but non-blocking (B2)
-CompileError(code, subject, detail)          # any present -> plan unappliable
+PendingEdge(src_key, type, dst_key_ref)    # a deferred reference that is still unresolved
+CompileWarning(code, subject, detail)
+CompileError(code, subject, detail)        # a plan with one cannot be applied
 ```
 
-Error codes: `DANGLING_REF`, `DUPLICATE_KEY` (two files, one key — B4),
-`IDENTITY_CONFLICT` (unanimity violation — B3), `MISSING_IDENTITY_FIELD`,
-`BLOCKED_DELETE` (E2), `REIDENTIFICATION_UNSUPPORTED` (F2 v0), `PARSE_ERROR`,
-`MANIFEST_LOAD_ERROR`. Warning codes: `REIDENTIFICATION` (B2's destroy+create on
-key edit), `NO_MANIFESTS` (the target commit declares no manifest, so its graph
-is empty), `PENDING_BACKLOG` (optional: count of open obligations).
+A changeset holds, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`.
 
-**Exclusivity (by construction):** per key, a changeset contains exactly one of
-{CreateNode | DeleteNode | (SetProps/AddLabel/RemoveLabel as needed) | nothing}.
-Edge ops arise from disjoint differences. Label ops are first-class (not props)
-because labels are derived adjectives with their own Cypher syntax and D1/D2
-flip them independently of everything else.
+| Error | Raised when | Fix |
+|---|---|---|
+| `PARSE_ERROR` | A matched file breaks §1.3 | Correct the file |
+| `MISSING_IDENTITY_FIELD` | The field of a `FieldIdentity` is absent or blank | Add the field |
+| `IDENTITY_CONFLICT` | Manifests matching one file give different keys | Make the identities agree, or narrow a predicate |
+| `DUPLICATE_KEY` | Two files resolve to one key | Change one key |
+| `DANGLING_REF` | A declared reference under `on_missing="fail"` has no target | Add the target, correct the value, or use `on_missing="defer"` |
+| `BLOCKED_DELETE` | A node under `on_delete="block"` is deleted while files still refer to it | Change the referring files in the same commit, or keep the node |
+| `REIDENTIFICATION_UNSUPPORTED` | A rules change would re-key unchanged files | §11 |
+| `MANIFEST_LOAD_ERROR` | A manifest module fails to load or declares something invalid, or manifest code raises on a file | Correct the manifest |
 
-**Completeness:** any Snapshot→Snapshot transition is expressible; the
-constructive proof is the keyed differ itself (delete A-only edges/nodes, create
-B-only nodes, fix overlap labels/props, create B-only edges). Sufficiency is
-relative to §1's declared boundaries (no edge props — reify; no parallel
-duplicate edges; scalar props).
+| Warning | Raised when |
+|---|---|
+| `REIDENTIFICATION` | A modified file's key changed, so its node is deleted and another created |
+| `NO_MANIFESTS` | The target commit declares no manifest |
 
-**Policies live in compile, not ops:** `cascade` expands to explicit
-DeleteEdge+DeleteNode; `block` emits `BLOCKED_DELETE` listing dependent edges
-(E2's required error content).
+## 5. Ordering
 
-## 5. Ordering — five phases, no runtime DAG
+`order_state_ops` sorts a changeset into five phases, and by canonical JSON within a phase:
 
-```
-P1 CreateNode → P2 SetProps/AddLabel/RemoveLabel → P3 CreateEdge
-→ P4 DeleteEdge → P5 DeleteNode
-```
+| Phase | Ops |
+|---|---|
+| 1 | `CreateNode` |
+| 2 | `SetProps`, `AddLabel`, `RemoveLabel` |
+| 3 | `CreateEdge` |
+| 4 | `DeleteEdge` |
+| 5 | `DeleteNode` |
 
-Stable lexicographic sort within each phase → deterministic plans.
+An op needs other things to exist and uses no value another op produces, so the order between op types is fixed: nodes exist before the edges that join them, and edges are gone before their nodes.
 
-> **DESIGN NOTE (quote this in the memo):** ops carry *existence preconditions*,
-> never *data-value dependencies* — no op consumes another op's output.
-> Existence stratifies exactly by op type, so the five phases are a
-> **topological sort performed at design time** on five types, instead of at
-> runtime on N ops. Terraform walks a DAG per plan because its resources pass
-> values to each other; we proved once what it must re-derive every run.
-> **Tripwire:** the first future op that consumes another op's output (DB-generated
-> IDs, computed cross-record fields) ends this regime — hire the DAG walker.
+The one database constraint the order relies on is the uniqueness of `_key` on `_Staged` nodes. A constraint added by others can reject a state that exists only part-way through a plan, and the apply then fails.
 
-Verified against every v2 feature: strategies, predicates, auto-hydration, and
-full-refresh all derive from tree+state at compile time, not from op outputs.
-The hazards remain unrepresentable: an edge to a never-created node was caught
-by policy upstream; an edge to a node deleted in this changeset cannot exist
-because deleted ⇒ absent from the new tree ⇒ nothing derives it. Pending/reverse
-materializations (A3, C3) land as ordinary CreateEdge in P3, after P1.
+## 6. Emit
 
-**Constraint contract:** the only DB constraint assumed is uniqueness of `_key`
-on `:_Staged` (§6) — provably safe under this ordering (re-identification uses
-distinct keys). Other user constraints may trip transiently and are out of
-contract in v0.
-
-## 6. Emit — openCypher, `_Staged`/`_key` addressing
-
-Managed nodes carry marker label `:_Staged` and property `_key` (reserved).
-Per-dataset label matching died with datasets; emit matches uniformly:
+Every managed node carries the label `_Staged` and its key in the property `_key`. One op is one statement:
 
 ```
 CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
-             SET n:{L1}:{L2}...                      # derived labels in text
+             SET n:L1:L2
 SetProps   : MATCH (n:_Staged {_key: $key}) SET n += $set
-                                           # an unset property is null in $set
-AddLabel   : MATCH (n:_Staged {_key: $key}) SET n:{L}
-RemoveLabel: MATCH (n:_Staged {_key: $key}) REMOVE n:{L}
+AddLabel   : MATCH (n:_Staged {_key: $key}) SET n:L
+RemoveLabel: MATCH (n:_Staged {_key: $key}) REMOVE n:L
 CreateEdge : MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})
-             MERGE (a)-[:{T}]->(b)
-DeleteEdge : MATCH (a:_Staged {_key: $src})-[r:{T}]->(b:_Staged {_key: $dst})
+             MERGE (a)-[:T]->(b)
+DeleteEdge : MATCH (a:_Staged {_key: $src})-[r:T]->(b:_Staged {_key: $dst})
              DELETE r
-DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n   # plain DELETE, never
-             # DETACH: unknown foreign edges fail loudly = free drift alarm
+DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
 ```
 
-Annotations emit nothing. Cypher is tested as TEXT against golden files
-(harness contract) — another reason determinism is a test, not an aspiration.
-Portability notes unchanged from v1: `SET n += $map` is the one dialect risk
-(fallback: per-property statements, a one-function swap); label mutation on
-Neptune unverified; UNWIND batching is the roadmap optimization AND the Neptune
-transaction-model compatibility path. v0: one statement per op, 1:1 error
-attribution. openCypher-targeted, Neo4j-verified, Neptune-intended.
+- Keys, property names and values are parameters. A removed property is a `null` in `$set`.
+- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, and one that holds a backtick or a backslash is refused with `EmitError`.
+- `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
 
-## 7. Apply — transaction + compare-and-swap
+The statements are openCypher and are tested against Neo4j 5.
 
-Singleton `(:_StagingMeta {applied_ref})`. One transaction:
-1. Write-lock the ledger node, then read `applied_ref`. If it is not the
-   plan's `from_ref` → abort (stale plan physically cannot fire). Otherwise
-   set it to the plan's `to_ref`. Locking before reading makes the second of
-   two concurrent applies wait and then see the moved ledger.
-2. Execute statements in phase order. 3. Commit — graph and ledger together.
+## 7. Apply
 
-`gse apply --init <ref>` bootstraps (cold start = materialize + emit-all). It
-refuses a database that already has a ledger or managed nodes. The ledger node
-carries `singleton: true` under a uniqueness constraint, so two cold starts
-cannot both create one.
-`apply` refuses any plan containing a CompileError. Foreign-data contract:
-props the compiler never wrote are preserved and ignored; foreign EDGES block
-managed deletes loudly (plain DELETE) — intentional asymmetry, documented.
+The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holding the full id of the commit the graph reflects.
+
+`apply_plan(driver, plan)` runs one transaction:
+
+1. Write-lock the ledger node and read `applied_ref`. If it differs from the plan's `from_ref`, raise `StalePlanError`. Otherwise set it to the plan's `to_ref`.
+2. Run the plan's statements in phase order.
+3. Commit.
+
+| Situation | Result |
+|---|---|
+| The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
+| No ledger, or more than one | `LedgerError` |
+| Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
+| The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
+| A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
+| The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
+
+`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
+
+Data of other origin in the same database:
+
+| Kind | Treatment |
+|---|---|
+| A property graphstage did not write, on a managed node | Kept through every update |
+| A relationship graphstage did not write, on a managed node | Stops the delete of that node, and the apply fails |
+| A node without the `_Staged` label | Left alone |
+
+Settings come from the environment, and from `.env` in the current folder for variables the environment lacks:
+
+| Variable | Default |
+|---|---|
+| `LOCAL_NEO4J_URI` | `neo4j://127.0.0.1:7687`; the scheme is one of `neo4j`, `neo4j+s`, `neo4j+ssc`, `bolt`, `bolt+s`, `bolt+ssc` |
+| `LOCAL_NEO4J_USER` | `neo4j` |
+| `LOCAL_NEO4J_PASSWORD` | empty |
+
+Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `127.0.0.1` or `0.0.0.0` host is replaced with `host.docker.internal`.
 
 ## 8. Invariants
 
-**THE ORACLE INVARIANT (headline, from fixture v2):** after every commit `n`,
-`apply_changeset(state_{n-1}, compile_delta(...)) == materialize(repo, ref_n)`.
-Subsumes v1's convergence and commutation: the incremental fold (local train)
-must land where the full rebuild (express) lands, at every station. No expected
-graph state is ever hand-written. Hand-written goldens exist ONLY for:
-CompileError/Warning content (B3, B4, E2, B2), Cypher text (§6), and a few
-oracle spot-pins (A1, C1, D1 asserted directly, so oracle bugs cannot hide
-behind agreeing-with-itself).
+| Invariant | Statement |
+|---|---|
+| Oracle | `apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, new))) == materialize(repo, new)` whenever the changeset has no error |
+| Idempotence | `diff_snapshots(s, s) == []`, and a range that changes no file compiles to no state ops |
+| Determinism | The same repository and refs give the same `plan.json`, byte for byte |
+| Squash equals fold | A plan over a range, applied to the graph at its start, gives the same graph as the plans of its commits applied in turn |
+| Same errors | `compile_delta` and `materialize` report the same errors for a commit |
 
-Supporting invariants:
-- **Idempotence:** `diff(S, S) == []`; empty delta → empty changeset.
-- **Determinism:** same inputs → byte-identical serialized plans and Cypher.
-  Sort every collection you serialize; no dict/set iteration-order leakage.
-- **Purity:** strategies and predicates per §2's R-purity (review-enforced).
-- **Regime honesty:** Phase B parametrization runs under both identity regimes;
-  the differing-outcomes table is asserted, not smoothed over.
-- **Squash ≡ fold (plan level, M6):** `gse plan` over the full A0→HEAD range,
-  applied from empty, equals the fold of per-commit plans, equals
-  `materialize(HEAD)`. Multi-commit ranges are the production usage pattern —
-  tested, not assumed.
+## 9. Demo repository
 
-## 9. Fixture
+`tests/support/fixture_repo.py` builds a repository of 21 commits with fixed ids, each showing one behaviour. The code and the tests name its commits by label, `A0` to `F2`. [tests/README.md](tests/README.md) lists them.
 
-`git-graph-fixture-v2.md` is normative: Phases A–F, generated by
-`tools/make_fixture.py` (fixture as code; both Phase-B parametrizations).
-**B4** is ratified and normative (§0.1): a compile-error test alongside B3,
-asserted under both identity regimes. Note D2 is the test
-that forces `SetProps.unset` — if it passes with props-only SetProps, the
-harness is broken, not the feature. **POC floor: Phase A alone** (fixture v2's
-own triage plan); every later phase is independently demoable.
-
-## 10. CLI
+## 10. Command line
 
 ```
-gse plan <from_ref> <to_ref>    # human-readable changeset (phases, annotations,
-                                # errors), then plan.json; nonzero if unappliable
-gse apply plan.json             # CAS + transaction (§7)
-gse apply --init <ref>          # bootstrap ledger / cold start
+gse plan <from_ref> <to_ref> [--repo PATH] [--out FILE]
+gse apply <plan.json>
+gse apply --init <ref> [--repo PATH]
 ```
 
-## 11. Milestones
+| Command | Does |
+|---|---|
+| `gse plan` | Compiles the range, writes the plan to `--out` (default `plan.json`), then prints it. A ref is anything git resolves to a commit |
+| `gse apply <plan.json>` | Applies a plan file (§7) and prints `applied: ledger moved <from> -> <to>` |
+| `gse apply --init <ref>` | Compiles the whole tree at `ref` and cold-starts the database from it |
 
-- **M0** — scaffold; dataclasses + docstrings (§1); ops (§4); manifest loading
-  from tree; `tools/make_fixture.py` (A–F, both B-regimes); ALL tests written
-  as specced, suite RED; stubs only.
-- **M1** — `materialize` green: spot-pins + every fixture tree.
-- **M2** — `compile_delta` Phase A green; oracle harness live. ← **POC floor.**
-- **M3** — Phase B green: regimes parametrized; B3, proposed B4; B2 warning.
-- **M4** — Phases C+D green: auto-hydration, reverse index, label flips, unset.
-- **M5** — Phases E+F green: policies; full-refresh; F2 refusal (+xfail target).
-- **M6** — order + emit + `gse plan`: golden Cypher; determinism green;
-  squash≡fold test (§8) green.
-- **M7** — apply/CAS vs dockerized Neo4j 5: cold start; stale-plan refusal;
-  unappliable refusal.
+`--repo` defaults to the current folder. The repository can be bare.
 
-Implement one milestone at a time; stop for review when green.
+| Exit status | Meaning |
+|---|---|
+| 0 | Done |
+| 2 | The plan holds an error, or the command failed. A failure prints one `error:` line on stderr |
+| 130 | Interrupted. During an apply the first Ctrl-C rolls the transaction back at the next statement, and a second ends the process at once |
 
-## 12. Deliberately deferred (roadmap, not TODO)
+`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors and a summary line.
 
-Mass re-identification (real F2) · persisted incremental indexes · scoped
-full-refresh · edge properties via reification collapse · UNWIND batching +
-Neptune verification · key namespacing conventions/prefix tooling · identity
-migration tooling (Terraform `moved` analog, now for strategy changes) ·
-enrichment cohabitation protocol · merge commits · multi-tenant manifest
-sandboxing · `plan` ref sugar.
+```
+Plan: 6ca9758 -> 773115c
+Phase 1 — create nodes:
+  + (bob :Person) props: email, id, name, team
+Pending obligations (visible, not applied):
+  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
+Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+```
 
-## 13. What to tell Claude Code, verbatim
+`plan.json` is UTF-8 JSON with sorted keys:
 
-> Read git-graph-manifest-spec.md, git-graph-fixture-v2.md, and SPEC.md, in that
-> order, completely, before writing anything. Precedence per SPEC §0; conflicts
-> per §0.1; anything still ambiguous — STOP AND ASK, do not improvise an
-> interface. Build strictly in milestone order §11: at M0 write every test the
-> three documents name, exactly as specced, so the whole suite runs RED with
-> stubs and `tools/make_fixture.py` deterministically generates all fixture
-> trees including both Phase-B parametrizations. Stubs only at M0; then one
-> milestone at a time, stopping for review when its tests are green. Plain
-> dataclasses and `match` statements for op dispatch — no visitor classes, no
-> ANTLR, no dependencies beyond pygit2, PyYAML, pytest, and the Neo4j driver
-> (M7 only). Honor R-purity (§2) in every strategy you write. Determinism is a
-> test, not an aspiration: sort everything you serialize. Keep `emit` the
-> dumbest code in the repo — if emit is getting clever, the bug is upstream.
+| Key | Holds |
+|---|---|
+| `graphstage_plan` | The format number, `1` |
+| `from_ref`, `to_ref` | Full commit ids. `from_ref` is `null` in a cold-start plan |
+| `ops` | The state ops in execution order |
+| `pending`, `warnings`, `errors` | The annotations |
+| `statements` | The Cypher text and parameters of each op, for review. `gse apply` generates them again from `ops` |
+
+## 11. Limits
+
+| Area | Limit |
+|---|---|
+| Property values | Strings, numbers and booleans. Lists, nested mappings, nulls and dates are refused |
+| Edges | No properties, one edge per field and rule, and no two edges of one type between the same two nodes |
+| Identity changes | A rules change that re-keys unchanged files is refused. To change a dataset's identity, start a new database with `gse apply --init` |
+| Renames under `PathIdentity` | A rename deletes the node and creates another, and path references to the old path stop resolving |
+| Merge commits | A range is compiled from its two end commits. Whatever lies between them, including merges, plays no part |
+| Scale | Every compile evaluates every file of the target commit, and `gse plan` first rebuilds the graph at the starting commit. An apply sends one statement per op |
+| Manifest code | Unsandboxed, with no time limit |
+| Database | Tested against Neo4j 5. The default database of the server is used |
+| Drift | An apply trusts the ledger. A managed node changed or deleted by hand is not detected, and a statement that matches no node changes nothing |
+| Plan files | A plan file is trusted as written and is not tied to the repository it came from |
+| Partial clones | The compiler reads the local object store only. Compile in a full clone |
