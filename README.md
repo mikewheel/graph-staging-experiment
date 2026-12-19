@@ -1,57 +1,28 @@
 # graphstage
 
-**Keep your graph data as plain text files in a git repository. Let git
-history drive your graph database.**
+graphstage keeps a graph database in step with a git repository of data files. The files are the source of truth, and every commit compiles to a plan of the exact changes the graph needs.
 
-`graphstage` is a compiler. It reads the difference between two commits of a
-repository full of small YAML files, and produces a *migration plan* — the
-exact set of graph-database changes (in openCypher, Neo4j's query language)
-that brings the database in line with the new commit. You review the plan
-like you'd review a diff, then apply it. That's the whole loop:
+| In the repository | In the graph |
+|---|---|
+| A YAML or JSON file | One node, with the file's fields as its properties |
+| A Python class under `manifests/` | The rules: which files the class claims, the label their nodes get, what identifies a node, and which fields refer to other nodes |
+| A field that names another node | A relationship |
+| The difference between two commits | A plan: the nodes, properties, labels and relationships to create, change and delete |
 
-```
-YAML data + Python rules, in git ──git diff──▶ compile ──▶ plan.json ──▶ apply ──▶ Neo4j
-```
+![Data files and manifests in a git repository are compiled into a plan, which is applied to Neo4j in one transaction](docs/diagrams/overview.svg)
 
-If you have used Terraform: it's that workflow, for graph data. Git is the
-source of truth, the plan is the reviewable artifact, and applying is
-transactional. If you haven't used Terraform: the point is that **nobody
-writes migration scripts.** You edit data files, commit, and the tool works
-out what changed and what to do about it.
+Two commands do the work:
 
-## The idea in one example
+- `gse plan <from> <to>` compiles the difference between two commits. It prints the plan for review and writes it to `plan.json` together with the openCypher statements it runs.
+- `gse apply plan.json` runs the plan against Neo4j in one transaction. The database records the commit its graph reflects, and `apply` refuses a plan that starts from any other commit.
 
-One file is one node. Here is a person:
+## An example
 
-```yaml
-# people/alice.yaml
-id: alice
-name: Alice Nguyen
-email: alice@acme.example
-team: analytics
-```
+Two data files and the manifests that govern them compile to two nodes and the relationship between them:
 
-Files say *what*; small Python classes called **manifests** — versioned in
-the same repository, under `manifests/` — say *what it means*:
+![Two YAML files and two manifests in the repository, and the two nodes and one relationship they compile to](docs/diagrams/files-to-graph.svg)
 
-```python
-# manifests/people.py
-class People(NodeManifest):
-    label = "Person"                      # files I match become :Person nodes
-    identity = FieldIdentity("id")        # a node's key is its `id` field
-    edges = [EdgeRule(field="team", type="MEMBER_OF",
-                      target="teams", on_missing="defer")]
-
-    def matches(self, ctx):
-        return ctx.path.startswith("people/") or "email" in ctx.data()
-```
-
-Three declarations, three questions answered: which files are mine
-(`matches`), what is a node's identity (`identity`), and which fields point
-at other nodes (`edges` — alice's `team: analytics` line becomes a
-`MEMBER_OF` relationship; there is no separate "edges file" to maintain).
-
-Now commit alice and her team, and ask for a plan. This is real output:
+`gse plan` prints the plan for the commit that adds the two files:
 
 ```
 $ gse plan f678f65 6ca9758
@@ -62,133 +33,134 @@ Phase 1 — create nodes:
 Phase 3 — create edges:
   + (alice)-[MEMBER_OF]->(analytics)
 Summary: 3 op(s), 0 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
-Rename a file? Nothing happens to the graph — identity lives in the `id`
-field, not the filename, because the manifest said so. Change a reference?
-The plan is exactly one edge deleted and one created. Delete a team that
-still has members, under a manifest that forbids it? **The compile refuses,**
-and tells you why — again, real output:
+## Setup
 
-```
-Errors (plan is UNAPPLIABLE):
-  x BLOCKED_DELETE analytics: teams/analytics.yaml: on_delete=block refuses
-    the delete; dependent edges: (alicia)-[MEMBER_OF]->(analytics)
-```
+All development runs in a Docker container. The host needs three tools:
 
-A failing compile is a feature. Nothing has touched the database yet.
+| Tool | Used for | Install |
+|---|---|---|
+| Docker with Compose v2 | the dev container and the bundled Neo4j | Docker Desktop, or Docker Engine with the Compose plugin |
+| [`just`](https://just.systems) | the recipes that drive the container | `brew install just`, `apt install just`, `winget install --id Casey.Just --exact` |
+| git | cloning the repository | |
 
-## Why you might want this
-
-- **Every graph change is reviewable.** A plan is a small, deterministic,
-  human-readable artifact. Two people compiling the same commits get
-  byte-identical files.
-- **The git history *is* the load history.** `git log` answers who changed
-  the graph, when, and why — for the schema too, because the rules live in
-  the same commits as the data.
-- **Incremental from day one.** No full reloads and no hand-rolled delta
-  logic; batch and streaming both reduce to "apply what changed between two
-  trees."
-- **Nothing quiet ever goes wrong.** Unresolved references, ambiguous
-  identities, duplicate keys, and destructive deletes all stop the compile
-  with an error that names the files involved. Quieter behavior (defer the
-  edge, cascade the delete) is always an explicit, versioned line in a
-  manifest.
-- **It is provably correct — in a specific, checkable sense.** After every
-  commit of the test story, rebuilding the whole graph from scratch and
-  updating it incrementally must produce *identical* results. That check —
-  we call it **the oracle** — runs after all 16 story commits, in two
-  identity configurations, in memory and against a live Neo4j. No expected
-  result in the test suite is ever written by hand.
-
-## Try it in five minutes
-
-You need Docker and [`just`](https://just.systems). [SETUP.md](SETUP.md) is the full walkthrough;
-the short version:
+### 1. Build the dev image
 
 ```bash
-just build          # build the dev container
-just test           # everything green (172 tests; 2 expected-fail markers)
-just fixture        # generate the demo repo: a tiny org chart with a story
-just shell          # then, inside the container:
+git clone https://github.com/mikewheel/graph-staging-experiment.git
+cd graph-staging-experiment
+just build
+```
 
+The image holds Python 3.14 and the packages in `requirements.txt`. The repository is mounted into the container at `/workspace`, so the image needs a rebuild only when `requirements.txt` or the `Dockerfile` changes.
+
+![just starts a dev container from the image, with the repository mounted, next to an optional Neo4j container](docs/diagrams/dev-environment.svg)
+
+### 2. Choose a database
+
+`gse plan` needs no database. `gse apply` and the database tests need Neo4j 5.
+
+The database tests delete every node and relationship in the database they connect to, so point them at one that holds nothing else.
+
+| Database | Start | Values for `.env` |
+|---|---|---|
+| The bundled Neo4j | `just neo4j`; `just neo4j-down` stops it and discards its data | `LOCAL_NEO4J_URI=neo4j://neo4j:7687`, `LOCAL_NEO4J_USER=neo4j`, `LOCAL_NEO4J_PASSWORD=graphstage` |
+| A Neo4j on the host | your own instance | `LOCAL_NEO4J_URI=neo4j://127.0.0.1:7687` with its user and password |
+
+```bash
+cp .env.example .env     # then set the three values
+just check-neo4j         # connects and reports what it finds
+```
+
+`.env` is gitignored. Inside the container a `localhost` or `127.0.0.1` address is rewritten to `host.docker.internal`, which reaches the host machine. The bundled Neo4j serves its browser at http://localhost:7474.
+
+### 3. Run the tests
+
+```bash
+just test                # every test
+just test-diff           # what git reports for the demo commits
+just test-compiler       # the compiler, the planner and the command line
+just test-neo4j          # the tests that need a database
+```
+
+The database tests are skipped when no database answers. Two tests are expected failures: they describe the graph that a change of identity rule should produce, which the compiler refuses to plan.
+
+`just test` and `just test-compiler` include database tests, so they also wipe a database that `.env` makes reachable.
+
+### 4. Plan and apply on the demo repository
+
+```bash
+just fixture             # builds the demo repositories under fixtures/
+just shell               # a shell inside the container
+```
+
+Inside the container, `python -m graphstage` is the `gse` command:
+
+```bash
 cd fixtures/people-and-teams
-python -m graphstage plan <sha1> <sha2> --repo .   # pick any two SHAs from git log
+git log --oneline
+python -m graphstage plan f678f65 6ca9758      # prints the plan, writes plan.json
+python -m graphstage apply --init f678f65      # starts an empty database at a commit
+python -m graphstage apply plan.json           # applies the plan
 ```
 
-The demo repository is a twenty-one-commit story in which every commit
-demonstrates one behavior — renames, deferred references, label changes,
-refused deletes, schema evolution. The [tutorial](docs/tutorial.md) walks it
-commit by commit, with real output at every step. To apply plans to an
-actual database, `just neo4j` starts a disposable one.
+The demo repository has the same commit ids on every machine. The [tutorial](docs/tutorial.md) walks through its history.
 
-You can also install the library straight from git, no clone needed:
+### 5. Use it on another repository
 
 ```bash
-pip install "graphstage @ git+https://github.com/mikewheel/graph-staging-experiment.git@main"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git"
+gse plan <from> <to> --repo path/to/data-repository
 ```
 
-## What's in the box
+The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
 
-| Piece | What it does |
+### Recipes
+
+`just` with no arguments lists every recipe.
+
+| Recipe | What it does |
 |---|---|
-| `graphstage/` | The library: the compiler, the plan format, the Cypher emitter, and the transactional apply step. [Tour](graphstage/README.md), [deep design](ARCHITECTURE.md). |
-| `gse` (CLI) | `gse plan <from> <to>` writes a reviewable plan; `gse apply plan.json` applies it under a ledger check so a stale plan physically cannot fire; `gse apply --init <ref>` cold-starts an empty database. |
-| The demo repo | A generated git repository whose commits are the test cases, in two identity configurations. Byte-reproducible: same SHAs on any machine. |
-| The test suite | 172 tests in three bands: facts about git, the compiler's contract, and live-database checks. [How the testing works](tests/README.md). |
-| The docs site | Everything you're reading, plus an API reference generated from the code, as a website. [Building and deploying it](docs/README.md). |
+| `just build` | Builds the dev image |
+| `just shell` | Opens a shell in the container |
+| `just test`, `test-diff`, `test-compiler`, `test-neo4j` | Run the tests; extra arguments go to pytest |
+| `just fixture` | Rebuilds the demo repositories under `fixtures/` |
+| `just neo4j`, `just neo4j-down` | Start and remove the bundled Neo4j |
+| `just check-neo4j` | Checks the connection to the database named in `.env` |
+| `just hello` | Prints what git reports for each demo commit |
+| `just notebook`, `just nb-exec` | Start Jupyter Lab on port 8888; run the notebook and save its outputs |
+| `just docs` | Builds the docs site into `docs/_build/html` |
+| `just diagrams` | Redraws the diagrams under `docs/diagrams/` |
+| `just layout`, `just layout-fix` | Check and fix the layout of the Python files |
+| `just debug <file>` | Runs a file under debugpy and waits for VS Code on port 5678 |
 
-## How it stays honest
+### Debug in VS Code
 
-Two design commitments do most of the work, and the rest of the
-documentation keeps coming back to them:
+| Route | Steps |
+|---|---|
+| Dev container | Install the Dev Containers extension, run "Dev Containers: Reopen in Container", pick a launch configuration and press F5 |
+| Attach | Run `just debug <file>`, then start the "Attach to Docker (port 5678)" configuration |
 
-1. **One equation.** `apply(previous_state, compile(diff))` must equal
-   `rebuild_from_scratch(new_commit)` — after *every* commit. The incremental
-   path is only ever a shortcut for a full rebuild, and the test suite holds
-   it to that.
-2. **Loud by default.** The compiler never guesses. Anything ambiguous or
-   destructive is a named error at *plan* time, before the database is
-   involved; softer behavior must be written down in a manifest, where it is
-   versioned and reviewable like everything else.
+### Troubleshooting
 
-When an adversarial audit of this codebase found four ways the incremental
-compiler could silently drift from the rebuild, each became a regression
-test and a fix — the full story is in
-[ARCHITECTURE.md](ARCHITECTURE.md) and [tests/README.md](tests/README.md).
+| Symptom | Cause and fix |
+|---|---|
+| `just check-neo4j` fails | The database is stopped, or `.env` names another address, user or password. A shell opened with `just shell` before `.env` was edited keeps the old values. |
+| The database tests are skipped | No database answered at the address in `.env`. `just neo4j` starts the bundled one. |
+| `gse apply` reports that the ledger is at another commit | The plan was compiled from a commit the database has moved past. Plan again from the commit the message names. |
+| Files under `fixtures/` cannot be edited or removed | On Linux the container writes them as root. `just fixture` deletes and rebuilds them. |
 
-## Status and boundaries
+## Where things are
 
-Version 0.1. The full specified feature set is implemented and green;
-deliberate v0 boundaries are documented rather than hidden:
-
-- Node properties are scalars (strings, numbers, booleans) — no lists or
-  nested maps yet, and edges don't carry properties.
-- Changing a manifest's *identity rule* re-keys a whole dataset; v0 refuses
-  this loudly rather than doing silent surgery (the intended future
-  semantics are pinned as expected-failure tests).
-- Targets openCypher: verified against Neo4j 5, written with Neptune in
-  mind.
-- Manifests are executed as trusted code from your own repository — this is
-  a single-author tool for now.
-
-The design documents that produced all this are in the repo and on the docs
-site: [SPEC.md](SPEC.md) (normative), plus the
-[manifest/interface spec](git-graph-manifest-spec.md) and the
-[fixture story](git-graph-fixture-v2.md) it builds on.
-
-## Repository map
-
-```
-README.md                    you are here
-SETUP.md                     from git clone to an applied plan
-ARCHITECTURE.md              the design, in depth: structures, algorithms, tradeoffs
-docs/                        the Sphinx site: landing page, tutorial, glossary, API reference
-graphstage/                  the library
-tests/                       the suite and its support machinery (incl. the fixture builder)
-tools/                       generators for the demo repo and the golden test files
-scripts/                     small hands-on entry points (diff explorer, DB check)
-notebooks/                   a guided Jupyter tour of the raw git diffs
-SPEC.md + companions         the normative design documents
-Dockerfile, docker-compose.yml, justfile     the dev environment
-```
+| Path | Holds |
+|---|---|
+| [graphstage/](graphstage/README.md) | The package: the compiler, the planner, the database apply and the `gse` command |
+| [tests/](tests/README.md) | The test suite, the demo repository it is built on, and the golden plans |
+| [tools/](tools/README.md) | Generators for the demo repository, the golden plans and the diagrams, and the layout checker |
+| [scripts/](scripts/README.md) | Two programs to run by hand |
+| [notebooks/](notebooks/README.md) | A notebook on the diff records git produces |
+| [docs/](docs/README.md) | The docs site: tutorial, glossary, API reference and diagrams |
+| [SPEC.md](SPEC.md) | The reference for what the compiler accepts and produces |
