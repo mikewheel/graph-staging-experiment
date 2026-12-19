@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from .errors import CompileFailed, PlanFormatError
 from .ops import (
     Changeset,
     CompileError,
@@ -63,15 +64,21 @@ def build_plan(repo, from_ref, to_ref) -> Plan:
 
 
 def build_init_plan(repo, ref) -> Plan:
-    """The cold-start plan: materialize(ref) emitted as creates, from_ref
-    None. What `gse apply --init` replays onto an empty database."""
-    from .compile import diff_snapshots, materialize
-    from .gitio import resolve_commit
+    """The cold-start plan: the whole tree at `ref` compiled from nothing,
+    from_ref None. What `gse apply --init` replays onto an empty database.
+    Raises CompileFailed for a tree that does not compile."""
+    from .compile import compile_delta
+    from .gitio import git_delta, resolve_commit
     from .model import Snapshot
 
     commit = resolve_commit(repo, ref)
-    snapshot = materialize(repo, commit)
-    return Plan(None, str(commit.id), diff_snapshots(Snapshot.empty(), snapshot))
+    changeset = compile_delta(Snapshot.empty(), repo, None, commit, git_delta(repo, None, commit))
+    errors = compile_errors(changeset)
+
+    if errors:
+        raise CompileFailed(tuple(errors))
+
+    return Plan(None, str(commit.id), changeset)
 
 
 def _sorted_dicts(ops) -> list[dict]:
@@ -103,17 +110,29 @@ def plan_to_json(plan: Plan) -> str:
 def plan_from_json(text: str) -> Plan:
     """Rebuild a Plan from its wire form. Statements are not read back —
     apply re-emits from the ops, and emission is deterministic, so the two
-    are the same text by construction."""
-    payload = json.loads(text)
-    if payload.get("graphstage_plan") != PLAN_FORMAT:
-        raise ValueError(f"not a graphstage plan (format {PLAN_FORMAT}): {text[:80]!r}")
-    changeset: Changeset = [op_from_dict(d) for d in payload["ops"]]
-    for section in ("warnings", "errors", "pending"):
-        changeset.extend(op_from_dict(d) for d in payload[section])
-    return Plan(payload["from_ref"], payload["to_ref"], changeset)
+    are the same text by construction. Raises PlanFormatError for text that
+    is not a plan."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise PlanFormatError(f"not JSON: {exc}") from exc
+
+    if not isinstance(payload, dict) or payload.get("graphstage_plan") != PLAN_FORMAT:
+        raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {text[:80]!r}")
+
+    try:
+        changeset: Changeset = [op_from_dict(d) for d in payload["ops"]]
+
+        for section in ("warnings", "errors", "pending"):
+            changeset.extend(op_from_dict(d) for d in payload[section])
+
+        return Plan(payload["from_ref"], payload["to_ref"], changeset)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PlanFormatError(f"malformed plan: {type(exc).__name__}: {exc}") from exc
 
 
-def _describe(op) -> str:
+def describe_op(op) -> str:
+    """One op as the line `gse plan` prints for it."""
     from .ops import (
         AddLabel,
         CreateEdge,
@@ -163,7 +182,7 @@ def render_plan(plan: Plan) -> str:
         if phase_of(op) != current_phase:
             current_phase = phase_of(op)
             lines.append(f"{PHASE_TITLES[current_phase]}:")
-        lines.append(f"  {_describe(op)}")
+        lines.append(f"  {describe_op(op)}")
 
     pending = pending_edges(plan.changeset)
     if pending:

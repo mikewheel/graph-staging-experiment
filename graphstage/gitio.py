@@ -20,6 +20,8 @@ from typing import Literal
 
 import pygit2
 
+from .errors import UnknownRefError
+
 DATA_FILE_RE = re.compile(r"\.(ya?ml|json)$")
 MANIFEST_DIR = "manifests/"
 
@@ -28,12 +30,17 @@ GitDelta = list[tuple[Literal["A", "M", "D"], str]]
 
 def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
     """A commit from whatever callers hold: a rev string ('main', a SHA), an
-    Oid, or a Commit."""
+    Oid, or a Commit. Raises UnknownRefError when the ref names no commit."""
     if isinstance(ref, pygit2.Commit):
         return ref
-    if isinstance(ref, pygit2.Oid):
-        return repo[ref].peel(pygit2.Commit)
-    return repo.revparse_single(str(ref)).peel(pygit2.Commit)
+
+    try:
+        if isinstance(ref, pygit2.Oid):
+            return repo[ref].peel(pygit2.Commit)
+
+        return repo.revparse_single(str(ref)).peel(pygit2.Commit)
+    except (KeyError, ValueError, pygit2.GitError) as exc:
+        raise UnknownRefError(f"{str(ref)!r} does not name a commit in this repository") from exc
 
 
 def is_data_path(path: str) -> bool:
@@ -67,7 +74,9 @@ def read_blob(repo: pygit2.Repository, tree: pygit2.Tree, path: str) -> str | No
     entry = tree[path]
     if entry.type_str != "blob":
         return None
-    return repo[entry.id].data.decode()
+    # Bytes that are not UTF-8 survive as surrogates, so the read never
+    # raises; the parser reports such a file as PARSE_ERROR.
+    return repo[entry.id].data.decode("utf-8", "surrogateescape")
 
 
 class TreeView:

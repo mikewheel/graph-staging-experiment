@@ -330,7 +330,7 @@ def _tree_from_snapshot(repo: pygit2.Repository, files: dict[str, str]) -> pygit
         node = root
         for part in parts[:-1]:
             node = node.setdefault(part, {})
-        node[parts[-1]] = repo.create_blob(text.encode())
+        node[parts[-1]] = repo.create_blob(text if isinstance(text, bytes) else text.encode())
 
     def write(node: dict) -> pygit2.Oid:
         builder = repo.TreeBuilder()

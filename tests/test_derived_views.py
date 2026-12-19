@@ -31,8 +31,7 @@ from graphstage import (
     plan_to_json,
     state_ops,
 )
-from graphstage.ops import Changeset
-from tests.support.compiler_harness import mini_repo
+from tests.support.compiler_harness import compile_and_check, mini_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -103,14 +102,6 @@ class Orgs(NodeManifest):
     def matches(self, ctx):
         return ctx.path.startswith("teams/")
 '''
-
-
-def compile_and_check(repo, old, new) -> Changeset:
-    """Compile the old->new commit and assert the SPEC §8 headline invariant."""
-    prev = materialize(repo, old)
-    cs = compile_delta(prev, repo, old, new, git_delta(repo, old, new))
-    assert apply_changeset(prev, cs) == materialize(repo, new)
-    return cs
 
 
 def test_auto_edge_repoints_when_its_target_rekeys_in_place(tmp_path):

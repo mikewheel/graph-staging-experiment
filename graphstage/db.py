@@ -28,7 +28,8 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .plan import Plan, build_init_plan
+from .errors import ApplyError
+from .plan import Plan, build_init_plan, describe_op
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
@@ -64,15 +65,41 @@ def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings
     return Neo4jSettings(uri=uri, user=user, password=password, rewritten=rewritten)
 
 
+ROLLED_BACK = "the transaction was rolled back, so the graph and the ledger are unchanged"
+
+
 def _run_statements(tx, plan: Plan) -> None:
-    from .emit import emit
+    """Run the plan's statements in phase order. A statement the database
+    refuses raises ApplyError naming the op it came from."""
+    from neo4j.exceptions import Neo4jError
+
+    from .emit import emit_op
     from .order import order_state_ops
 
-    for statement in emit(order_state_ops(plan.changeset)):
-        # consume() forces server-side execution NOW, so a failing statement
-        # (e.g. plain DELETE hitting a foreign edge) aborts this transaction
-        # with 1:1 error attribution instead of surfacing at commit.
-        tx.run(statement.cypher, statement.params).consume()
+    for op in order_state_ops(plan.changeset):
+        for statement in emit_op(op):
+            try:
+                # consume() makes the server run the statement now, so a
+                # refusal is raised here, against this op.
+                tx.run(statement.cypher, statement.params).consume()
+            except Neo4jError as exc:
+                raise ApplyError(
+                    f"the database refused `{describe_op(op)}`: {exc.message or exc}; {ROLLED_BACK}"
+                ) from exc
+
+
+def _commit(tx) -> None:
+    """Commit, turning a refusal at commit time into ApplyError. Neo4j checks
+    some things only then, such as deleting a node that still has
+    relationships the plan does not know about."""
+    from neo4j.exceptions import Neo4jError
+
+    try:
+        tx.commit()
+    except Neo4jError as exc:
+        raise ApplyError(
+            f"the database refused the plan at commit: {exc.message or exc}; {ROLLED_BACK}"
+        ) from exc
 
 
 def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
@@ -102,7 +129,7 @@ def init_ledger(driver, repo, ref, database: str | None = None) -> Plan:
                 )
             tx.run("CREATE (m:_StagingMeta {applied_ref: $ref})", {"ref": plan.to_ref}).consume()
             _run_statements(tx, plan)
-            tx.commit()
+            _commit(tx)
     return plan
 
 
@@ -139,4 +166,4 @@ def apply_plan(driver, plan: Plan, database: str | None = None) -> None:
                     "current applied_ref"
                 )
             _run_statements(tx, plan)
-            tx.commit()
+            _commit(tx)

@@ -12,12 +12,16 @@ from dataclasses import dataclass
 
 
 def _canon(value):
-    """Property values as hashable, order-stable tuples."""
+    """Property values as hashable, order-stable tuples. A scalar carries its
+    type, because Python compares `True == 1 == 1.0` and Neo4j stores three
+    different values."""
     if isinstance(value, dict):
         return tuple(sorted(((k, _canon(v)) for k, v in value.items()), key=repr))
+
     if isinstance(value, (list, tuple)):
         return tuple(_canon(v) for v in value)
-    return value
+
+    return (type(value).__name__, value)
 
 
 def _node_key(labels, props):

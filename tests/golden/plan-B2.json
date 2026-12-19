@@ -72,7 +72,7 @@
   "warnings": [
     {
       "code": "REIDENTIFICATION",
-      "detail": "identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created (fixture B2's sharp edge, loudly)",
+      "detail": "identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created",
       "op": "CompileWarning",
       "subject": "people/alice.yaml"
     }

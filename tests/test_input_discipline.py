@@ -145,6 +145,12 @@ def test_reserved_key_property_is_a_parse_error(tmp_path):
         "- just\n- a\n- list\n",           # non-mapping top level
         "id: [unclosed\n",                 # unparseable
         "id: a\nscore: .nan\n",            # NaN breaks value equality — refused
+        "id: a\nname: one\nname: two\n",   # a field spelled twice — YAML would keep the last
+        'id: a\n"": anonymous\n',          # an empty field name is not a property name
+        'id: a\n"a\\0b": 1\n',             # nor is one that holds a NUL
+        "id: a\nsize: 9223372036854775808\n",  # one past the largest 64-bit integer
+        "id: a\nsize: -9223372036854775809\n",  # one below the smallest
+        b"id: a\nname: caf\xe9\n",         # Latin-1 bytes — not UTF-8
     ],
 )
 def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
@@ -158,7 +164,249 @@ def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
     assert error.subject == "things/a.yaml"
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "id: a\nshipped: 2024-02-30\n",        # no such day
+        "id: a\npart: 1234-56-78\n",           # a part number shaped like a date
+        "id: a\nat: 2016-12-31 23:59:60\n",    # a leap second
+        "id: a\nn: " + "9" * 5000 + "\n",      # past Python's limit for reading an integer
+        "id: a\nv: " + "[" * 500 + "]" * 500 + "\n",
+        "id: a\nn: !!int abc\n",
+        "id: a\nn: !!bool maybe\n",
+        "id: a\nnote: x\x7fy\n",              # a control character PyYAML refuses to read
+    ],
+)
+def test_a_value_pyyaml_cannot_build_is_a_parse_error(tmp_path, body):
+    """PyYAML raises ValueError, KeyError or RecursionError for these. Both
+    compilers report the file."""
+    files = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(tmp_path, files | {"things/a.yaml": body}, parent_files=files)
+
+    error = single_error(repo, new)
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert compile_errors(cs) == [error]
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("id: a\nmeta: !!map none\n", "scalar"),
+        ("id: a\ntags: !!set [x, y]\n", "sequence"),
+    ],
+)
+def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(tmp_path, body, found):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert f"expected a mapping node, but found {found}" in error.detail
+
+
+def test_the_largest_64_bit_integers_are_accepted(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\nhigh: 9223372036854775807\nlow: -9223372036854775808\n",
+        },
+    )
+
+    props = materialize(repo, head).nodes["a"].props
+
+    assert props["high"] == 2**63 - 1 and props["low"] == -(2**63)
+
+
+# --- content predicates and the files they do not claim (§1.3) ----------------
+
+# Claims a file by path OR by content, like the fixture's People manifest.
+BY_CONTENT_PY = THINGS_PY.replace(
+    'return ctx.path.startswith("things/")',
+    'return ctx.path.startswith("things/") or "serial" in ctx.data()',
+)
+
+WORKFLOW_YML = """\
+name: ci
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+"""
+
+
+def test_content_predicates_ignore_files_they_do_not_claim(tmp_path):
+    """A predicate that reads ctx.data() runs over every YAML and JSON file in
+    the repo. Files it does not claim are invisible whatever they hold: a CI
+    workflow with lists and nested maps, a multi-document file, a file that
+    is not YAML at all."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": BY_CONTENT_PY,
+            "things/a.yaml": "id: a\n",
+            ".github/workflows/ci.yml": WORKFLOW_YML,
+            "deploy/k8s.yaml": "kind: Service\n---\nkind: Deployment\n",
+            "notes/broken.yaml": "id: [unclosed\n",
+            "notes/release.yaml": "shipped: 2024-02-30\n",
+            "package.json": '{"name": "x", "scripts": {"test": "pytest"}}\n',
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
+def test_a_file_claimed_by_content_must_pass_the_discipline(tmp_path):
+    """spare.yaml is outside things/ and has a `serial`, so the manifest
+    claims it. Its list value is then a PARSE_ERROR, as it would be for a
+    file claimed by path."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": BY_CONTENT_PY,
+            "misc/spare.yaml": "id: spare\nserial: 7\ntags: [x, y]\n",
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "PARSE_ERROR"
+    assert error.subject == "misc/spare.yaml"
+    assert "tags" in error.detail
+
+
+def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
+    from graphstage import FileContext
+
+    assert FileContext("a.yaml", "id: [unclosed\n").data() == {}
+    assert FileContext("a.yaml", "- a\n- list\n").data() == {}
+    assert FileContext("a.yaml", "").data() == {}
+    assert FileContext("a.yaml", "id: a\ntags: [x]\n").data() == {"id": "a", "tags": ["x"]}
+
+
 # --- loud refusals: MANIFEST_LOAD_ERROR (§2) ----------------------------------
+
+
+def test_manifests_init_py_may_be_empty(tmp_path):
+    """An `__init__.py` makes manifests/ a package for editors and linters. It
+    is the one module there that may define no manifest."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/__init__.py": "",
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+
+def test_a_module_that_defines_no_manifest_is_a_load_error(tmp_path):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/helpers.py": "LIMIT = 3\n",
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n",
+        },
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/helpers.py"
+
+
+def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
+    """matches() raises KeyError on a file with no `kind`. The compile fails
+    with one error that names the manifest module, the method, the exception
+    and the file being read, in both compile modes."""
+    source = THINGS_PY.replace(
+        'return ctx.path.startswith("things/")',
+        'return ctx.data()["kind"] == "thing"',
+    )
+    files = {
+        "manifests/things.py": source,
+        "things/a.yaml": "id: a\nkind: thing\n",
+        "things/b.yaml": "id: b\n",
+    }
+    repo, _, head = mini_repo(tmp_path / "one", files)
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/things.py"
+    assert "things.Things.matches()" in error.detail
+    assert "KeyError" in error.detail and "things/b.yaml" in error.detail
+
+    parent = {path: text for path, text in files.items() if path != "things/b.yaml"}
+    repo, old, new = mini_repo(tmp_path / "two", files, parent_files=parent)
+    cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+
+    assert [(e.code, e.subject) for e in compile_errors(cs)] == [
+        ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+    ]
+    assert state_ops(cs) == []
+
+
+def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(tmp_path):
+    source = """\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Halved(FieldIdentity):
+    def key(self, ctx):
+        return str(10 // ctx.data()[self.field])
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Halved("size")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+"""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": source, "things/a.yaml": "size: 0\n"},
+    )
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("MANIFEST_LOAD_ERROR", "manifests/things.py")
+    assert "things.Things.identity.key() raised ZeroDivisionError" in error.detail
+    assert "things/a.yaml" in error.detail
+
+
+def test_an_identity_strategy_must_return_a_string_key(tmp_path):
+    source = """\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Numbered(FieldIdentity):
+    def key(self, ctx):
+        return ctx.data()[self.field]
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Numbered("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+"""
+    repo, _, head = mini_repo(
+        tmp_path, {"manifests/things.py": source, "things/a.yaml": "id: 7\n"}
+    )
+
+    error = single_error(repo, head)
+
+    assert error.code == "MANIFEST_LOAD_ERROR"
+    assert error.subject == "manifests/things.py"
+    assert "identity.key()" in error.detail and "things/a.yaml" in error.detail
 
 
 def test_manifest_syntax_error_is_a_load_error(tmp_path):

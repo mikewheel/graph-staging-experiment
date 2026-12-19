@@ -14,7 +14,14 @@
       "op": "AddLabel"
     }
   ],
-  "pending": [],
+  "pending": [
+    {
+      "dst_ref": "analytics",
+      "op": "PendingEdge",
+      "src": "alicia",
+      "type": "MEMBER_OF"
+    }
+  ],
   "statements": [
     {
       "cypher": "MATCH (n:_Staged {_key: $key}) SET n:Contractor",

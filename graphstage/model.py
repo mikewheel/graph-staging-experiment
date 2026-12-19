@@ -17,6 +17,21 @@ Key = str
 Edge = tuple[Key, str, Key]  # (src_key, REL_TYPE, dst_key)
 
 
+def same_scalar(a: Scalar, b: Scalar) -> bool:
+    """Whether two property values have the same type and the same value.
+
+    Python compares `True == 1` and `1 == 1.0` as equal. Neo4j stores a
+    boolean, an integer and a float as three different values, so a change
+    between them is a property update.
+    """
+    return type(a) is type(b) and repr(a) == repr(b)
+
+
+def same_props(a: dict[str, Scalar], b: dict[str, Scalar]) -> bool:
+    """Whether two property maps hold the same fields with the same typed values."""
+    return a.keys() == b.keys() and all(same_scalar(a[name], b[name]) for name in a)
+
+
 @dataclass(frozen=True)
 class NodeRecord:
     """Everything the graph knows about one node.
@@ -37,6 +52,13 @@ class NodeRecord:
     def __post_init__(self) -> None:
         object.__setattr__(self, "labels", frozenset(self.labels))
         object.__setattr__(self, "props", dict(self.props))
+
+    def __eq__(self, other: object) -> bool:
+        """Equality compares property values with their types (see `same_scalar`)."""
+        if not isinstance(other, NodeRecord):
+            return NotImplemented
+
+        return self.labels == other.labels and same_props(self.props, other.props)
 
 
 @dataclass(frozen=True)

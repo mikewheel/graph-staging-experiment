@@ -17,9 +17,18 @@ from __future__ import annotations
 
 import pytest
 
-from graphstage import LedgerError, PlanUnappliable, StalePlanError, Snapshot, build_plan, materialize
+from graphstage import (
+    ApplyError,
+    CompileFailed,
+    LedgerError,
+    PlanUnappliable,
+    Snapshot,
+    StalePlanError,
+    build_plan,
+    materialize,
+)
 from graphstage.db import apply_plan, init_ledger
-from tests.support.compiler_harness import PARENT
+from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
 
@@ -83,6 +92,15 @@ def test_init_refuses_a_second_ledger(db, fixture_repo):
     init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
     with pytest.raises(LedgerError):
         init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+
+def test_init_refuses_a_tree_that_does_not_compile(db, fixture_repo):
+    """B4-DUP holds two files with one key. The tree is compiled before the
+    database is touched, so nothing is written."""
+    with pytest.raises(CompileFailed):
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "B4-DUP"))
+
+    assert snapshot(db).is_empty
 
 
 # --- the database-level oracle ------------------------------------------------
@@ -164,6 +182,46 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
         )
     before = snapshot(db)
     plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
-    with pytest.raises(Exception):
+
+    with pytest.raises(ApplyError) as refused:
         apply_plan(db, plan)
+
+    assert "rolled back" in str(refused.value)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
+
+
+# --- property types reach the database ----------------------------------------
+
+THINGS = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_type_change_reaches_the_database(db, tmp_path):
+    """`flag: true` becomes `flag: 1` and `count: 2` becomes `count: 2.0`.
+    Python compares each pair equal; Neo4j stores a boolean, an integer and a
+    float as different values, and the plan must move the stored ones."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "things/a.yaml": "id: a\nflag: true\ncount: 2\n",
+    }
+    child = parent | {"things/a.yaml": "id: a\nflag: 1\ncount: 2.0\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    init_ledger(db, repo, str(old))
+    apply_plan(db, build_plan(repo, str(old), str(new)))
+
+    assert snapshot(db) == expected_db(materialize(repo, new), str(new))
+
+    with db.session() as session:
+        row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
+
+    assert type(row["flag"]) is int and type(row["count"]) is float
