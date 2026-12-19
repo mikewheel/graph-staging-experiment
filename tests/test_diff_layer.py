@@ -1,9 +1,8 @@
-"""What does git actually tell us? (All green.)
+"""What git reports for each commit of the demo repository.
 
-Every test here documents a *fact* about the diff layer — the DiffDelta
-objects pygit2 produces for each fixture commit. Nothing here tests our code;
-it pins the ground our design will stand on, and draws a precise line between
-what git reports and what the compiler will have to figure out on its own.
+Each test records a fact about the DiffDelta objects pygit2 produces. None
+calls the compiler: together they mark where git's report ends and the
+compiler's own work begins.
 
 Run just these:  pytest -m diff
 """
@@ -40,7 +39,7 @@ def test_a0_holds_exactly_the_three_rule_files(fixture_repo):
 def test_manifest_code_is_valid_python(fixture_repo):
     """Every manifest blob ever staged parses as Python. compile() is a pure
     syntax check — nothing is imported or executed, so the fact holds even
-    though the `graphstage` library the manifests import does not exist yet."""
+    though nothing here imports the `graphstage` package the manifests use."""
     for label, path in [
         ("A0", "manifests/people.py"),
         ("A0", "manifests/teams.py"),
@@ -203,7 +202,7 @@ def test_b_commits_produce_identical_deltas_in_both_regimes(
 
 def test_b4_duplicate_key_is_one_added_file(fixture_repo, path_identity_repo):
     """b4 adds people/ivan.yaml, whose `id: bob` collides with robert.yaml's —
-    under FieldIdentity the compile must fail (DUPLICATE_KEY, SPEC §0.1);
+    under FieldIdentity the compile must fail (DUPLICATE_KEY, SPEC §1);
     under PathIdentity the same tree compiles clean. Git sees one added file
     in both regimes: the collision lives entirely in content plus rules."""
     assert (

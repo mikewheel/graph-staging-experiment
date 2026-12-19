@@ -1,10 +1,10 @@
-"""Plans: a compiled changeset, addressed by the refs that produced it.
+"""Plans: a changeset with the two commits it leads from and to.
 
-`gse plan <from> <to>` writes one of these as plan.json; `gse apply` replays
-it under the compare-and-swap ledger check (SPEC §7). Serialization is
-byte-deterministic (SPEC §8): ops in phase order, annotations sorted, every
-collection sorted, and the emitted Cypher text included — so a golden plan
-file pins the IR *and* the §6 harness contract at once.
+`gse plan <from> <to>` writes one as plan.json, and `gse apply` applies it
+if the ledger is still at its starting commit (SPEC §7). The JSON form is the
+same bytes on every run (SPEC §8): ops in phase order, annotations sorted,
+every collection sorted, with the Cypher text of each op included. A golden
+plan file therefore pins the ops and the emitted statements together.
 """
 
 from __future__ import annotations
@@ -52,10 +52,10 @@ class Plan:
 
 
 def build_plan(repo, from_ref, to_ref) -> Plan:
-    """Compile the from->to range into a Plan. The previous state is
-    materialize(from_ref) — legitimate because the oracle invariant makes the
-    ledger state at a ref and the full rebuild of that ref the same value.
-    Multi-commit ranges are the production usage pattern (SPEC §8)."""
+    """Compile the range from `from_ref` to `to_ref` into a Plan. The
+    starting graph is `materialize(from_ref)`, which equals the graph a
+    database at that commit holds (SPEC §8). A range can span any number of
+    commits."""
     from .compile import compile_delta, materialize
     from .gitio import git_delta, resolve_commit
 
@@ -227,8 +227,8 @@ def describe_annotation(
 
 
 def render_plan(plan: Plan) -> str:
-    """The human-readable form `gse plan` prints: phases, annotations,
-    errors — reviewable like a diff."""
+    """The text `gse plan` prints: the ops by phase, then the open
+    obligations, the warnings, the errors and a summary line."""
     short_from = (plan.from_ref or "∅")[:7]
     lines = [f"Plan: {short_from} -> {plan.to_ref[:7]}"]
     ordered = order_state_ops(plan.changeset)

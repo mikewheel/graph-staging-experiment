@@ -1,6 +1,6 @@
 # graphstage.emit
 
-openCypher emission, per the SPEC §6 templates.
+The Cypher statement for each op.
 
 ```{eval-rst}
 .. automodule:: graphstage.emit

@@ -1,6 +1,6 @@
 # graphstage.errors
 
-Exceptions and failure carriers.
+The exceptions the package raises.
 
 ```{eval-rst}
 .. automodule:: graphstage.errors

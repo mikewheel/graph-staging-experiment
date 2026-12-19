@@ -1,39 +1,30 @@
 # tools
 
-Programs for maintaining the repository: two generators for things the test
-suite and the documentation pin down, and a layout checker. Running the
-generators is always safe; *committing* what they produce is a reviewed act.
+Programs for maintaining the repository.
 
-## `make_fixture.py` — build the demo repository
+| Tool | Run | Writes |
+|---|---|---|
+| `make_fixture.py` | `just fixture` | The two demo repositories under `fixtures/` |
+| `regen_goldens.py` | `docker compose run --rm dev python tools/regen_goldens.py` | The golden plan files under `tests/golden/` |
+| `check_layout.py` | `just layout`, `just layout-fix` | With `--fix`, the Python files and notebooks it corrects |
+| `make_diagrams.py` | `just diagrams` | The diagrams under `docs/diagrams/` |
+
+## `make_fixture.py` — build the demo repositories
 
 ```bash
 just fixture                      # or: python tools/make_fixture.py [dest_root]
 ```
 
-Generates the demo repo the whole project revolves around — a tiny org
-chart whose 21 commits each demonstrate one behavior — in **two variants**
-side by side under `fixtures/`:
+Deletes and rebuilds two variants of the demo repository:
 
-- `people-and-teams` — people are keyed by the `id` field inside each file
-  (`FieldIdentity`);
-- `people-and-teams-path-identity` — people are keyed by file path instead
-  (the repo-wide default when no manifest proposes anything).
+| Folder | People are keyed by |
+|---|---|
+| `fixtures/people-and-teams` | The `id` field (`FieldIdentity`) |
+| `fixtures/people-and-teams-path-identity` | The file path (`PathIdentity`) |
 
-Both variants stage the same commits; the only file that ever differs is
-`manifests/people.py`. That's the point: identity is a *policy*, and the
-test suite asserts both columns of the resulting behavior table.
+The variants hold the same commits and differ in one file, `manifests/people.py`. The commits are declared in `tests/support/fixture_repo.py`, which the tests import, and are written with a fixed author and fixed times, so every build gives the same commit ids. `fixtures/` is gitignored.
 
-The commit plan itself lives in `tests/support/fixture_repo.py`, where the
-suites import it — this tool is the human-facing entry point. Commits are
-built from in-memory tree snapshots with fixed timestamps, so every rebuild
-produces **byte-identical SHAs on any machine** (a test pins them, and the
-[tutorial](../docs/tutorial.md) quotes them). Never edit `fixtures/` by
-hand: it's generated and gitignored; edit the builder and rerun.
-
-Changing the story? Append new commits at the *end* of the plan so existing
-timestamps — and therefore existing SHAs — survive. If pinned SHAs must
-change anyway, update `tests/test_diff_layer.py` and the quoted output in
-the docs in the same commit, and say why in the message.
+A new commit goes at the end of the plan, which keeps the existing ids. A change that moves them also needs the pinned ids in `tests/test_diff_layer.py`, the golden plans and the output quoted in the docs updated in the same commit.
 
 ## `regen_goldens.py` — rewrite the golden plan files
 
@@ -41,12 +32,7 @@ the docs in the same commit, and say why in the message.
 docker compose run --rm dev python tools/regen_goldens.py
 ```
 
-Rewrites `tests/golden/*.json`: complete serialized plans (operations in
-execution order, annotations, and the emitted Cypher) for selected demo
-commits plus a cold start. Because both the fixture and plan serialization
-are deterministic, an unchanged compiler makes this a no-op. If files *do*
-change, the diff is the review — explain in your commit message why the
-wire format or the compiled plans moved.
+Rewrites `tests/golden/*.json`: complete plan files for seven demo commits and one cold start. An unchanged compiler writes the same bytes. When the files do change, the diff shows how the plan format or the compiled plans moved, and the commit message says why.
 
 ## `check_layout.py` — check and fix Python layout
 
@@ -70,3 +56,18 @@ tracked Python file and notebook.
 it drops any rewrite that would change the syntax tree. Comment runs need a
 hand edit, as does a signature or comprehension that holds a lambda default
 or a string of several lines.
+
+## `make_diagrams.py` — draw the documentation's diagrams
+
+```bash
+just diagrams                     # or: python tools/make_diagrams.py
+```
+
+Writes one SVG per diagram into `docs/diagrams/`. A diagram is a function in
+the tool that places icons, text and arrows by coordinate, and `DIAGRAMS`
+lists them. The icons are the files under `docs/diagrams/icons/`: `logos/`
+for products and `pictograms/` for everything else. Each SVG carries a copy
+of the icons it uses.
+
+To change a diagram, edit its function, run the tool and commit the SVG with
+the code. A test compares each committed SVG with what the tool draws.

@@ -1,6 +1,6 @@
 # graphstage.model
 
-The state model: Scalar, Key, NodeRecord, Snapshot.
+`Snapshot`, `NodeRecord` and the scalar types.
 
 ```{eval-rst}
 .. automodule:: graphstage.model

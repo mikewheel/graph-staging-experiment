@@ -1,36 +1,26 @@
-"""The contract for the compiler. (Red until each milestone lands.)
+"""The compiler on the demo repository, commit by commit.
 
-This file began life all-red on purpose: every test imported `graphstage`
-before it existed, and the docstrings were the design contract. The library
-now exists; each body is the real test its docstring promised, and the suite
-turns green milestone by milestone (SPEC §11) — Phase A at M2 (the POC
-floor), B at M3, C+D at M4, E+F at M5.
+What the tests assume
+---------------------
+YAML files are data, one file per node. Python files under manifests/ are
+rules: NodeManifest subclasses with a predicate `matches(ctx)`, an optional
+`identity` and declared `edges`, each a function of one commit's tree seen
+through a FileContext. Manifest code is loaded from the commit being
+compiled (F1 and F2 depend on this).
 
-The interfaces these tests assume (fixture v2)
-----------------------------------------------
-YAML files are DATA (one file = one node). Python files under manifests/ are
-RULES: NodeManifest subclasses, each carrying up to three strategies —
-a label predicate `matches(ctx)`, an optional `identity` proposal, and
-declared `edges` rules — all pure functions of one git tree, seen through a
-FileContext. Manifest code is loaded from the tree of the commit being
-compiled, never from the working directory (F1/F2 depend on this).
+The oracle invariant
+--------------------
+A commit's graph can be built two ways: `materialize` the whole commit, or
+take the graph of the parent commit and apply the compiled diff. SPEC §8
+requires the two to agree:
 
-The oracle, in one paragraph
-----------------------------
-For any commit there are two ways to get a graph. (1) Rebuild from scratch:
-`materialize` the commit's full file tree. (2) Take the graph as of the
-parent commit and apply only the compiled diff. The library's core promise is
-that (1) and (2) always agree — SPEC §8 states it on in-memory Snapshots:
+    apply_changeset(prev, compile_delta(prev, repo, old, new, delta)) == materialize(repo, new)
 
-    apply_changeset(state_{n-1}, compile_delta(...)) == materialize(repo, ref_n)
-
-So these tests never hand-write an expected graph: they hand-write *files*
-(tests/support/fixture_repo.py) and compare Snapshot values. Hand-written
-goldens appear ONLY where the spec allows them — error/warning content,
-Cypher text, and the A1/C1/D1 spot-pins that keep the oracle from agreeing
-with itself into a corner. The database-level restatement of the same
-invariant (wipe Neo4j and rebuild vs. incremental apply) lives in
-tests/test_apply_neo4j.py, milestone M7.
+So most tests write files (tests/support/fixture_repo.py) and compare
+Snapshot values. A graph is written out by hand only for the content of
+errors and warnings, for Cypher text, and for the A1, C1 and D1 checks,
+which catch a mistake that both ways of building share. The same invariant
+is checked in a database by tests/test_apply_neo4j.py.
 """
 
 from __future__ import annotations
@@ -92,8 +82,8 @@ ORACLE_LABELS = [
     else pytest.param(
         label,
         marks=pytest.mark.xfail(
-            reason="v0 refuses F2 with REIDENTIFICATION_UNSUPPORTED (SPEC §0.1/§3.3); "
-            "this row documents the oracle-defined target semantics",
+            reason="F2 is refused with REIDENTIFICATION_UNSUPPORTED (SPEC §3.3); "
+            "this row records what a compiler that re-keys would have to produce",
             strict=True,
         ),
     )
@@ -123,7 +113,7 @@ def test_oracle_also_holds_in_the_path_identity_regime(
     assert state_at(path_identity_repo, label) == oracle_at(path_identity_repo, label)
 
 
-# --- Phase A: adds, stitching, deferral (the POC floor) ----------------------
+# --- Phase A: adds, stitching, deferral --------------------------------------
 
 
 def test_a0_manifest_code_runs_from_the_tree_to_an_empty_graph(fixture_repo):
@@ -294,7 +284,7 @@ def test_b3_agreeing_identity_proposals_compile_clean(fixture_repo):
 
 
 def test_b4_two_files_one_key_fail_compile_under_field_identity(fixture_repo):
-    """SPEC §0.1 (ratified 2026-08-02): people/ivan.yaml claims robert.yaml's
+    """SPEC §1: people/ivan.yaml claims robert.yaml's
     `id: bob`. Two DIFFERENT files whose strategies yield the SAME key would
     silently merge in the oracle's keyed dict — data loss — so the compile
     must fail DUPLICATE_KEY, naming both files and both strategies."""
@@ -315,7 +305,7 @@ def test_b4_two_files_one_key_fail_compile_under_field_identity(fixture_repo):
 
 
 def test_b4_same_tree_compiles_clean_under_path_identity(path_identity_repo):
-    """The other row of the §0.1 table: under PathIdentity, paths are
+    """The same commit under PathIdentity: paths are
     tree-unique by construction, so the same tree compiles clean — ivan is
     simply another Person node keyed by his path."""
     prev = state_at(path_identity_repo, "B2")
@@ -494,12 +484,11 @@ def test_f1_manifest_addition_refreshes_to_a_minimal_delta(fixture_repo):
     assert compile_errors(cs) == []
 
 
-def test_f2_v0_refuses_identity_switch_loudly(fixture_repo):
+def test_f2_refuses_an_identity_switch(fixture_repo):
     """F2 edits one line of people.py: FieldIdentity("id") becomes
-    FieldIdentity("email") — mass re-identification of a whole dataset from
-    a one-line schema diff. v0's ratified behavior (SPEC §0.1): refuse with
-    CompileError REIDENTIFICATION_UNSUPPORTED, naming the manifest and both
-    strategies, so nobody silently destroys a graph's history."""
+    FieldIdentity("email"), which would re-key every person. The compile
+    refuses with REIDENTIFICATION_UNSUPPORTED, naming the manifest and both
+    strategies (SPEC §3.3)."""
     cs = changeset_at(fixture_repo, "F2")
     errors = compile_errors(cs)
     assert len(errors) == 1
@@ -511,15 +500,14 @@ def test_f2_v0_refuses_identity_switch_loudly(fixture_repo):
 
 
 @pytest.mark.xfail(
-    reason="v0 refuses F2 (REIDENTIFICATION_UNSUPPORTED); the oracle defines the "
-    "target semantics for the future implementation (SPEC §3.3 roadmap)",
+    reason="F2 is refused (REIDENTIFICATION_UNSUPPORTED, SPEC §3.3); `materialize` "
+    "gives the graph a compiler that re-keys would have to reach",
     strict=True,
 )
 def test_f2_identity_switch_mass_rekeys_a_dataset(fixture_repo):
     """F2 edits one line of people.py: FieldIdentity("id") becomes
-    FieldIdentity("email"). Every Person node re-keys; edges follow. The
-    oracle defines the answer and incremental full-refresh must match.
-    (Stretch by declaration: marking this xfail at implementation deadline
-    is acceptable — naming the trap is worth nearly as much as passing it.)"""
+    FieldIdentity("email"). Every Person node would be re-keyed, and its
+    edges with it. `materialize` gives the graph a full refresh would have
+    to reach."""
     assert state_at(fixture_repo, "F2") == oracle_at(fixture_repo, "F2")
     assert "alice@acme.example" in state_at(fixture_repo, "F2").nodes

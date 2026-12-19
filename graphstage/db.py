@@ -1,28 +1,28 @@
-"""The database side: settings, the ledger, and transactional apply. (SPEC §7.)
+"""The database side: settings, the ledger and apply (SPEC §7).
 
-The ledger is a singleton `(:_StagingMeta {applied_ref})`. It also carries
-`singleton: true`, which a uniqueness constraint holds to one node. Apply is
-one transaction:
+The ledger is one node, `(:_StagingMeta {applied_ref})`. It also carries
+`singleton: true`, which a uniqueness constraint holds to one node. An apply
+is one transaction:
 
-1. Compare-and-swap: write-lock the ledger node, read `applied_ref`, and
-   move it to the plan's `to_ref` only if it equals the plan's `from_ref`.
-   A stale plan physically cannot fire, and of two applies that start
-   together the second waits for the first and then finds the ledger moved.
-2. Execute the plan's statements in phase order.
-3. Commit — graph and ledger move together, or neither moves.
+1. Write-lock the ledger node, read `applied_ref`, and move it to the plan's
+   `to_ref` if it equals the plan's `from_ref`. A plan compiled from another
+   commit is refused, and of two applies that start together the second
+   waits for the first and then finds the ledger moved.
+2. Run the plan's statements in phase order.
+3. Commit, which moves the graph and the ledger together.
 
-An apply can be asked to stop: `apply_plan` and `cold_start` take a
-`stopped` function, call it between statements, and roll back when it
-returns true. The CLI uses it for Ctrl-C.
+`apply_plan` and `cold_start` take a `stopped` function, call it between
+statements, and roll back when it returns true. The command line uses it for
+Ctrl-C.
 
-Foreign-data contract: properties the compiler never wrote are preserved and
-ignored (SetProps is `SET n += $set`); foreign EDGES block managed deletes
-loudly (DeleteNode is plain DELETE, never DETACH). The asymmetry is
-intentional and documented.
+Data of other origin in the same database: a property the compiler did not
+write survives every update, because SetProps is `SET n += $set`. A
+relationship the compiler did not write stops the delete of its node, because
+DeleteNode is a plain DELETE.
 
-Settings come from .env / the environment (LOCAL_NEO4J_URI / _USER /
-_PASSWORD). Inside a container, "localhost" means the container itself, so a
-local-host URI is rewritten to Docker's host alias.
+Settings come from the environment and `.env` (LOCAL_NEO4J_URI, _USER,
+_PASSWORD). Inside a container "localhost" is the container itself, so a
+local host in the URI is replaced with Docker's alias for the host machine.
 """
 
 from __future__ import annotations

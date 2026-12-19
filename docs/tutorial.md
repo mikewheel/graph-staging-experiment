@@ -1,71 +1,59 @@
-# Tutorial: your first migration
+# Tutorial
 
-This walkthrough uses the **demo repository** — a tiny org chart whose git
-history is a story, one behavior per commit. You'll compile plans, read
-them, watch the compiler refuse something dangerous, and apply changes to a
-real database. Every terminal snippet below is genuine output; because the
-demo repo is generated with fixed timestamps, you will see the *same commit
-ids* on your machine.
+A walk through the demo repository: a small set of people and teams whose history has one behaviour per commit. The commit ids are the same on every machine, so the output below is what the commands print.
 
-You need the dev container built (`just build` — see {doc}`/SETUP` for the
-one-time setup).
-
-## 1. Meet the repository
+## Before starting
 
 ```bash
-just fixture        # generates the demo repos under fixtures/
+just build          # once: builds the dev image
+just fixture        # builds the demo repositories under fixtures/
 just shell          # a shell inside the container
+```
+
+Inside the container:
+
+```bash
 cd fixtures/people-and-teams
-git log --oneline --graph --all
+alias gse="python -m graphstage"
 ```
 
-```
-* b11d59d b4: ivan claims id bob — two files, one key under FieldIdentity
-| * 1782eae e2-block 2/2: delete analytics — compile must refuse
-| * 247ca62 e2-block 1/2: switch teams to on_delete: block
-| | * c5379bd b3-agree: grace matches two manifests that agree on identity
-| |/
-|/|
-| | * 0f9d557 b3-conflict: grace matches two manifests that disagree on identity
-| |/
-|/|
-| | * 9b3dd74 F2: people.py switches identity to email — mass re-identification
-| | * 41aa24c F1: add manifests/contractors.py — schema change, zero data files
-| | * 3577758 E1: delete teams/analytics.yaml — cascade
-| |/
-| * 2e0a503 D2: frank loses employee_no — a label comes off
-| * 678ac64 D1: frank has email and employee_no — labels stack
-| * 6187f86 C4: carol's mentor moves to people/robert.yaml — edge churn
-| * 4b56006 C3: add erin — dave's auto-edge can now land
-| * b43cf94 C2: dave's buddy names a file that does not exist
-| * 1957588 C1: carol's mentor names people/alice.yaml — an auto-edge
-|/
-* 88480e1 B2: alice's id becomes alicia in place — the identity trap
-* a556a6c B1: rename bob.yaml to robert.yaml, same id inside
-* 747d650 A4: change alice's name — a property update, nothing else
-* f944a7f A3: add teams/mna.yaml — the pending edge can now land
-* 773115c A2: add bob, whose team mna does not exist yet
-* 6ca9758 A1: add alice and analytics — two nodes, one declared edge
-* f678f65 A0: manifests only — empty graph
-```
-
-Two kinds of file live here. **Data**: YAML files, one per node
-(`people/alice.yaml`, `teams/analytics.yaml`). **Rules**: Python classes
-under `manifests/`, which say which files become which kinds of node, what a
-node's identity is, and which fields are references to other nodes. The
-rules are ordinary committed files — so when the rules change, that's a
-commit too, and the story's F commits use exactly that.
-
-In the commands below, `gse` is spelled `python -m graphstage` (inside the
-container the repo is importable without installing anything).
-
-## 2. The first plan
-
-Commit `A0` holds only the rules; `A1` adds alice and her team. Ask what it
-would take to move a graph from one to the other:
+## 1. The repository
 
 ```
-$ python -m graphstage plan f678f65 6ca9758 --repo .
+$ git log --oneline main
+9b3dd74 F2: people.py switches identity to email — mass re-identification
+41aa24c F1: add manifests/contractors.py — schema change, zero data files
+3577758 E1: delete teams/analytics.yaml — cascade
+2e0a503 D2: frank loses employee_no — a label comes off
+678ac64 D1: frank has email and employee_no — labels stack
+6187f86 C4: carol's mentor moves to people/robert.yaml — edge churn
+4b56006 C3: add erin — dave's auto-edge can now land
+b43cf94 C2: dave's buddy names a file that does not exist
+1957588 C1: carol's mentor names people/alice.yaml — an auto-edge
+88480e1 B2: alice's id becomes alicia in place — the identity trap
+a556a6c B1: rename bob.yaml to robert.yaml, same id inside
+747d650 A4: change alice's name — a property update, nothing else
+f944a7f A3: add teams/mna.yaml — the pending edge can now land
+773115c A2: add bob, whose team mna does not exist yet
+6ca9758 A1: add alice and analytics — two nodes, one declared edge
+f678f65 A0: manifests only — empty graph
+```
+
+The repository holds two kinds of file:
+
+| Kind | Where | Role |
+|---|---|---|
+| Data | `people/*.yaml`, `teams/*.yaml` | One file is one node, and its fields are the node's properties |
+| Manifests | `manifests/*.py` | Python classes that say which files become which nodes, what a node's key is and which fields refer to other nodes |
+
+![Two data files and two manifests on the left compile to two nodes and an edge on the right](diagrams/files-to-graph.svg)
+
+## 2. A first plan
+
+Commit A0 holds the manifests and A1 adds alice and her team.
+
+```
+$ gse plan f678f65 6ca9758
 Plan: f678f65 -> 6ca9758
 Phase 1 — create nodes:
   + (alice :Person) props: email, id, name, team
@@ -77,43 +65,34 @@ Summary: 3 op(s), 0 pending, 0 warning(s), 0 error(s)
 wrote plan.json
 ```
 
-Reading it: two nodes will be created, then one relationship. The
-`MEMBER_OF` edge exists because alice's file contains `team: analytics` and
-the People manifest declared that the `team` field is a reference into the
-teams dataset — no edge file anywhere. The numbered *phases* are the fixed
-execution order (create nodes, update, create edges, delete edges, delete
-nodes), which is what lets an edge always find both of its endpoints.
+| Line | Reason |
+|---|---|
+| `(alice :Person)` | `manifests/people.py` matches the file and declares `label = "Person"` and `identity = FieldIdentity("id")` |
+| `(alice)-[MEMBER_OF]->(analytics)` | The same manifest declares `EdgeRule(field="team", type="MEMBER_OF", target="teams")`, and alice's file has `team: analytics` |
+| Phases 1 and 3 | A plan runs in five phases: create nodes, set properties and labels, create edges, delete edges, delete nodes |
 
-Alongside the readable rendering, `plan.json` now holds the same plan as a
-reviewable artifact: the operations, any warnings, and the actual Cypher
-statements that will run. It is byte-deterministic — compile the same two
-commits on any machine and you get the identical file.
+`plan.json` holds the same plan with the Cypher statements it runs. Compiling the same two commits again writes the same bytes.
 
-## 3. A reference to something that doesn't exist yet
+## 3. A reference whose target arrives later
 
-Commit `A2` adds bob, whose file says `team: mna` — but no `mna` team file
-exists yet. The People manifest chose the policy `on_missing="defer"` for
-that rule, so:
+A2 adds bob, whose file says `team: mna`. No file defines that team yet, and the rule was declared with `on_missing="defer"`.
 
 ```
-$ python -m graphstage plan 6ca9758 773115c --repo .
+$ gse plan 6ca9758 773115c
 Plan: 6ca9758 -> 773115c
 Phase 1 — create nodes:
   + (bob :Person) props: email, id, name, team
 Pending obligations (visible, not applied):
-  ? (bob)-[MEMBER_OF]->(mna)  [target absent]
+  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
 Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
 ```
 
-Bob's node lands; the edge *waits*, and the plan says so out loud. (Without
-that explicit `defer` in the manifest, the default is stricter: an
-unresolved reference fails the compile.)
+Bob's node is created and the edge waits. With the default, `on_missing="fail"`, the plan would hold a `DANGLING_REF` error.
 
-Commit `A3` adds the missing team file — and nothing else. Watch what the
-compiler does with a diff that never mentions bob:
+A3 adds `teams/mna.yaml` and changes no other file.
 
 ```
-$ python -m graphstage plan 773115c f944a7f --repo .
+$ gse plan 773115c f944a7f
 Plan: 773115c -> f944a7f
 Phase 1 — create nodes:
   + (mna :Team) props: id, name
@@ -122,41 +101,27 @@ Phase 3 — create edges:
 Summary: 2 op(s), 0 pending, 0 warning(s), 0 error(s)
 ```
 
-The waiting edge materializes. This is the tutorial's first genuinely hard
-moment: a compiler that only looked at changed files would miss it, because
-bob's file is not in the diff. graphstage re-checks the open obligations of
-*unchanged* nodes against every new commit — and the test suite proves the
-result always matches a from-scratch rebuild.
+Bob's edge is created although bob's file is not in the diff: every compile resolves the references of every file.
 
-## 4. Renames are free (when you say so)
+## 4. A rename
 
-Commit `B1` renames `bob.yaml` to `robert.yaml` without touching its
-contents. To git that's a delete plus an add. To the graph:
+B1 renames `people/bob.yaml` to `people/robert.yaml` and leaves its content alone.
 
 ```
-$ python -m graphstage plan 747d650 a556a6c --repo .
+$ gse plan 747d650 a556a6c
 Plan: 747d650 -> a556a6c
   (no state changes)
 Summary: 0 op(s), 0 pending, 0 warning(s), 0 error(s)
 ```
 
-An empty plan. The People manifest declared `identity =
-FieldIdentity("id")` — a node's identity is the `id` *inside* the file, so
-moving the file is a filing decision, not a data event. (The demo builds a
-second variant of itself where People makes no identity choice and nodes
-are keyed by path instead; there, the same rename is honestly a delete plus
-a create. Identity is a policy you pick per dataset, with the tradeoffs
-documented — not an accident.)
+People are keyed by their `id` field, so the node is the same node at any path. In the second demo repository, `fixtures/people-and-teams-path-identity`, people are keyed by path and the same rename deletes one node and creates another.
 
-## 5. The identity trap — loud, not silent
+## 5. An edited key
 
-Commit `B2` is the sharp edge of field-based identity: someone edits
-alice's `id` in place, `alice` → `alicia`. Same file, one changed line —
-but under the declared policy, that *is* the death of one node and the
-birth of another:
+B2 changes alice's `id` from `alice` to `alicia`.
 
 ```
-$ python -m graphstage plan a556a6c 88480e1 --repo .
+$ gse plan a556a6c 88480e1
 Plan: a556a6c -> 88480e1
 Phase 1 — create nodes:
   + (alicia :Person) props: email, id, name, team
@@ -167,100 +132,86 @@ Phase 4 — delete edges:
 Phase 5 — delete nodes:
   - (alice)
 Warnings:
-  ! REIDENTIFICATION people/alice.yaml: identity key edited in place:
-    'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia'
-    created (fixture B2's sharp edge, loudly)
+  ! REIDENTIFICATION people/alice.yaml: identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created
 Summary: 4 op(s), 0 pending, 1 warning(s), 0 error(s)
 ```
 
-The plan is correct, and it *warns you anyway* — because "typo fix destroys
-node history" is exactly the kind of thing you want to see in review, not
-discover later.
+A changed key is a different node. The plan deletes one and creates the other, and warns, because anything else in the database that hangs off the old node stays behind.
 
-## 6. A compile that refuses
+## 6. A refused delete
 
-On the `e2-block` side branch, the teams manifest is flipped to
-`on_delete = "block"` and then `teams/analytics.yaml` is deleted — while a
-person still points at it:
+On the branch `e2-block`, the teams manifest changes to `on_delete = "block"` and the next commit deletes `teams/analytics.yaml` while alicia's file still names it.
 
 ```
-$ python -m graphstage plan 247ca62 1782eae --repo .
+$ gse plan 247ca62 1782eae
 Plan: 247ca62 -> 1782eae
   (no state changes)
 Pending obligations (visible, not applied):
-  ? (alicia)-[MEMBER_OF]->(analytics)  [target absent]
+  ? (alicia)-[MEMBER_OF]->(analytics)  [unresolved]
 Errors (plan is UNAPPLIABLE):
-  x BLOCKED_DELETE analytics: teams/analytics.yaml: on_delete=block refuses
-    the delete; dependent edges: (alicia)-[MEMBER_OF]->(analytics)
+  x BLOCKED_DELETE analytics: teams/analytics.yaml: on_delete=block refuses the delete; dependent edges: (alicia)-[MEMBER_OF]->(analytics)
+Summary: 0 op(s), 1 pending, 0 warning(s), 1 error(s)
+
+wrote plan.json
+plan is UNAPPLIABLE: fix the errors above and re-plan
 $ echo $?
 2
 ```
 
-The identical file deletion on the main branch (commit `E1`) compiles fine,
-because *there* the manifest says `cascade`. Same diff, different law — the
-rules at the commit being compiled decide, and enforcement happens at plan
-time, with a nonzero exit code your CI can see, before any database is
-involved.
+A plan with an error has no ops, and `gse apply` refuses it. On `main`, commit E1 deletes the same file under `on_delete = "cascade"`, and that plan deletes the team and the edge into it.
 
-## 7. Apply it to a real database
+## 7. Apply to a database
 
-Start the disposable database and point your `.env` at it (see
-{doc}`/SETUP`), then bootstrap a graph at `A1` and walk it forward:
+Start a database and name it in `.env` as the [README](../README.md) describes, then open a new shell with `just shell`. `gse apply --init` starts an empty database at a commit:
 
 ```
-$ python -m graphstage apply --init 6ca9758 --repo .
+$ gse apply --init 6ca9758
 ledger initialized at 6ca9758; cold start applied: 2 node(s), 1 edge(s)
+```
 
-$ python -m graphstage plan 6ca9758 773115c --repo . --out plan-a2.json
-$ python -m graphstage apply plan-a2.json
+Plan the next commit and apply it:
+
+```
+$ gse plan 6ca9758 773115c --out plan-a2.json
+$ gse apply plan-a2.json
 applied: ledger moved 6ca9758 -> 773115c
 ```
 
-Apply is one transaction. A hidden bookkeeping node in the database — the
-**ledger** — records which commit the graph currently reflects, and every
-apply first checks-and-moves it. Try replaying the same plan:
+An apply is one transaction. The database holds a ledger node with the commit its graph reflects, and an apply first checks that the plan starts from that commit. Applying the same plan again fails the check:
 
 ```
-$ python -m graphstage apply plan-a2.json
-error: the ledger is at 773115c and this plan starts from 6ca9758, so the
-graph has moved since the plan was compiled; re-plan from
-773115c1ab0ec893064bd518967df2c5524cf844
+$ gse apply plan-a2.json
+error: the ledger is at 773115c and this plan starts from 6ca9758, so the graph has moved since the plan was compiled; re-plan from 773115c1ab0ec893064bd518967df2c5524cf844
 ```
 
-A stale plan cannot fire, ever — the check and the data changes commit
-together or not at all. Open the Neo4j browser (http://localhost:7474 for
-the bundled instance) and you'll find alice, analytics, and bob, each
-carrying a `_key` property and a `_Staged` marker label that mark them as
-managed by graphstage. Properties *you* add by hand are preserved by later
-updates; relationships you add by hand will loudly block any managed delete
-that would sweep them away — foreign data is respected in both directions.
+In the Neo4j browser, every node graphstage manages has the label `_Staged` and its key in the property `_key`:
 
-## 8. The rest of the story
+```
+MATCH (n:_Staged) RETURN n._key, labels(n);
+MATCH (m:_StagingMeta) RETURN m.applied_ref;
+```
 
-The remaining commits each demonstrate one more behavior. In brief:
+## 8. The other commits
 
-| Commits | What they show |
+| Commit | Plan |
 |---|---|
-| `A4` | Editing a name compiles to exactly one property update — no node churn, no edge churn. |
-| `C1`–`C4` | The *convention layer*: a field whose value looks like a repo path (`mentor: people/alice.yaml`) becomes an edge automatically when the target exists — and stays inert plain data when it doesn't. `C3` repeats the A3 trick for this layer: the target arrives, the waiting edge lands, dave's file never appears in the diff. |
-| `D1`–`D2` | Labels are derived, not sticky: frank matches two manifests and gets both labels on one node; when his `employee_no` disappears, the `:Employee` label comes off. |
-| `E1` | The cascade delete: the team node goes, the edges into it go, the members remain. |
-| `F1` | A *rules-only* commit: a new manifest arrives and two existing people gain a `:Contractor` label — the plan is exactly two label additions, though no data file changed. |
-| `F2` | The declared stretch goal: changing a dataset's identity rule re-keys every node. v0 refuses it loudly rather than doing silent surgery; the intended semantics are pinned as expected-failure tests. |
-| `b3-*`, `b4` | The refusals: two manifests proposing *different* identities for one file, and two files claiming the *same* key, are compile errors that name every party involved. |
+| A4 | A changed name is one `SetProps` |
+| C1 | carol's field `mentor: people/alice.yaml` is the path of a data file, so it becomes a `MENTOR` edge with no rule declared |
+| C2 | dave's `buddy` names a path with no file: no edge, no pending edge |
+| C3 | erin's file arrives at that path and dave's `BUDDY` edge is created |
+| C4 | carol's `mentor` changes: one edge deleted, one created |
+| D1 | frank's file matches two manifests and gets both labels, `Person` and `Employee` |
+| D2 | frank loses the field `employee_no`, and the `Employee` label with it |
+| E1 | A team is deleted under `on_delete = "cascade"` |
+| F1 | A new manifest, `contractors.py`, adds the label `Contractor` to two existing nodes. No data file changed |
+| F2 | `people.py` changes its identity field, which would re-key every person. Refused with `REIDENTIFICATION_UNSUPPORTED` |
+| `b3-conflict` | Two manifests give one file different keys: `IDENTITY_CONFLICT` |
+| `b4-duplicate-key` | Two files resolve to one key: `DUPLICATE_KEY` |
 
-Each of those sentences is enforced by a test — mostly by the **oracle**:
-after every commit, applying the incremental plan must produce a graph
-identical to compiling the whole tree from scratch. Nobody hand-writes an
-expected result; the story and the rebuild are the arbiters.
+## Next
 
-## Where to next
-
-- {doc}`/SETUP` — the full environment guide, including using your own
-  Neo4j and installing the library with pip.
-- {doc}`/ARCHITECTURE` — how the compiler actually works, and why it's
-  shaped that way.
-- {doc}`/docs/glossary` — the project's vocabulary on one page.
-- Write your own repo: copy the shape of the demo (`manifests/` + data
-  directories), start with one manifest and three files, and `gse plan`
-  from your first commit.
+| For | Read |
+|---|---|
+| Every rule the compiler applies | [SPEC.md](../SPEC.md) |
+| The code, module by module | [graphstage/README.md](../graphstage/README.md) |
+| The terms used here | [glossary.md](glossary.md) |

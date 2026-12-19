@@ -1,24 +1,21 @@
-"""Build every fixture-repo variant the test plan needs. (SPEC §9, milestone M0.)
+"""Build both variants of the demo repository (SPEC §9).
 
-The commit plan itself — every tree snapshot, both Phase-B parametrizations —
-lives in tests/support/fixture_repo.py, where the test suites import it. This
-tool is the human-facing entry point: it builds BOTH identity-regime variants
-side by side so you can browse them, diff them, and point ad-hoc experiments
-at them.
+The commits are declared in tests/support/fixture_repo.py, which the tests
+import. This tool builds both variants side by side for browsing and for
+running `gse` against them.
 
     python tools/make_fixture.py [dest_root]
 
 builds, under dest_root (default: fixtures/):
 
-    people-and-teams                the default regime — People proposes
-                                    FieldIdentity("id")
-    people-and-teams-path-identity  the variant — People proposes nothing, so
-                                    people fall to the repo default, PathIdentity
+    people-and-teams                People declares FieldIdentity("id")
+    people-and-teams-path-identity  People declares no identity, so people
+                                    are keyed by PathIdentity
 
-Both variants stage the same commit plan with the same fixed timestamps; the
-only blob that ever differs is manifests/people.py. Builds are byte-reproducible
-(same SHAs on any machine, any day) — a green test pins this. Never edit the
-generated repos by hand; edit tests/support/fixture_repo.py and rerun.
+Both variants stage the same commits with the same timestamps and differ in
+one file, manifests/people.py. A build gives the same commit ids on any
+machine, which a test pins. To change the repositories, edit
+tests/support/fixture_repo.py and run the tool again.
 """
 
 from __future__ import annotations

@@ -1,18 +1,17 @@
-"""The IR. (SPEC §4 — op names and shapes are normative.)
+"""The ops a changeset is made of (SPEC §4).
 
-Seven STATE ops — generators, one elementary move per degree of freedom:
-node existence x2, labels x2, props x1 bidirectional, edge existence x2.
-Three ANNOTATION ops — no state change, no Cypher: a visible deferred
-obligation, a loud warning, a blocking error.
+Seven state ops, each one elementary change: create or delete a node, add or
+remove a label, set and unset properties, create or delete an edge. Three
+annotations, which change nothing and have no Cypher: an open obligation, a
+warning and an error.
 
-Exclusivity (by construction, not enforcement): per key, a changeset contains
-exactly one of {CreateNode | DeleteNode | (SetProps/AddLabel/RemoveLabel as
-needed) | nothing}. Label ops are first-class (not props) because labels are
-derived adjectives with their own Cypher syntax, and fixture D1/D2 flip them
-independently of everything else.
+Per key a changeset holds a CreateNode, a DeleteNode, or any of SetProps,
+AddLabel and RemoveLabel. Labels have ops of their own because Cypher sets
+and removes them with a syntax of their own.
 
-Policies live in compile, not ops: `cascade` expands to explicit
-DeleteEdge+DeleteNode; `block` emits BLOCKED_DELETE listing dependent edges.
+The compiler applies the delete policies: `cascade` becomes explicit
+DeleteEdge and DeleteNode ops, and `block` becomes a BLOCKED_DELETE error
+that lists the edges holding the node.
 """
 
 from __future__ import annotations
@@ -47,9 +46,8 @@ class DeleteNode:
 
 @dataclass(frozen=True)
 class SetProps:
-    """Delta in BOTH directions (SPEC §0.1): `set` writes, `unset` removes.
-    Props-only cannot express fixture D2's field removal — the oracle
-    invariant fails without `unset`."""
+    """A change to a node's properties: `set` holds the values to write and
+    `unset` the names to remove."""
 
     key: Key
     set: dict[str, Scalar]
@@ -91,9 +89,9 @@ class DeleteEdge:
 
 @dataclass(frozen=True)
 class PendingEdge:
-    """A visible deferred obligation (fixture A2): a declared-rule reference
-    whose target does not exist yet, under on_missing="defer". Never silent;
-    never stored — the pending index is re-derived from state (SPEC §1.2)."""
+    """An open obligation: a declared reference under on_missing="defer"
+    whose target does not exist. Every plan lists it until the target
+    arrives, and it is computed from the properties each time (SPEC §1.2)."""
 
     src_key: Key
     type: str

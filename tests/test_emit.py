@@ -1,12 +1,11 @@
-"""Cypher emission — SPEC §6's templates as exact text. (Red until M6.)
+"""The Cypher statement of each op, as exact text (SPEC §6).
 
-These strings are hand-written goldens, one of the three places SPEC §8
-licenses them (error content, Cypher text, spot-pins). Emit is supposed to be
-the dumbest code in the repo, and dumb code is pinnable code: managed nodes
-addressed uniformly as (:_Staged {_key}), one statement per op, parameters
-for keys, property names and values, and interpolation only where openCypher
-forces it (labels and types): bare for plain identifiers, backtick-quoted
-otherwise, refused when the name could end its own quoting."""
+The expected strings are written by hand. Every managed node is addressed as
+(:_Staged {_key}), one op gives one statement, and keys, property names and
+values are parameters. Labels and relationship types are written into the
+text, where openCypher has no parameter form: bare for a plain identifier,
+quoted with backticks otherwise, and refused when the name could end its own
+quoting."""
 
 from __future__ import annotations
 

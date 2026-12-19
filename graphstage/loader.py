@@ -1,17 +1,18 @@
-"""Manifest loading — from the git tree, never the working directory.
+"""Loading manifests from the commit being compiled (SPEC §2.4).
 
-This is load-bearing for fixture F1/F2 and the e2-block branch: the rules ARE
-part of the commit, so the compiler must read manifest code from the tree of
-the ref being compiled. Mechanics (SPEC §2): read blob text, exec into an
-isolated module namespace, collect NodeManifest subclasses. Discovery order is
-sorted paths, and the unanimity rule makes identity independent of order by
-construction. A manifest may import the standard library, graphstage and
-installed packages; an import that Python would serve from the repository's
-working directory is refused.
+The rules are part of the commit, so the loader reads `manifests/**/*.py`
+from the git tree of the ref and ignores the working directory. Each file is
+run in a module namespace of its own, and the NodeManifest subclasses it
+defines are collected. Modules load in sorted path order. A file's key does
+not depend on that order, because all its manifests must agree on it.
 
-Security posture (SPEC §2): manifest code executes at compile time with the
-compiler's privileges. v0 is for single-author repos; run compiles inside the
-container. Multi-tenant hardening is roadmap, not a v0 promise.
+A manifest may import the standard library, graphstage and installed
+packages. A relative import is refused, and so is a module that Python would
+read from the repository's working directory.
+
+Manifest code runs at compile time with the privileges of the compiling
+process and no sandbox, so compile only repositories whose manifests are
+trusted.
 """
 
 from __future__ import annotations

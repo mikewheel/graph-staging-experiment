@@ -1,21 +1,17 @@
-"""The manifest surface: what rule authors import.
+"""What a manifest author imports (SPEC §2).
 
-YAML files are DATA (one file = one node); Python files under manifests/ are
-RULES. A NodeManifest subclass carries up to three strategies — a label
-predicate `matches(ctx)`, an optional `identity` proposal, and declared
-`edges` rules — every one a pure function of one git tree, seen through a
-FileContext.
+YAML and JSON files are data, one file per node. Python files under
+manifests/ are rules. A NodeManifest subclass has a predicate `matches(ctx)`
+that says which files it labels, an optional `identity` that keys them, and
+`edges` rules that name the fields holding references. Each is a function of
+one commit's tree, seen through a FileContext.
 
-Purity rule (R-purity, SPEC §2): predicates, identity strategies, and edge
-logic are pure functions of FileContext — no filesystem, clock, network,
-randomness. Not mechanically enforced in v0; enforced by review and by this
-sentence.
+Manifest code must be pure: no file system, clock, network or randomness,
+and no state kept between calls. Nothing enforces this.
 
-Framework defaults are LOUD (SPEC §0.1, ratified 2026-08-01): an unresolved
-declared reference FAILS the compile unless the rule explicitly says
-`on_missing="defer"`, and a delete with dependents is BLOCKED unless the
-manifest explicitly says `on_delete="cascade"`. Quiet is a choice you write
-down.
+The defaults refuse: a declared reference with no target fails the compile
+unless its rule says `on_missing="defer"`, and the delete of a node that
+others refer to is blocked unless the manifest says `on_delete="cascade"`.
 """
 
 from __future__ import annotations
@@ -59,7 +55,7 @@ it in full: `$` also matches before a trailing newline, so use `fullmatch`.
 IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 """
-Auto-hydration candidates (manifest-spec §5): a string shaped like the path
+Path references (SPEC §1.1): a string shaped like the path
 of a data file in a git tree. The lookup against the tree decides whether it
 is a reference, so this only spares the lookup for strings no tree can hold.
 """
@@ -94,12 +90,11 @@ def canon(field: str) -> str:
 
 @dataclass(frozen=True)
 class FileContext:
-    """One data file, as seen by manifest code (manifest-spec §2): the
-    repo-relative `path`, the parsed `data()`, the `raw()` blob, and two
-    tree-level queries for predicates on structure — `exists(path)` and
-    `children(path)`. Every read is of one git tree (one commit) — never the
-    working directory — which is what keeps strategies pure and rules
-    versioned."""
+    """One data file, as manifest code sees it (SPEC §2.1): its `path` from
+    the repository root, the parsed `data()`, the `raw()` bytes, and two
+    questions about the tree around it, `exists(path)` and `children(path)`.
+    Every answer comes from the git tree of one commit, so the same commit
+    always gives the same answers."""
 
     path: str
     text: str
@@ -460,7 +455,7 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         if not isinstance(value, (str, int, float, bool)) or value is None:
             raise DataFileError(
                 ctx.path,
-                f"field {field!r}: scalars only in v0 (str/int/float/bool), got {type(value).__name__}",
+                f"field {field!r}: scalars only (str/int/float/bool), got {type(value).__name__}",
             )
 
         if isinstance(value, str) and not is_unicode(value):
@@ -472,7 +467,7 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         if isinstance(value, float) and not math.isfinite(value):
             # NaN breaks value equality — and Snapshot equality IS the oracle.
             raise DataFileError(
-                ctx.path, f"field {field!r}: non-finite floats (nan/inf) are not scalars in v0"
+                ctx.path, f"field {field!r}: a float must be finite (no nan or inf)"
             )
 
         if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:

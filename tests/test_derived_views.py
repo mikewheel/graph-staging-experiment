@@ -1,15 +1,11 @@
-"""Regression suite from the adversarial audit (2026-08-02).
+"""Files outside the diff whose edges change (SPEC §1.2).
 
-Every test here began life as a confirmed oracle-invariant break (or a crash
-on legal input) found by auditing the incremental compiler's derived-view
-pass — the code that decides what happens to nodes whose files are NOT in the
-delta when the world around them changes. The shared root cause: deriving
-"which rules govern this node" from state alone (by label) and only ever
-ADDING edges. The fix re-evaluates each untouched file against the new tree
-and diffs its full desired edge set, exactly like an arriving node.
-
-Kept as a separate file so the story of how these were found stays legible;
-each test is a plain SPEC §8 oracle check on a synthetic two-commit repo.
+A commit can change the edges of a node whose file it leaves alone: a target
+arrives, leaves, is re-keyed or loses the label a rule requires. The
+incremental compiler therefore evaluates each untouched file against the new
+tree and compares its whole set of edges with the previous graph. Each test
+is an oracle check (SPEC §8) on a repository of two commits, and each failed
+before that was done.
 """
 
 from __future__ import annotations

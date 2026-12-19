@@ -1,22 +1,17 @@
-"""Emit — openCypher, `_Staged`/`_key` addressing. (SPEC §6.)
+"""The Cypher statement for each op (SPEC §6).
 
-Managed nodes carry marker label :_Staged and property _key. Emission is
-uniform — per-dataset label matching died with datasets. One op becomes one
-statement. Keys, property names and values travel as parameters. Labels and
-relationship types have no parameter form in openCypher, so they are written
-into the text behind a guard that refuses anything unsafe.
+Every managed node carries the label `_Staged` and its key in the property
+`_key`. One op becomes one statement, so a statement the database refuses
+names its op. Keys, property names and values travel as parameters. Labels
+and relationship types have no parameter form in openCypher, so they are
+written into the text behind a check that refuses anything unsafe.
 
-DeleteNode is plain DELETE, never DETACH: unknown foreign edges fail loudly,
-which is a free drift alarm (SPEC §7's foreign-data contract).
+DeleteNode is a plain DELETE, so the database refuses to delete a node that
+still has a relationship the plan did not remove (SPEC §7).
 
-Portability notes: `SET n += $map`, with its removal of every property whose
-value in the map is null, is the one dialect risk; label mutation on Neptune
-is unverified; UNWIND batching is the roadmap optimization AND the Neptune
-transaction-model compatibility path. v0: one statement per op, 1:1 error
-attribution. openCypher-targeted, Neo4j-verified, Neptune-intended.
-
-Keep this the dumbest code in the repo — if emit is getting clever, the bug
-is upstream.
+The statements are openCypher and are tested against Neo4j 5. `SET n += $map`,
+which removes every property whose value in the map is null, is the
+construct most likely to behave differently on another engine.
 """
 
 from __future__ import annotations

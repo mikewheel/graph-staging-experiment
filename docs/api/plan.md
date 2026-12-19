@@ -1,6 +1,6 @@
 # graphstage.plan
 
-Plans: build, byte-deterministic JSON, human rendering.
+Building a plan, its JSON form and its printed form.
 
 ```{eval-rst}
 .. automodule:: graphstage.plan

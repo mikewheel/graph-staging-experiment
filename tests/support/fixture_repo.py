@@ -1,43 +1,35 @@
-"""Builds the fixture git repository that everything else in this project studies.
+"""Builds the demo repository the tests and the tutorial use (SPEC §9).
 
-The split (fixture v2)
-----------------------
-YAML files are DATA: one file = one node. Python files are RULES: manifest
-classes under manifests/, versioned in the same tree as the data they govern.
-There are no YAML manifests. The manifest classes reference a library surface
-(`from graphstage import NodeManifest, FieldIdentity, EdgeRule`) that does not
-exist yet — that is fine; nothing here imports them. They are staged as text,
-and the future compiler must load them from the git tree of the commit it
-compiles (commits F1/F2 depend on exactly that).
+Data and rules
+--------------
+YAML files are data, one file per node. Python files under manifests/ are
+rules, committed in the same tree as the data they govern. The manifest
+sources are staged as text and nothing here imports them: the compiler loads
+them from the commit it compiles (commits F1 and F2 depend on that).
 
 How the commits are staged
 --------------------------
-Every commit below is declared as a *complete snapshot* of the file tree: a
-plain dict mapping file paths to file contents. The builder turns each
-snapshot into a git tree and commits it, wiring parents explicitly. We never
-tell git "this was a rename" or "this file was deleted" — git derives that by
-comparing trees, exactly the way it will derive diffs from real data drops
-later. We stage states; git reports deltas.
+Each commit is declared as the complete content of its tree: a dict from
+file path to file content. The builder turns each dict into a git tree and
+commits it with explicit parents. Git derives renames and deletes by
+comparing trees, as it does for real data.
 
 Two properties the tests rely on:
 
-- No working directory is involved. Trees are built in memory with
-  pygit2's TreeBuilder, so there is no `git add` and no index to mis-stage.
-  The checkout at the end exists only so humans can browse the result.
-- Commits are reproducible. Author, email, and timestamps are fixed
-  constants, so every rebuild produces byte-identical commits with the same
-  SHAs, on any machine. A test pins this.
+- No working directory is involved. Trees are built in memory with pygit2's
+  TreeBuilder. The checkout at the end is for browsing.
+- Commits are reproducible. Author, email and timestamps are constants, so
+  every build gives the same commit ids on any machine. A test pins this.
 
-The identity-regime knob
-------------------------
-Phase B runs under two identity regimes. `build_fixture_repo` takes
-`people_identity`: the field People proposes as its FieldIdentity ("id" by
-default), or None for no proposal, in which case every person falls to the
-repo-wide default, PathIdentity. The two variants stage the same commit plan
-and differ in exactly one blob: manifests/people.py.
+Two identity variants
+---------------------
+`build_fixture_repo` takes `people_identity`: the field People declares as
+its FieldIdentity ("id" by default), or None, in which case every person is
+keyed by PathIdentity. The two variants stage the same commits and differ in
+one file, manifests/people.py.
 
-Run `python -m tests.support.fixture_repo` (or `just fixture`) to build the
-default-regime repo at fixtures/people-and-teams for interactive browsing.
+`python -m tests.support.fixture_repo` (or `just fixture`) builds the default
+variant at fixtures/people-and-teams.
 """
 
 from __future__ import annotations
@@ -170,7 +162,7 @@ GRACE_V1 = "id: grace\nname: Grace Unruh\nemail: grace@acme.example\nprobe: unan
 """
 b4 only: a second file claiming robert.yaml's id. Under FieldIdentity both
 files resolve to the key 'bob', which a keyed dict would merge silently, so
-the compile fails with DUPLICATE_KEY (SPEC §0.1). Under PathIdentity paths
+the compile fails with DUPLICATE_KEY (SPEC §1). Under PathIdentity paths
 are unique within a tree and the same tree compiles clean.
 """
 IVAN_V1 = "id: bob\nname: Ivan Petrov\nemail: ivan@acme.example\n"
