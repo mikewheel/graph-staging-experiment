@@ -7,7 +7,12 @@ the compile fails with MANIFEST_LOAD_ERROR naming the module.
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
+import sysconfig
+from pathlib import Path
 
 import pygit2
 import pytest
@@ -21,6 +26,7 @@ from graphstage import (
     build_plan,
     compile_warnings,
     load_manifests,
+    loader,
     materialize,
     pending_edges,
 )
@@ -386,12 +392,19 @@ class Folder(NodeManifest):
         return ctx.path.startswith(self.prefix)
 
 
+class Archive(Folder):
+    """A ready-made class of the package, one step further from NodeManifest."""
+
+    label = "Archive"
+    prefix = "archive/"
+
+
 def folder(label, prefix):
     return types.new_class(label, (Folder,), exec_body=lambda ns: ns.update(label=label, prefix=prefix))
 '''
 
 FROM_A_KIT = '''\
-from rules_kit import Folder, folder
+from rules_kit import Archive, Folder, folder
 
 Things = folder("Thing", "things/")
 
@@ -408,15 +421,21 @@ def test_a_class_made_by_an_installed_factory_is_a_manifest(
 ):
     """`Things` is made by a function of an installed package, so its
     `__module__` is not the manifest module. It is bound to a module-level
-    name there, which makes it a manifest. `Folder` is imported, and is the
-    package's class: no manifest, on the first import and on every later one."""
+    name there, which makes it a manifest. `Folder` and `Archive` are
+    imported, and are the package's classes: no manifests, on the first import
+    and on every later one."""
     (tmp_path / "installed").mkdir()
     (tmp_path / "installed" / "rules_kit.py").write_text(KIT)
     monkeypatch.syspath_prepend(str(tmp_path / "installed"))
     monkeypatch.delitem(sys.modules, "rules_kit", raising=False)
     repo, _, head = mini_repo(
         tmp_path / "data",
-        {"manifests/things.py": FROM_A_KIT, "things/a.yaml": "n: 1\n", "parts/b.yaml": "n: 2\n"},
+        {
+            "manifests/things.py": FROM_A_KIT,
+            "things/a.yaml": "n: 1\n",
+            "parts/b.yaml": "n: 2\n",
+            "archive/c.yaml": "n: 3\n",
+        },
     )
 
     for _ in range(2):
@@ -718,3 +737,225 @@ def test_a_manifest_imports_from_outside_the_repository(tmp_path, monkeypatch):
 
     del sys.modules["installed_rules"]
 
+
+# --- what a manifest may import and declare -----------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+THINGS_WITH = '''\
+from graphstage import FieldIdentity, NodeManifest
+{statement}
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def checked_out(dest: Path, files: dict[str, str]):
+    """A repository whose head commit holds `files`, with the same files in
+    its working directory."""
+    repo, _, head = mini_repo(dest, files)
+
+    for path, text in files.items():
+        (dest / path).parent.mkdir(parents=True, exist_ok=True)
+        (dest / path).write_text(text)
+
+    return repo, head
+
+
+# --- imports that are allowed although they sit under the working directory -------
+
+
+def test_graphstage_itself_may_live_in_the_working_directory(tmp_path):
+    """A repository that keeps the compiler next to its data, as a vendored
+    copy or a development checkout: `python -m graphstage` run there imports
+    graphstage from the working directory, and so does every manifest."""
+    data = tmp_path / "data"
+    files = {"manifests/things.py": THINGS_WITH.format(statement=""), "things/a.yaml": "id: a\n"}
+    _, head = checked_out(data, files)
+    shutil.copytree(REPO_ROOT / "graphstage", data / "graphstage")
+
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import graphstage, pygit2\n"
+            "repo = pygit2.Repository('.')\n"
+            "print(graphstage.__file__)\n"
+            f"print(sorted(graphstage.materialize(repo, {str(head)!r}).nodes))\n",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=data,
+        env={
+            key: value
+            for key, value in os.environ.items()
+            if key != "PYTHONPATH"
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+
+    imported_from, nodes = result.stdout.splitlines()
+
+    assert Path(imported_from).resolve() == (data / "graphstage" / "__init__.py").resolve()
+    assert nodes == "['a']"
+
+
+@pytest.fixture()
+def environment_in_the_checkout(tmp_path, monkeypatch):
+    """A data repository with a virtual environment inside it: Python's
+    site-packages folder is under the working directory, and it holds one
+    installed package."""
+    data = tmp_path / "data"
+    site_packages = data / ".venv" / "lib" / "site-packages"
+    site_packages.mkdir(parents=True)
+    (site_packages / "installed_rules.py").write_text('SUFFIX = "/"\n')
+    get_path = sysconfig.get_path
+
+    def get_path_of_the_environment(name, *args, **kwargs):
+        if name in ("purelib", "platlib"):
+            return str(site_packages)
+
+        return get_path(name, *args, **kwargs)
+
+    monkeypatch.setattr(sysconfig, "get_path", get_path_of_the_environment)
+    monkeypatch.syspath_prepend(str(site_packages))
+    monkeypatch.delitem(sys.modules, "installed_rules", raising=False)
+    loader._installed_folders.cache_clear()
+    loader._under_the_checkout.cache_clear()
+
+    yield data
+
+    sys.modules.pop("installed_rules", None)
+    monkeypatch.undo()
+    loader._installed_folders.cache_clear()
+    loader._under_the_checkout.cache_clear()
+
+
+def test_a_package_installed_in_an_environment_inside_the_repository_imports(
+    environment_in_the_checkout,
+):
+    data = environment_in_the_checkout
+    files = {
+        "manifests/things.py": THINGS_WITH.format(statement="import installed_rules"),
+        "things/a.yaml": "id: a\n",
+    }
+    repo, head = checked_out(data, files)
+
+    assert list(materialize(repo, head).nodes) == ["a"]
+
+
+# --- declarations ------------------------------------------------------------------
+
+
+THINGS_CLASS = '''\
+from graphstage import FieldIdentity, NodeManifest, PathIdentity
+
+
+class Things(NodeManifest):
+{body}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "body, named",
+    [
+        ('    label = "Thing"\n\n    def __init__(self):\n        raise RuntimeError("no settings")',
+         "Things could not be instantiated: RuntimeError: no settings"),
+        ('    label = "Thing"\n\n    def __init__(self, folder):\n        self.folder = folder',
+         "Things could not be instantiated: "),
+        ("    pass", "Things.label must be a Cypher-safe identifier starting with a letter, got None"),
+        ("    label = 5", "Things.label must be a Cypher-safe identifier starting with a letter, got 5"),
+        ('    label = ["Thing"]', "Things.label must be a Cypher-safe identifier"),
+        ('    label = "Thing"\n    identity = PathIdentity', "Things.identity must be an instance, e.g. PathIdentity()"),
+        ('    label = "Thing"\n    identity = FieldIdentity', "Things.identity must be an instance"),
+    ],
+)
+def test_a_manifest_that_cannot_be_made_or_has_no_label_is_a_load_error(
+    tmp_path,
+    body,
+    named,
+):
+    """Without these checks the compile ended in the manifest's own
+    exception, or in a TypeError from the label test."""
+    error = load_error(tmp_path, THINGS_CLASS.format(body=body))
+
+    assert named in error.detail
+
+
+def test_a_manifest_that_is_not_utf8_says_so(tmp_path):
+    source = THINGS_WITH.format(statement="").encode() + b"# caf\xe9\n"
+
+    error = load_error(tmp_path, source)
+
+    assert error.detail == "not valid UTF-8"
+
+
+BEHIND_A_BASE_CLASS = '''\
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    label = "Folder"
+
+    def matches(self, ctx):
+        return False
+
+
+def folder(name):
+    class Named(Folder):
+        label = name.capitalize()
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Named
+
+
+MANIFESTS = [folder("things"), folder("parts")]
+'''
+
+
+def test_a_nameless_manifest_class_is_found_behind_a_base_class_of_its_own(
+    tmp_path,
+):
+    """The two Named classes are subclasses of a subclass of NodeManifest.
+    Left unreported, things/ and parts/ would stay out of the graph."""
+    error = load_error(tmp_path, BEHIND_A_BASE_CLASS)
+
+    assert error.detail.startswith(
+        "leaves 2 NodeManifest subclass(es) named folder.<locals>.Named without a module-level name"
+    )
+
+
+ANNOTATED = '''\
+from graphstage import NodeManifest
+
+
+def under(folder: str, path: str) -> bool:
+    return path.startswith(folder + "/")
+
+
+class Things(NodeManifest):
+    label = "Thing" if under.__annotations__["folder"] is str else "Unevaluated"
+
+    def matches(self, ctx):
+        return under("things", ctx.path)
+'''
+
+
+def test_annotations_in_a_manifest_are_objects_as_in_any_module(tmp_path):
+    """The loader's own `from __future__ import annotations` stays out of
+    the manifest, so code that reads annotations (a dataclass, a validator)
+    sees types and not their source text."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": ANNOTATED, "things/a.yaml": "id: a\n"})
+
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}

@@ -16,7 +16,9 @@ import pytest
 from graphstage import (
     CompileFailed,
     EdgeRule,
+    FileContext,
     NodeManifest,
+    NodeRecord,
     Snapshot,
     compile_delta,
     compile_errors,
@@ -1200,3 +1202,90 @@ def test_empty_delta_compiles_to_an_empty_changeset(fixture_repo):
     prev = materialize(fixture_repo.repo, ref)
     assert git_delta(fixture_repo.repo, ref, ref) == []
     assert compile_delta(prev, fixture_repo.repo, ref, ref, []) == []
+
+
+# --- field names, merge keys, rule arguments and record equality --------------
+
+@pytest.mark.parametrize(
+    "body, name",
+    [
+        ("id: a\n1: one\n", "1"),
+        ("id: a\n2.5: ratio\n", "2.5"),
+        ("id: a\ntrue: flag\n", "True"),
+        ("id: a\n~: nothing\n", "None"),
+        ("id: a\n2024-01-01: day\n", "datetime.date(2024, 1, 1)"),
+    ],
+)
+def test_a_field_name_that_is_not_a_string_is_a_parse_error(
+    tmp_path,
+    body,
+    name,
+):
+    """YAML reads these keys as a number, a boolean, a null and a date."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert error.detail == f"field names must be strings, got {name}"
+
+
+def test_a_yaml_merge_key_gives_its_fields_to_the_node(tmp_path):
+    """`<<` is YAML's merge key. Its fields become the file's own, and the
+    key itself is no field."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n<<: {size: 3, colour: red}\n",
+        },
+    )
+
+    assert materialize(repo, head).nodes["a"].props == {"id": "a", "size": 3, "colour": "red"}
+
+
+COMPOSE = """\
+defaults: &defaults
+  restart: always
+web:
+  <<: *defaults
+  image: nginx
+worker:
+  <<: *defaults
+  <<: {image: worker}
+"""
+
+
+def test_data_reads_a_file_that_uses_anchors_and_merge_keys():
+    """A content predicate sees every YAML file in the repository, a
+    Compose file included."""
+    data = FileContext("docker-compose.yml", COMPOSE).data()
+
+    assert data["web"] == {"restart": "always", "image": "nginx"}
+    assert set(data) == {"defaults", "web", "worker"}
+
+
+@pytest.mark.parametrize("name", ["field", "type", "target"])
+def test_an_edge_rule_needs_a_field_a_type_and_a_target(name):
+    arguments = {"field": "team", "type": "MEMBER_OF", "target": "teams"} | {name: ""}
+
+    with pytest.raises(ValueError, match=f"EdgeRule: {name} must be a non-empty string, got ''"):
+        EdgeRule(**arguments)
+
+
+def test_records_are_equal_only_with_the_same_labels_and_the_same_fields():
+    """Snapshot equality is the oracle, and it compares records with this."""
+    record = NodeRecord(frozenset({"Thing"}), {"x": 1})
+
+    assert record == NodeRecord({"Thing"}, {"x": 1})
+    assert record != NodeRecord(frozenset({"Thing", "Extra"}), {"x": 1})
+    assert record != NodeRecord(frozenset(), {"x": 1})
+    assert record != NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2})
+    assert NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2}) != record
+    assert record != NodeRecord(frozenset({"Thing"}), {})
+    assert NodeRecord(frozenset({"Thing"}), {}) != record
+    assert Snapshot({"a": record}) != Snapshot({"a": NodeRecord(frozenset({"Other"}), {"x": 1})})
+    assert Snapshot({"a": record}) != Snapshot({"a": NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2})})

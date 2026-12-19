@@ -16,6 +16,7 @@ dedicated, blank-slate instance (the compose file provides one).
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -28,8 +29,10 @@ import pytest
 from graphstage import (
     ApplyError,
     ApplyInterrupted,
+    CompileError,
     CompileFailed,
     CreateNode,
+    DeleteNode,
     LedgerError,
     Plan,
     PlanUnappliable,
@@ -46,6 +49,7 @@ from graphstage.db import CONSTRAINTS, apply_plan, cold_start, init_ledger
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
+from tests.support.neo4j_env import resolve_settings
 
 pytestmark = [pytest.mark.compiler, pytest.mark.neo4j]
 
@@ -693,3 +697,386 @@ def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(
     apply_plan(db, plan)  # the ledger is free again
 
     assert ledger_ref(db) == plan.to_ref
+
+
+# --- what a cold start sets up and refuses ------------------------------------
+
+OURS = ("graphstage_staged_key", "graphstage_one_ledger")
+
+
+@pytest.fixture()
+def new_db(db):
+    """The database as a new one is: no nodes and none of our constraints.
+    The wipe between tests removes nodes and leaves constraints behind."""
+    with db.session() as session:
+        for name in OURS:
+            session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+
+    return db
+
+
+# --- what a cold start sets up ---------------------------------------------------
+
+
+def test_a_cold_start_creates_both_constraints(new_db, fixture_repo):
+    """Managed nodes are unique by `_key`, which is also the index every
+    statement finds its node through, and the ledger is one node."""
+    import neo4j
+
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    with new_db.session() as session:
+        found = {
+            (row["name"], row["type"], tuple(row["labelsOrTypes"]), tuple(row["properties"]))
+            for row in session.run("SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties")
+        }
+
+        with pytest.raises(neo4j.exceptions.ConstraintError):
+            session.run("CREATE (:_Staged {_key: 'alice'})").consume()
+
+        with pytest.raises(neo4j.exceptions.ConstraintError):
+            session.run("CREATE (:_StagingMeta {singleton: true, applied_ref: 'second'})").consume()
+
+    assert found >= {
+        ("graphstage_staged_key", "UNIQUENESS", ("_Staged",), ("_key",)),
+        ("graphstage_one_ledger", "UNIQUENESS", ("_StagingMeta",), ("singleton",)),
+    }
+
+
+@pytest.mark.parametrize("label", ["A0", "A1"])
+def test_a_second_cold_start_is_told_that_a_ledger_exists(
+    db,
+    fixture_repo,
+    label,
+):
+    """A0 holds rules and no node, A1 holds nodes. Either way the refusal
+    names the ledger. It must not tell the user to delete the managed nodes
+    of a graph that has one."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, label))
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError) as refused:
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, label))
+
+    assert "a (:_StagingMeta) ledger already exists; refusing to re-init" in str(refused.value)
+    assert "DETACH DELETE" not in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_cold_start_refuses_a_plan_that_carries_errors(db):
+    plan = Plan(
+        None,
+        "f" * 40,
+        [
+            CreateNode("a", {"Thing"}, {"id": "a"}),
+            CompileError("DANGLING_REF", "a", "field 'team' -> 'ghost' resolves to no node"),
+        ],
+    )
+
+    with pytest.raises(PlanUnappliable):
+        cold_start(db, plan)
+
+    assert snapshot(db).is_empty
+
+
+def test_the_database_argument_names_the_database_that_is_written(
+    db,
+    fixture_repo,
+):
+    """The server has no database of this name, so each call fails there.
+    Writing the default database instead would be the wrong graph changed."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    incremental = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    with pytest.raises(neo4j.exceptions.ClientError, match="nosuchdatabase"):
+        init_ledger(db, repo, sha(fixture_repo, "A1"), "nosuchdatabase")
+
+    with pytest.raises(neo4j.exceptions.ClientError, match="nosuchdatabase"):
+        cold_start(db, growth_plan(None, 2), "nosuchdatabase")
+
+    with pytest.raises(neo4j.exceptions.ClientError, match="nosuchdatabase"):
+        apply_plan(db, incremental, "nosuchdatabase")
+
+    assert snapshot(db).is_empty
+
+
+# --- unmanaged relationships on a node the plan deletes ---------------------------
+
+
+def test_an_unmanaged_relationship_out_of_a_deleted_node_is_named_too(
+    db,
+    fixture_repo,
+):
+    """The foreign edge starts at the managed node here. The suite's case
+    has it ending there."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+
+    with db.session() as session:
+        session.run(
+            "MATCH (t:_Staged {_key: 'analytics'}) CREATE (t)-[:OWNS]->(:Foreign {name: 'dashboard'})"
+        ).consume()
+
+    before = snapshot(db)
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1")))
+
+    assert "`- (analytics)` still has OWNS" in str(refused.value)
+    assert "rolled back" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_unmanaged_relationships_are_looked_for_before_any_node_is_deleted(
+    db,
+    fixture_repo,
+):
+    """Three nodes are deleted and the foreign edge is on the first. Looked
+    for after that node's DELETE has run, the edge would be found by the
+    database at commit, which names the node by an internal id."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    grown = growth_plan(sha(fixture_repo, "A0"), 3)
+    apply_plan(db, grown)
+
+    with db.session() as session:
+        session.run(
+            "MATCH (n:_Staged {_key: 'n00000'}) CREATE (:Foreign {name: 'annotator'})-[:ANNOTATES]->(n)"
+        ).consume()
+
+    before = snapshot(db)
+    shrink = Plan(grown.to_ref, "e" * 40, [
+        DeleteNode(op.key)
+        for op in grown.changeset
+    ])
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, shrink)
+
+    assert "`- (n00000)` still has ANNOTATES" in str(refused.value)
+    assert snapshot(db) == before
+
+
+def test_more_than_five_held_nodes_are_counted_not_listed(db, fixture_repo):
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    grown = growth_plan(sha(fixture_repo, "A0"), 7)
+    apply_plan(db, grown)
+
+    with db.session() as session:
+        session.run("MATCH (n:_Staged) CREATE (:Foreign)-[:ANNOTATES]->(n)").consume()
+
+    shrink = Plan(grown.to_ref, "e" * 40, [
+        DeleteNode(op.key)
+        for op in grown.changeset
+    ])
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, shrink)
+
+    message = str(refused.value)
+
+    assert "`- (n00004)` still has ANNOTATES (and 2 more); the transaction was rolled back" in message
+    assert "n00005" not in message
+
+    with db.session() as session:
+        session.run("MATCH (:Foreign)-[r]->(n:_Staged {_key: 'n00006'}) DELETE r").consume()
+        session.run("MATCH (:Foreign)-[r]->(n:_Staged {_key: 'n00005'}) DELETE r").consume()
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, shrink)
+
+    assert "`- (n00004)` still has ANNOTATES; the transaction was rolled back" in str(refused.value)
+
+
+# --- a refusal at commit ------------------------------------------------------------
+
+
+def test_a_refusal_at_commit_is_an_apply_error_that_says_nothing_changed(
+    db,
+    fixture_repo,
+):
+    """The transaction is terminated from another session after the last
+    statement, so the commit is what the server refuses."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+
+    def terminate_the_apply() -> bool:
+        with db.session() as other:
+            ids = [
+                row["transactionId"]
+                for row in other.run("SHOW TRANSACTIONS YIELD transactionId, currentQuery")
+                if not row["currentQuery"].startswith("SHOW TRANSACTIONS")
+            ]
+            other.run("TERMINATE TRANSACTIONS $ids", ids=ids).consume()
+
+        return False
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, growth_plan(sha(fixture_repo, "A0"), 0), stopped=terminate_the_apply)
+
+    assert "the database refused the plan at commit: " in str(refused.value)
+    assert "rolled back, so the graph and the ledger are unchanged" in str(refused.value)
+    assert snapshot(db) == before
+
+
+# --- `gse apply` end to end ---------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def plan_file_for(fixture_repo, tmp_path, old: str, new: str) -> Path:
+    plan_file = tmp_path / "plan.json"
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, old), sha(fixture_repo, new))
+    plan_file.write_text(plan_to_json(plan), encoding="utf-8")
+
+    return plan_file
+
+
+def gse_apply(plan_file: Path, **env: str) -> subprocess.CompletedProcess:
+    """The settings the driver fixture loaded are in the environment, so the
+    command inherits them."""
+    return subprocess.run(
+        [sys.executable, "-m", "graphstage", "apply", str(plan_file)],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+        env={**os.environ, **env},
+    )
+
+
+def test_cli_apply_moves_the_graph_and_says_so(db, fixture_repo, tmp_path):
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+
+    result = gse_apply(plan_file_for(fixture_repo, tmp_path, "A0", "A1"))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        f"applied: ledger moved {sha(fixture_repo, 'A0')[:7]} -> {sha(fixture_repo, 'A1')[:7]}\n"
+    )
+    assert result.stderr == ""
+    assert snapshot(db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A1")), sha(fixture_repo, "A1")
+    )
+
+
+def test_cli_apply_reports_a_refused_plan_on_one_line(
+    db,
+    fixture_repo,
+    tmp_path,
+):
+    """A relationship someone else put on a node the plan deletes. The
+    command prints the refusal as one `error:` line and exits 2."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+
+    with db.session() as session:
+        session.run(
+            "CREATE (f:Foreign {name: 'annotator'}) "
+            "WITH f MATCH (t:_Staged {_key: 'analytics'}) CREATE (f)-[:ANNOTATES]->(t)"
+        ).consume()
+
+    before = snapshot(db)
+
+    result = gse_apply(plan_file_for(fixture_repo, tmp_path, "D2", "E1"))
+
+    assert result.returncode == 2, result.stderr
+    assert result.stderr.splitlines() == [
+        "error: the plan deletes a node that has relationships the plan does not manage: "
+        "`- (analytics)` still has ANNOTATES; the transaction was rolled back, so the graph "
+        "and the ledger are unchanged"
+    ]
+    assert result.stdout == ""
+    assert snapshot(db) == before
+
+
+def test_cli_apply_reports_a_password_the_database_refuses(
+    db,
+    fixture_repo,
+    tmp_path,
+):
+    """The server answers and says no, which the driver raises as a
+    Neo4jError and not as the DriverError of an unreachable database."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    settings = resolve_settings()
+
+    result = gse_apply(
+        plan_file_for(fixture_repo, tmp_path, "A0", "A1"),
+        LOCAL_NEO4J_URI=settings.uri,
+        LOCAL_NEO4J_USER=settings.user,
+        LOCAL_NEO4J_PASSWORD=settings.password + "-wrong",
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith(
+        f"error: database at {settings.uri} (user {settings.user!r}): AuthError: "
+    )
+    assert snapshot(db) == before
+
+
+def test_the_database_reason_for_refusing_a_statement_is_passed_on(
+    db,
+    fixture_repo,
+):
+    """The op says which line of the plan failed. Why it failed is in the
+    database's own message: here, which node already has the name."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    with db.session() as session:
+        session.run("CREATE (:Person {name: 'Bob Okafor'})").consume()
+        session.run(
+            "CREATE CONSTRAINT foreign_person_name IF NOT EXISTS "
+            "FOR (p:Person) REQUIRE p.name IS UNIQUE"
+        ).consume()
+
+    try:
+        with pytest.raises(ApplyError) as refused:
+            apply_plan(db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
+    finally:
+        with db.session() as session:
+            session.run("DROP CONSTRAINT foreign_person_name IF EXISTS").consume()
+
+    assert "already exists with label `Person` and property `name` = 'Bob Okafor'" in str(refused.value)
+
+
+def test_cli_init_stops_between_statements_on_ctrl_c(
+    db,
+    fixture_repo,
+    monkeypatch,
+    capsys,
+):
+    """Ctrl-C arrives while the second op of a cold start is on its way to
+    the database. Nothing of the cold start stays, the ledger included."""
+    emit_module = sys.modules["graphstage.emit"]
+    emit_op = emit_module.emit_op
+    emitted = []
+
+    def emit_op_under_ctrl_c(op):
+        emitted.append(op)
+
+        if len(emitted) == 2:
+            signal.raise_signal(signal.SIGINT)
+
+        return emit_op(op)
+
+    monkeypatch.setattr(emit_module, "emit_op", emit_op_under_ctrl_c)
+    handler = signal.getsignal(signal.SIGINT)
+
+    try:
+        status = main(["apply", "--init", sha(fixture_repo, "A3"), "--repo", str(fixture_repo.path)])
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl-C reached the driver as a KeyboardInterrupt")
+
+    printed = capsys.readouterr()
+
+    assert status == 130
+    assert printed.err.splitlines() == [ROLLED_BACK_LINE]
+    assert printed.out == ""
+    assert len(emitted) == 2
+    assert signal.getsignal(signal.SIGINT) is handler
+    assert snapshot(db).is_empty
