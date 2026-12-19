@@ -8,6 +8,7 @@ graphstage keeps a graph database in step with a git repository of data files. E
 |---|---|
 | Install it and run it | [Overview and setup](../README.md) |
 | See it work on a small repository | [Tutorial](tutorial.md) |
+| Build a graph from a new repository, as a coding agent | [Agent guide](../AGENTS.md) |
 | Look up a rule, an error or a limit | [Reference](../SPEC.md) |
 | Look up a term | [Glossary](glossary.md) |
 | Read the code | [The package](../graphstage/README.md), [API reference](api/index.md) |
@@ -22,6 +23,7 @@ graphstage keeps a graph database in step with a git repository of data files. E
 
 Overview and setup <../README>
 Tutorial <tutorial>
+Agent guide <../AGENTS>
 Reference <../SPEC>
 Glossary <glossary>
 ```

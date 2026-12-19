@@ -26,6 +26,7 @@ The Sphinx source directory is the repository root and the configuration is `doc
 | Landing page | `docs/index.md` |
 | Tutorial, glossary | `docs/tutorial.md`, `docs/glossary.md` |
 | Overview and setup | `README.md` |
+| Agent guide | `AGENTS.md` |
 | Reference | `SPEC.md` |
 | Folder guides | the `README.md` of `graphstage/`, `tests/`, `tools/`, `scripts/`, `notebooks/` and `docs/` |
 | API reference | `docs/api/*.md`, one stub per module, which autodoc fills from the docstrings |
