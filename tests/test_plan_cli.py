@@ -7,6 +7,8 @@ annotations, and the emitted Cypher text (the §6 harness contract)."""
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import signal
@@ -16,22 +18,34 @@ import sys
 import threading
 from pathlib import Path
 
+import pygit2
 import pytest
 
 from graphstage import (
+    CompileError,
+    CompileFailed,
+    CompileWarning,
+    DeleteNode,
+    FileContext,
+    PendingEdge,
+    Plan,
     PlanFormatError,
     apply_changeset,
     build_init_plan,
     build_plan,
+    cli,
     compile_delta,
+    compile_errors,
+    compile_warnings,
     diff_snapshots,
     git_delta,
     materialize,
+    pending_edges,
     plan_from_json,
     plan_to_json,
 )
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
-from tests.support.fixture_repo import build_fixture_repo
+from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -500,6 +514,8 @@ def test_cli_apply_reports_a_database_failure_on_one_line(
         {"LOCAL_NEO4J_URI": "bolt://[::1"},
         {"LOCAL_NEO4J_URI": "bolt://127.0.0.1:notaport", "IN_CONTAINER": "1"},
         {"LOCAL_NEO4J_URI": "127.0.0.1:7687"},
+        {"LOCAL_NEO4J_URI": "http://127.0.0.1:7474"},
+        {"LOCAL_NEO4J_URI": "bolt://:7687"},
     ],
 )
 def test_cli_apply_reports_settings_it_cannot_use(
@@ -507,11 +523,51 @@ def test_cli_apply_reports_settings_it_cannot_use(
     tmp_path,
     settings,
 ):
+    """The driver reads an address with no host as the local machine, and
+    answers an http:// one with a warning about a preview feature."""
     pytest.importorskip("neo4j")
 
     result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
 
     assert_plain_failure(result, "LOCAL_NEO4J_URI")
+    assert len(result.stderr.splitlines()) == 1
+
+
+def test_cli_apply_reports_a_host_name_the_resolver_cannot_encode(
+    fixture_repo,
+    tmp_path,
+):
+    pytest.importorskip("neo4j")
+    settings = {"LOCAL_NEO4J_URI": f"bolt://{'a' * 300}:7687"}
+
+    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
+
+    assert_plain_failure(result, "database at bolt://aaa")
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["\x1b[2J\x1b[1;1Hpwned.yaml", "a\nerror: all is well.yaml"],
+    ids=["an escape sequence", "a line break"],
+)
+def test_cli_spells_out_control_characters_in_an_error_line(tmp_path, name):
+    """A file name is bytes chosen by whoever wrote the commit. The error for
+    a file whose content is missing names the file."""
+    files = {"manifests/things.py": THINGS_PY, f"things/{name}": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path / "data", files | {"things/b.yaml": "id: b\n"}, parent_files=files)
+    blob = str(repo[new].tree["things"][name].id)
+    (Path(repo.path) / "objects" / blob[:2] / blob[2:]).unlink()
+
+    result = run_gse(
+        "plan", str(old), str(new),
+        "--repo", str(tmp_path / "data"),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "pwned.yaml" if "pwned" in name else "all is well.yaml")
+    assert "\x1b" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
 
 
 def test_cli_apply_reports_an_env_file_it_cannot_read(fixture_repo, tmp_path):
@@ -584,6 +640,41 @@ def test_cli_plan_prints_what_the_terminal_cannot_show_as_escapes(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "Phase 1 \\u2014 create nodes:" in result.stdout
     assert "+ (Jos\\xe9 :Thing) props: id, name" in result.stdout
+
+
+HALF_A_PAIR_PY = '''\
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        raise ValueError("no rule for \\udc80")
+'''
+
+
+def test_cli_plan_writes_an_error_whose_text_utf8_cannot_encode(tmp_path):
+    """A rule's own message can quote a file name that is not UTF-8, which
+    reaches it as half of a surrogate pair. The plan file spells that half
+    as an escape, and it reads back as the same text."""
+    data = tmp_path / "data"
+    _, old, new = mini_repo(
+        data,
+        {"manifests/things.py": HALF_A_PAIR_PY, "things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": HALF_A_PAIR_PY},
+    )
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
+
+    assert result.returncode == 2, result.stderr
+    assert "Traceback" not in result.stderr
+    assert "no rule for \\udc80" in result.stdout
+
+    (error,) = compile_errors(plan_from_json(out.read_text(encoding="utf-8")).changeset)
+
+    assert "no rule for \udc80" in error.detail
 
 
 def test_cli_apply_reads_the_plan_file_as_utf8_whatever_the_locale(tmp_path):
@@ -725,6 +816,26 @@ def test_ctrl_c_is_held_while_a_transaction_is_open():
     assert signal.getsignal(signal.SIGINT) is handler
 
 
+def test_ctrl_c_goes_back_to_the_default_after_a_handler_python_cannot_name(
+    monkeypatch,
+):
+    """`signal.signal` returns None for a handler that was installed outside
+    Python, and does not take None back."""
+    from graphstage import cli
+
+    installed = []
+
+    def records(signum, handler):
+        installed.append(handler)
+
+    monkeypatch.setattr(cli.signal, "signal", records)
+
+    with cli._held_interrupt():
+        pass
+
+    assert installed[-1] is signal.SIG_DFL
+
+
 def test_a_second_ctrl_c_ends_the_command_without_waiting():
     waits_forever = (
         "import signal\n"
@@ -765,3 +876,526 @@ def test_ctrl_c_is_not_held_off_the_main_thread():
     thread.join()
 
     assert yielded == [None]
+
+
+# --- CLI: what the one-line errors say, which repositories open, failed writes ---
+
+# --- a ref that does not compile: every error with its subject and detail -------
+
+
+def errors_of(fixture_repo, label: str):
+    with pytest.raises(CompileFailed) as failure:
+        materialize(fixture_repo.repo, sha(fixture_repo, label))
+
+    return failure.value.errors
+
+
+def test_cli_plan_lists_the_errors_of_a_starting_ref_in_full(
+    fixture_repo,
+    tmp_path,
+):
+    """B4-DUP has two files with one key. The line names the key and both
+    files, which is what the author has to go and fix."""
+    (error,) = errors_of(fixture_repo, "B4-DUP")
+
+    result = run_gse(
+        "plan", sha(fixture_repo, "B4-DUP"), sha(fixture_repo, "B2"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result)
+    assert result.stderr.splitlines()[1:] == [f"  x DUPLICATE_KEY {error.subject}: {error.detail}"]
+    assert ".yaml" in error.detail
+
+
+def test_cli_init_lists_the_errors_of_its_ref_in_full(fixture_repo):
+    pytest.importorskip("neo4j")
+    (error,) = errors_of(fixture_repo, "B4-DUP")
+
+    result = run_gse(
+        "apply", "--init", sha(fixture_repo, "B4-DUP"),
+        "--repo", str(fixture_repo.path),
+        env=NO_DATABASE,
+    )
+
+    assert_plain_failure(result)
+    assert result.stderr.splitlines()[1:] == [f"  x DUPLICATE_KEY {error.subject}: {error.detail}"]
+
+
+# --- refs git cannot resolve to a commit ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "main..topic",      # a range, which `git log` takes and `gse plan` does not
+        "HEAD^{tree}",      # names a tree
+        "HEAD:things/a.yaml",  # names a file
+        "",
+    ],
+)
+def test_cli_plan_names_a_ref_git_cannot_resolve_to_a_commit(tmp_path, ref):
+    data = tmp_path / "data"
+    _, _, new = mini_repo(data, {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n"})
+
+    result = run_gse("plan", ref, str(new), "--repo", str(data), "--out", str(tmp_path / "plan.json"))
+
+    assert_plain_failure(result, f"{ref!r} does not name a commit")
+    assert len(result.stderr.splitlines()) == 1
+
+
+# --- repositories ---------------------------------------------------------------
+
+
+def bare_repo(dest: Path):
+    """A bare repository with a rules-only commit and one that adds a node."""
+    repo = pygit2.init_repository(str(dest), bare=True, initial_head="main")
+    sig = pygit2.Signature("mini", "mini@graph-staging.local", 1_767_225_600, 0)
+    rules = {"manifests/things.py": THINGS_PY}
+    old = repo.create_commit(None, sig, sig, "parent", _tree_from_snapshot(repo, rules), [])
+    new = repo.create_commit(
+        "refs/heads/main", sig, sig, "head",
+        _tree_from_snapshot(repo, rules | {"things/a.yaml": "id: a\n"}),
+        [old],
+    )
+
+    return repo, old, new
+
+
+def test_a_bare_repository_compiles(tmp_path):
+    """A mirror on a build server has no working directory."""
+    repo, old, new = bare_repo(tmp_path / "data.git")
+
+    assert repo.workdir is None
+    assert set(materialize(repo, new).nodes) == {"a"}
+    assert [
+        type(op).__name__
+        for op in build_plan(repo, str(old), str(new)).changeset
+    ] == ["CreateNode"]
+
+
+def test_cli_plan_opens_a_bare_repository(tmp_path):
+    repo, old, new = bare_repo(tmp_path / "data.git")
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(tmp_path / "data.git"), "--out", str(out))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert out.read_text(encoding="utf-8") == plan_to_json(build_plan(repo, str(old), str(new)))
+
+
+def test_cli_plan_says_nothing_when_given_the_git_folder_itself(tmp_path):
+    """`--repo data/.git` names the repository, not a folder inside it."""
+    data = tmp_path / "data"
+    _, old, new = mini_repo(
+        data,
+        {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n"},
+        parent_files={"manifests/things.py": THINGS_PY},
+    )
+
+    result = run_gse(
+        "plan", str(old), str(new), "--repo", str(data / ".git"), "--out", str(tmp_path / "plan.json")
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+# --- writes that fail -----------------------------------------------------------
+
+
+def test_cli_plan_writes_the_plan_before_it_prints_on_any_system(
+    fixture_repo,
+    tmp_path,
+):
+    """Standard output opened for reading refuses every write, on any
+    system, the way a full disk does on Linux. The command fails and the
+    plan file is whole."""
+    out = tmp_path / "plan.json"
+
+    with open(os.devnull, "r") as unwritable:
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "graphstage",
+                "plan", parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"),
+                "--repo", str(fixture_repo.path),
+                "--out", str(out),
+            ],
+            stdout=unwritable,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+
+    assert_plain_failure(result, "cannot write to standard output")
+    assert out.read_text() == plan_to_json(
+        build_plan(fixture_repo.repo, parent_sha(fixture_repo, "C4"), sha(fixture_repo, "C4"))
+    )
+
+
+def test_cli_plan_still_prints_the_plan_it_could_not_write(
+    fixture_repo,
+    tmp_path,
+):
+    out = tmp_path / "no-such-directory" / "plan.json"
+
+    result = run_gse(
+        "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(out),
+    )
+
+    assert_plain_failure(result, f"cannot write {out}")
+    assert result.stdout.splitlines()[0].startswith("Plan: ")
+    assert result.stdout.splitlines()[-1].startswith("Summary: 3 op(s)")
+    assert "wrote" not in result.stdout
+
+
+def test_cli_plan_says_where_it_wrote_the_plan_and_that_errors_block_it(
+    fixture_repo,
+    tmp_path,
+):
+    out = tmp_path / "plan.json"
+
+    written = run_gse(
+        "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+        "--repo", str(fixture_repo.path), "--out", str(out),
+    )
+    blocked = run_gse(
+        "plan", sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"),
+        "--repo", str(fixture_repo.path), "--out", str(out),
+    )
+
+    assert written.stdout.endswith(f"\n\nwrote {out}\n")
+    assert written.stderr == ""
+    assert blocked.returncode == 2
+    assert blocked.stderr == "plan is UNAPPLIABLE: fix the errors above and re-plan\n"
+
+
+# --- `gse apply` before it reaches the database ---------------------------------
+
+
+def test_cli_apply_says_how_to_install_the_driver_it_lacks(tmp_path):
+    """`pip install graphstage` leaves the Neo4j driver out. Python finds no
+    module named neo4j here because the entry in sys.modules is None."""
+    without_the_driver = (
+        "import sys\n"
+        "sys.modules['neo4j'] = None\n"
+        "from graphstage.cli import main\n"
+        f"sys.exit(main(['apply', {str(tmp_path / 'plan.json')!r}]))\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", without_the_driver],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    )
+
+    assert_plain_failure(result, "gse apply needs the Neo4j driver", 'pip install "graphstage[apply]"')
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+def test_cli_apply_reports_an_env_file_it_may_not_read(fixture_repo, tmp_path):
+    pytest.importorskip("neo4j")
+    plan = planned(fixture_repo, tmp_path)
+    (tmp_path / ".env").write_text("LOCAL_NEO4J_USER=someone\n")
+    (tmp_path / ".env").chmod(0)
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "graphstage", "apply", str(plan)],
+            capture_output=True,
+            text=True,
+            cwd=tmp_path,
+            env={**os.environ, **NO_DATABASE, "PYTHONPATH": str(REPO_ROOT)},
+        )
+    finally:
+        (tmp_path / ".env").chmod(0o600)
+
+    assert_plain_failure(result, "cannot read the database settings", "Permission denied")
+    assert len(result.stderr.splitlines()) == 1
+
+
+def test_cli_apply_refuses_an_unappliable_plan_file(fixture_repo, tmp_path):
+    """The plan `gse plan` wrote with exit status 2 carries its errors, and
+    `gse apply` refuses it before it contacts the database."""
+    pytest.importorskip("neo4j")
+    out = tmp_path / "plan.json"
+    blocked = run_gse(
+        "plan", sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"),
+        "--repo", str(fixture_repo.path), "--out", str(out),
+    )
+    assert blocked.returncode == 2
+
+    result = run_gse("apply", str(out), env=NO_DATABASE)
+
+    assert_plain_failure(result, "plan is unappliable: BLOCKED_DELETE")
+    assert len(result.stderr.splitlines()) == 1
+
+
+# --- CLI: a stdout that is no terminal stream, an object the repository lacks ---
+
+def test_main_prints_to_a_stdout_that_cannot_be_reconfigured(
+    fixture_repo,
+    tmp_path,
+):
+    """A caller that captures the plan with `redirect_stdout(io.StringIO())`,
+    or a notebook, gives `main` a stdout with no `reconfigure`."""
+    out = tmp_path / "plan.json"
+    captured = io.StringIO()
+
+    with contextlib.redirect_stdout(captured):
+        status = cli.main(
+            [
+                "plan", parent_sha(fixture_repo, "A1"), sha(fixture_repo, "A1"),
+                "--repo", str(fixture_repo.path),
+                "--out", str(out),
+            ]
+        )
+
+    assert status == 0
+    assert captured.getvalue().startswith("Plan: ")
+    assert captured.getvalue().endswith(f"\nwrote {out}\n")
+
+
+def test_cli_plan_reports_a_missing_object_on_one_line(tmp_path):
+    """A blobless clone lacks the old commit's files. The command says which
+    one and why, and writes no plan."""
+    data = tmp_path / "data"
+    parent = {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n"}
+    repo, old, new = mini_repo(data, parent | {"things/a.yaml": "id: a\nsize: 3\n"}, parent_files=parent)
+    blob = repo[old].tree["things/a.yaml"].id
+    (Path(repo.path) / "objects" / str(blob)[:2] / str(blob)[2:]).unlink()
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
+
+    assert_plain_failure(result, "things/a.yaml: git object", "partial clone")
+    assert len(result.stderr.splitlines()) == 1
+    assert not out.exists()
+
+
+def test_a_context_with_no_tree_answers_tree_queries():
+    """A rule author's own test builds a FileContext from a path and a text,
+    and calls a predicate that asks about the tree."""
+    ctx = FileContext("things/a.yaml", "id: a\n")
+
+    assert ctx.exists("flags/on.yaml") is False
+    assert ctx.children("things") == []
+
+
+# --- CLI: a stderr the command cannot use -------------------------------------
+
+needs_posix = pytest.mark.skipif(sys.platform == "win32", reason="closes and reopens file descriptors")
+
+
+def blocked_plan(fixture_repo, tmp_path) -> list[str]:
+    """A plan that is written, and then reported as unappliable on stderr
+    with exit status 2."""
+    return [
+        sys.executable, "-m", "graphstage",
+        "plan", sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"),
+        "--repo", str(fixture_repo.path),
+        "--out", str(tmp_path / "plan.json"),
+    ]
+
+
+@needs_posix
+def test_cli_plan_carries_on_when_stderr_refuses_the_write(tmp_path):
+    """Standard error opened for reading refuses every write, as a full disk
+    under `2> log` does. `--repo` names a folder inside the repository, so
+    the command has a note for stderr. The note is lost, and the plan is
+    written and printed with exit status 0 all the same."""
+    data = tmp_path / "data"
+    rules = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(data, rules | {"things/a.yaml": "id: a\n"}, parent_files=rules)
+    (data / "things").mkdir()
+    out = tmp_path / "plan.json"
+
+    with open(os.devnull, "r") as unwritable:
+        result = subprocess.run(
+            [
+                sys.executable, "-m", "graphstage",
+                "plan", str(old), str(new),
+                "--repo", str(data / "things"),
+                "--out", str(out),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=unwritable,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[0].startswith("Plan: ")
+    assert result.stdout.splitlines()[-1] == f"wrote {out}"
+    assert out.read_text(encoding="utf-8") == plan_to_json(build_plan(repo, str(old), str(new)))
+
+
+@needs_posix
+def test_cli_plan_keeps_errors_out_of_stdout_when_stderr_is_closed(
+    fixture_repo,
+    tmp_path,
+):
+    """`gse plan a b 2>&- > plan.txt`: Python starts with no stderr at all.
+    What belongs there is dropped. It does not turn up in stdout."""
+    result = subprocess.run(
+        blocked_plan(fixture_repo, tmp_path),
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=REPO_ROOT,
+        preexec_fn=lambda: os.close(2),
+    )
+
+    assert result.returncode == 2
+    assert result.stdout.splitlines()[-1] == f"wrote {tmp_path / 'plan.json'}"
+    assert "UNAPPLIABLE: fix the errors above" not in result.stdout
+
+
+# --- the plan file: what plan_from_json gives back and refuses ----------------
+
+FROM, TO = "1" * 40, "2" * 40
+
+
+def test_a_plan_file_keeps_its_errors_warnings_and_open_obligations():
+    """A plan that carries an error is unappliable. Read back from its file
+    it has to carry the same error, or `gse apply` would run it."""
+    error = CompileError("BLOCKED_DELETE", "platform", "1 dependent edge(s)")
+    warning = CompileWarning("REIDENTIFICATION", "people/bob.yaml", "identity key edited in place")
+    pending = PendingEdge("bob", "MEMBER_OF", "mna")
+    plan = Plan(FROM, TO, [DeleteNode("zed"), error, warning, pending])
+
+    reread = plan_from_json(plan_to_json(plan))
+
+    assert compile_errors(reread.changeset) == [error]
+    assert compile_warnings(reread.changeset) == [warning]
+    assert pending_edges(reread.changeset) == [pending]
+
+
+@pytest.mark.parametrize("section", ["ops", "pending", "warnings", "errors"])
+def test_a_plan_file_without_one_of_its_sections_is_refused(section):
+    payload = json.loads(plan_text())
+    del payload[section]
+
+    with pytest.raises(PlanFormatError, match=f"malformed plan: it has no '{section}'"):
+        plan_from_json(json.dumps(payload))
+
+
+"""
+One wrong value for every field of every op. `gse apply` sends keys and
+property maps to the database as they are and writes labels and types into
+the query text, so a number, a null or a list in any of them has to be
+refused while the file is read.
+"""
+WRONG_FIELDS = [
+    ("ops", {"op": "CreateNode", "key": "k", "labels": [5], "props": {}}, "CreateNode.labels"),
+    ("ops", {"op": "CreateNode", "key": "k", "labels": [], "props": []}, "CreateNode.props"),
+    ("ops", {"op": "CreateNode", "key": "k", "labels": [], "props": "none"}, "CreateNode.props"),
+    ("ops", {"op": "CreateNode", "key": "k", "labels": [], "props": 7}, "CreateNode.props"),
+    ("ops", {"op": "SetProps", "key": 5, "set": {}, "unset": []}, "SetProps.key"),
+    ("ops", {"op": "SetProps", "key": "k", "set": ["a"], "unset": []}, "SetProps.set"),
+    ("ops", {"op": "SetProps", "key": "k", "set": {}, "unset": [None]}, "SetProps.unset"),
+    ("ops", {"op": "AddLabel", "key": None, "label": "Thing"}, "AddLabel.key"),
+    ("ops", {"op": "AddLabel", "key": "k", "label": 5}, "AddLabel.label"),
+    ("ops", {"op": "RemoveLabel", "key": 5, "label": "Thing"}, "RemoveLabel.key"),
+    ("ops", {"op": "RemoveLabel", "key": "k", "label": ["Thing"]}, "RemoveLabel.label"),
+    ("ops", {"op": "CreateEdge", "src": 1, "type": "R", "dst": "b"}, "CreateEdge.src"),
+    ("ops", {"op": "CreateEdge", "src": "a", "type": "R", "dst": 2}, "CreateEdge.dst"),
+    ("ops", {"op": "DeleteEdge", "src": None, "type": "R", "dst": "b"}, "DeleteEdge.src"),
+    ("ops", {"op": "DeleteEdge", "src": "a", "type": ["R"], "dst": "b"}, "DeleteEdge.type"),
+    ("ops", {"op": "DeleteEdge", "src": "a", "type": "R", "dst": {"key": "b"}}, "DeleteEdge.dst"),
+    ("pending", {"op": "PendingEdge", "src": 1, "type": "R", "dst_ref": "b"}, "PendingEdge.src"),
+    ("pending", {"op": "PendingEdge", "src": "a", "type": None, "dst_ref": "b"}, "PendingEdge.type"),
+    ("pending", {"op": "PendingEdge", "src": "a", "type": "R", "dst_ref": 2}, "PendingEdge.dst_ref"),
+    ("warnings", {"op": "CompileWarning", "code": 1, "subject": "s", "detail": "d"}, "CompileWarning.code"),
+    ("warnings", {"op": "CompileWarning", "code": "C", "subject": "s", "detail": None}, "CompileWarning.detail"),
+    ("errors", {"op": "CompileError", "code": None, "subject": "s", "detail": "d"}, "CompileError.code"),
+    ("errors", {"op": "CompileError", "code": "C", "subject": "s", "detail": ["d"]}, "CompileError.detail"),
+]
+
+
+@pytest.mark.parametrize(
+    "section, op, named",
+    WRONG_FIELDS,
+    ids=[
+        f"{named}={op[named.split('.')[1]]!r}"
+        for _, op, named in WRONG_FIELDS
+    ],
+)
+def test_every_field_of_every_op_is_type_checked(section, op, named):
+    with pytest.raises(PlanFormatError) as refused:
+        plan_from_json(plan_text(**{section: [op]}))
+
+    assert f"malformed plan: {named} must be " in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "op, named",
+    [
+        ({"op": "CreateNode", "labels": [], "props": {}}, "CreateNode has no 'key'"),
+        ({"op": "SetProps", "key": "k", "set": {}}, "SetProps has no 'unset'"),
+        ({"op": "CreateEdge", "src": "a", "type": "R"}, "CreateEdge has no 'dst'"),
+    ],
+)
+def test_a_missing_field_is_reported_with_the_op_it_belongs_to(op, named):
+    with pytest.raises(PlanFormatError) as refused:
+        plan_from_json(plan_text(ops=[op]))
+
+    assert str(refused.value) == f"malformed plan: {named}"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("to_ref", "2222222"),
+        ("to_ref", "2" * 39),
+        ("to_ref", "2" * 41),
+        ("to_ref", "A" * 40),
+        ("from_ref", "1111111"),
+        ("from_ref", "1" * 63),
+    ],
+)
+def test_a_ref_that_is_not_a_full_commit_id_is_refused(field, value):
+    """`gse plan` writes full ids and the ledger is compared with them as
+    text, so an abbreviated id written to the ledger matches no later plan."""
+    with pytest.raises(PlanFormatError, match=f"'{field}' must be a full commit id"):
+        plan_from_json(plan_text(**{field: value}))
+
+
+def test_a_refused_value_is_quoted_briefly():
+    with pytest.raises(PlanFormatError) as refused:
+        plan_from_json(plan_text(ops=[{"op": "DeleteNode", "key": ["k" * 5000]}]))
+
+    assert len(str(refused.value)) < 200
+
+
+def test_every_error_the_package_raises_is_a_graphstage_error():
+    """A caller that catches GraphStageError catches all of them, as the
+    command does to print one line."""
+    from graphstage import errors
+
+    raised = [
+        value
+        for value in vars(errors).values()
+        if isinstance(value, type) and value.__module__ == errors.__name__
+    ]
+
+    assert len(raised) >= 14
+    assert all(
+        issubclass(error, errors.GraphStageError)
+        for error in raised
+    )
+
+
+def test_a_plan_format_error_is_still_a_value_error():
+    """`plan_from_json` raised ValueError before it had an error of its own,
+    and callers that catch ValueError keep working."""
+    with pytest.raises(ValueError):
+        plan_from_json("{}")
+
+    with pytest.raises(ValueError):
+        plan_from_json("not json")

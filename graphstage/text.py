@@ -8,6 +8,43 @@ printed, or sent to the database.
 
 from __future__ import annotations
 
+import re
+
+_ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
+
+
+def stable(text: str) -> str:
+    """`text` without the memory addresses a default `repr` carries, so one
+    commit gives the same message on every run."""
+    return _ADDRESS.sub("", text)
+
+
+def shown(value: object) -> str:
+    """A value as an error message quotes it: its `repr`, without memory
+    addresses, cut to a readable length. Python refuses to print an integer
+    of more than 4,300 digits, so such a number is given by its size."""
+    try:
+        text = stable(repr(value))
+    except Exception:
+        text = f"<{type(value).__name__} object>"
+
+        if isinstance(value, int):
+            text = f"<an integer of {value.bit_length()} bits>"
+
+    return text if len(text) <= 80 else text[:77] + "..."
+
+
+def failure(exc: BaseException) -> str:
+    """`Type: message` for an exception that manifest code raised."""
+    name = type(exc).__name__
+
+    try:
+        text = str(exc)
+    except Exception:
+        text = ""
+
+    return stable(f"{name}: {text}") if text else name
+
 
 def is_unicode(text: str) -> bool:
     """Whether `text` encodes as UTF-8, which is to say it holds no unpaired

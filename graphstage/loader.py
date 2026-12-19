@@ -22,6 +22,7 @@ import site
 import sys
 import sysconfig
 import types
+from collections import Counter
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -37,11 +38,17 @@ from .manifest import (
     NodeManifest,
     PathIdentity,
 )
-from .text import is_unicode, printable
+from .text import failure, is_unicode, printable, shown
 
 
 # How error messages name what a tree holds at a path.
 _ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
+
+"""
+What manifest code can raise that the compiler reports as MANIFEST_LOAD_ERROR.
+`sys.exit()` in a manifest would otherwise end the compile with its status.
+"""
+RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 
 
 @dataclass(frozen=True)
@@ -96,14 +103,13 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
 
         stem = path.removeprefix("manifests/").removesuffix(".py")
         module_name = f"graphstage_manifests.{stem}"
-        earlier = set(_subclasses(NodeManifest))
 
         try:
-            namespace = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>", checkout)
-        except Exception as exc:
-            raise ManifestLoadError(path, f"{type(exc).__name__}: {exc}") from exc
+            run = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>", checkout)
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, failure(exc)) from exc
 
-        classes = _manifest_classes(path, module_name, namespace, earlier)
+        classes = _manifest_classes(path, run)
 
         if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
@@ -120,6 +126,15 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     return tuple(loaded)
 
 
+@dataclass
+class _ModuleRun:
+    """What running one manifest module left behind."""
+
+    namespace: dict
+    built: list[type]  # made by the module's `class` statements, in order
+    foreign: set[type]  # NodeManifest subclasses from before the run or from its imports
+
+
 def _subclasses(cls: type) -> list[type]:
     """Every subclass of `cls` alive in this process, at any depth."""
     found: list[type] = []
@@ -133,43 +148,61 @@ def _subclasses(cls: type) -> list[type]:
 
 def _manifest_classes(
     path: str,
-    module_name: str,
-    namespace: dict,
-    earlier: set[type],
+    run: _ModuleRun,
 ) -> dict[str, type[NodeManifest]]:
     """The manifest classes a module defines, by the module-level name each
     is bound to, in definition order.
 
-    A class bound to two names is one manifest, under the first. A manifest
-    class left without a module-level name is an error: a `class` statement
-    in a loop rebinds one name, and every class but the last would be
-    dropped. `earlier` holds the classes that existed before the module ran.
+    A manifest is a NodeManifest subclass that the module made and bound to
+    a module-level name. A class made by a factory in an installed package
+    counts. One the module imported does not. A class bound to two names is
+    one manifest, under the first.
+
+    A manifest class that a `class` statement built and that no name leads
+    to is an error: a `class` statement in a loop rebinds one name, and
+    every class but the last would be dropped. Two kinds are left alone: a
+    base of a named manifest, and a class whose decorator bound a copy in
+    its place, as `@dataclass(slots=True)` does.
     """
     named: dict[type, str] = {}
 
-    for name, value in namespace.items():
-        is_manifest_class = (
+    for name, value in run.namespace.items():
+        is_ours = (
             isinstance(value, type)
             and issubclass(value, NodeManifest)
-            and value.__module__ == module_name
+            and value is not NodeManifest
+            and value not in run.foreign
         )
 
-        if is_manifest_class:
+        if is_ours:
             named.setdefault(value, name)
 
-    unnamed = sorted(
-        {
-            cls.__name__
-            for cls in _subclasses(NodeManifest)
-            if cls not in earlier and cls not in named and cls.__module__ == module_name
-        }
+    in_use = {
+        base
+        for cls in named
+        for base in cls.__mro__
+    }
+    copies = Counter(
+        cls.__qualname__
+        for cls in named
+        if not any(cls is one for one in run.built)
     )
+    left = Counter(
+        cls.__qualname__
+        for cls in run.built
+        if isinstance(cls, type) and issubclass(cls, NodeManifest) and cls not in in_use
+    )
+    unnamed = [
+        f"{count - copies[name]} NodeManifest subclass(es) named {name}"
+        for name, count in sorted(left.items())
+        if count > copies[name]
+    ]
 
     if unnamed:
         raise ManifestLoadError(
             path,
-            f"defines NodeManifest subclass {', '.join(unnamed)} with no module-level "
-            "name of its own; bind each manifest class to a separate top-level name",
+            f"leaves {', '.join(unnamed)} without a module-level name; bind each "
+            "manifest class to a top-level name of its own",
         )
 
     return {
@@ -183,8 +216,8 @@ def _run_module(
     source: str,
     filename: str,
     checkout: Path | None = None,
-) -> dict:
-    """Run one manifest module's source and return its namespace.
+) -> _ModuleRun:
+    """Run one manifest module's source.
 
     The source is compiled without the `__future__` imports of this file, so
     annotations in a manifest are evaluated unless the manifest opts out
@@ -193,9 +226,8 @@ def _run_module(
     repository's working directory, which the module may not import from."""
     module = types.ModuleType(module_name)
     code = compile(source, filename, "exec", dont_inherit=True)
-
-    if checkout is not None:
-        module.__dict__["__builtins__"] = _builtins_without_the_checkout(checkout)
+    run = _ModuleRun(module.__dict__, [], set(_subclasses(NodeManifest)))
+    module.__dict__["__builtins__"] = _module_builtins(checkout, run)
 
     displaced = sys.modules.get(module_name)
     sys.modules[module_name] = module
@@ -208,20 +240,46 @@ def _run_module(
         else:
             sys.modules[module_name] = displaced
 
-    return module.__dict__
+    return run
 
 
-def _builtins_without_the_checkout(checkout: Path) -> dict:
-    """The builtins a manifest module runs with. Their `import` refuses a
-    module that Python found in the repository's working directory.
+def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
+    """The builtins a manifest module runs with.
 
-    Python resolves an import through `sys.path`, which holds the current
-    directory when the compiler runs inside the data repository. A helper
-    module found there holds whatever is checked out, so the same commit
-    would compile to different graphs on different days."""
+    Their `__build_class__`, which every `class` statement calls, adds the
+    new class to `run.built`. The loader holds the classes there, so what it
+    finds does not depend on when the garbage collector runs.
+
+    Their `import` adds the NodeManifest subclasses an import brings in to
+    `run.foreign`, and refuses a relative import and a module that Python
+    found in the repository's working directory. Python resolves an import through
+    `sys.path`, which holds the current directory when the compiler runs
+    inside the data repository. A helper module found there holds whatever
+    is checked out, so the same commit would compile to different graphs on
+    different days."""
+
+    def recording_build_class(*args, **kwargs):
+        cls = builtins.__build_class__(*args, **kwargs)
+        run.built.append(cls)
+
+        return cls
 
     def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
-        module = builtins.__import__(name, globals, locals, fromlist, level)
+        if level:
+            raise ImportError(
+                "a manifest cannot use a relative import: each module under manifests/ "
+                "is run on its own, so shared code belongs in an installed package"
+            )
+
+        before = set(_subclasses(NodeManifest))
+
+        try:
+            module = builtins.__import__(name, globals, locals, fromlist, level)
+        finally:
+            run.foreign.update(set(_subclasses(NodeManifest)) - before)
+
+        if checkout is None:
+            return module
 
         for reached in _modules_reached(module, name, fromlist):
             place = _place_in_the_checkout(reached, checkout)
@@ -237,7 +295,11 @@ def _builtins_without_the_checkout(checkout: Path) -> dict:
 
         return module
 
-    return {**vars(builtins), "__import__": checked_import}
+    return {
+        **vars(builtins),
+        "__build_class__": recording_build_class,
+        "__import__": checked_import,
+    }
 
 
 def _modules_reached(
@@ -333,16 +395,14 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
     property is held to the same rules as a class attribute."""
     try:
         manifest = cls()
-    except Exception as exc:
-        raise ManifestLoadError(path, f"{name} could not be instantiated: {exc}") from exc
+    except RAISED_BY_RULES as exc:
+        raise ManifestLoadError(path, f"{name} could not be instantiated: {failure(exc)}") from exc
 
     def declared(attribute: str) -> object:
         try:
             return getattr(manifest, attribute, None)
-        except Exception as exc:
-            raise ManifestLoadError(
-                path, f"{name}.{attribute} raised {type(exc).__name__}: {exc}"
-            ) from exc
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, f"{name}.{attribute} raised {failure(exc)}") from exc
 
     label = declared("label")
 
@@ -350,7 +410,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
         raise ManifestLoadError(
             path,
             f"{name}.label must be a Cypher-safe identifier starting with a letter, "
-            f"got {label!r} (the leading-letter rule also keeps the reserved "
+            f"got {shown(label)} (the leading-letter rule also keeps the reserved "
             "_Staged/_StagingMeta namespace out of reach)",
         )
 
@@ -368,7 +428,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
 
     if not isinstance(on_delete, str) or on_delete not in ("block", "cascade"):
         raise ManifestLoadError(
-            path, f'{name}.on_delete must be "block" or "cascade", got {on_delete!r}'
+            path, f'{name}.on_delete must be "block" or "cascade", got {shown(on_delete)}'
         )
 
     edges = declared("edges")
@@ -380,7 +440,7 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
     if not is_a_sequence_of_rules:
         raise ManifestLoadError(
             path,
-            f"{name}.edges must be a list or tuple of EdgeRule instances, got {edges!r}",
+            f"{name}.edges must be a list or tuple of EdgeRule instances, got {shown(edges)}",
         )
 
     return manifest

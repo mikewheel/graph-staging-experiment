@@ -7,7 +7,12 @@ the compile fails with MANIFEST_LOAD_ERROR naming the module.
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
 import sys
+import sysconfig
+from pathlib import Path
 
 import pygit2
 import pytest
@@ -21,6 +26,7 @@ from graphstage import (
     build_plan,
     compile_warnings,
     load_manifests,
+    loader,
     materialize,
     pending_edges,
 )
@@ -244,16 +250,279 @@ MANIFESTS = [folder("things"), folder("parts")]
 '''
 
 
-@pytest.mark.parametrize("source", [IN_A_LOOP, IN_A_LIST])
+# The classes the loop left behind are gone before the loader looks.
+COLLECTED = IN_A_LOOP + """
+import gc
+
+gc.collect()
+"""
+
+SLOTTED_IN_A_LOOP = IN_A_LOOP.replace(
+    "from graphstage", "from dataclasses import dataclass\n\nfrom graphstage"
+).replace("    class Folder", "    @dataclass(slots=True)\n    class Folder")
+
+
+@pytest.mark.parametrize(
+    "source, left",
+    [
+        (IN_A_LOOP, "2 NodeManifest subclass(es) named Folder"),
+        (COLLECTED, "2 NodeManifest subclass(es) named Folder"),
+        (SLOTTED_IN_A_LOOP, "2 NodeManifest subclass(es) named Folder"),
+        (IN_A_LIST, "2 NodeManifest subclass(es) named folder.<locals>.Folder"),
+    ],
+    ids=["in a loop", "in a loop, then collected", "slotted, in a loop", "in a list"],
+)
 def test_a_manifest_class_without_a_name_of_its_own_is_refused(
     tmp_path,
     source,
+    left,
 ):
     """The loader finds manifests by their module-level names. These classes
     used to be skipped, and their files left the graph without a word."""
     error = load_error(tmp_path, source)
 
-    assert "defines NodeManifest subclass Folder with no module-level name of its own" in error.detail
+    assert f"leaves {left} without a module-level name" in error.detail
+    assert "bind each manifest class to a top-level name of its own" in error.detail
+
+
+SLOTTED = '''\
+from dataclasses import dataclass
+
+from graphstage import NodeManifest
+
+
+@dataclass(slots=True)
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+# A base that only a named manifest uses: deleted, or local to a factory.
+DELETED_BASE = '''\
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    def matches(self, ctx):
+        return ctx.path.startswith(self.prefix)
+
+
+class Things(Folder):
+    label = "Thing"
+    prefix = "things/"
+
+
+del Folder
+'''
+
+BASE_IN_A_FACTORY = '''\
+from graphstage import NodeManifest
+
+
+def folder(name):
+    class Folder(NodeManifest):
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    class Rule(Folder):
+        label = name.capitalize().rstrip("s")
+
+    return Rule
+
+
+Things = folder("things")
+'''
+
+# A decorator that binds a subclass of the class its statement built.
+DECORATED = '''\
+from graphstage import NodeManifest
+
+
+def in_things(cls):
+    class InThings(cls):
+        def matches(self, ctx):
+            return ctx.path.startswith("things/")
+
+    return InThings
+
+
+@in_things
+class Things(NodeManifest):
+    label = "Thing"
+'''
+
+
+@pytest.mark.parametrize(
+    "source",
+    [SLOTTED, DELETED_BASE, BASE_IN_A_FACTORY, DECORATED],
+    ids=["a copy made by a decorator", "a deleted base", "a base in a factory", "a decorated class"],
+)
+def test_a_class_that_a_named_manifest_stands_for_needs_no_name(
+    tmp_path,
+    source,
+):
+    """`@dataclass(slots=True)` binds a copy of the class its statement
+    built, and a base class lives on in the manifest that inherits from it.
+    Neither is a manifest that was dropped."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": source, "things/a.yaml": "name: A\n"},
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["things.Things"]
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
+
+
+KIT = '''\
+import types
+
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    """A base for manifests. It is not one itself."""
+
+    def matches(self, ctx):
+        return ctx.path.startswith(self.prefix)
+
+
+class Archive(Folder):
+    """A ready-made class of the package, one step further from NodeManifest."""
+
+    label = "Archive"
+    prefix = "archive/"
+
+
+def folder(label, prefix):
+    return types.new_class(label, (Folder,), exec_body=lambda ns: ns.update(label=label, prefix=prefix))
+'''
+
+FROM_A_KIT = '''\
+from rules_kit import Archive, Folder, folder
+
+Things = folder("Thing", "things/")
+
+
+class Parts(Folder):
+    label = "Part"
+    prefix = "parts/"
+'''
+
+
+def test_a_class_made_by_an_installed_factory_is_a_manifest(
+    tmp_path,
+    monkeypatch,
+):
+    """`Things` is made by a function of an installed package, so its
+    `__module__` is not the manifest module. It is bound to a module-level
+    name there, which makes it a manifest. `Folder` and `Archive` are
+    imported, and are the package's classes: no manifests, on the first import
+    and on every later one."""
+    (tmp_path / "installed").mkdir()
+    (tmp_path / "installed" / "rules_kit.py").write_text(KIT)
+    monkeypatch.syspath_prepend(str(tmp_path / "installed"))
+    monkeypatch.delitem(sys.modules, "rules_kit", raising=False)
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/things.py": FROM_A_KIT,
+            "things/a.yaml": "n: 1\n",
+            "parts/b.yaml": "n: 2\n",
+            "archive/c.yaml": "n: 3\n",
+        },
+    )
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["things.Things", "things.Parts"]
+
+    assert {
+        key: sorted(node.labels)
+        for key, node in materialize(repo, head).nodes.items()
+    } == {"things/a.yaml": ["Thing"], "parts/b.yaml": ["Part"]}
+
+    del sys.modules["rules_kit"]
+
+
+MUTE = '''\
+class Mute(Exception):
+    def __str__(self):
+        raise RuntimeError
+
+
+raise Mute
+'''
+
+
+@pytest.mark.parametrize(
+    "source, detail",
+    [
+        ("import sys\n\nsys.exit(3)\n", "SystemExit: 3"),
+        ("exit()\n", "SystemExit: None"),
+        ("raise GeneratorExit\n", "GeneratorExit"),
+        (MUTE, "Mute"),
+    ],
+    ids=["sys.exit(3)", "exit()", "GeneratorExit", "an exception with no text"],
+)
+def test_a_manifest_module_that_ends_the_process_is_a_load_error(
+    tmp_path,
+    source,
+    detail,
+):
+    """`sys.exit()` in a manifest used to end `gse plan` with that status and
+    no output: status 0 for a bare `exit()`."""
+    error = load_error(tmp_path, source)
+
+    assert error.detail == detail
+
+
+def test_a_predicate_that_ends_the_process_is_a_load_error(tmp_path):
+    matches = '    def matches(self, ctx):\n        raise SystemExit("giving up")'
+    error = load_error(tmp_path, PREDICATE.format(matches=matches))
+
+    assert "things.Things.matches() raised SystemExit: giving up (while reading things/a.yaml)" in error.detail
+
+
+ODD_VALUES = '''\
+from graphstage import EdgeRule, NodeManifest
+
+RULE = EdgeRule(field="part_of", type="PART_OF", target="things")
+
+
+class Things(NodeManifest):
+{body}
+'''
+
+
+@pytest.mark.parametrize(
+    "body, detail",
+    [
+        ("    label = object()", "got <object object> ("),
+        ('    label = "Thing"\n    edges = (rule for rule in [RULE])', "got <generator object Things.<genexpr>>"),
+        (
+            '    label = "Thing"\n\n    async def matches(self, ctx):\n        return True',
+            "returned <coroutine object Things.matches>, and",
+        ),
+        ('    label = "Thing"\n    edges = [object()] * 40', "got [<object object>, <object object>, <obj"),
+    ],
+    ids=["an object", "a generator", "a coroutine", "a long list"],
+)
+def test_an_error_detail_holds_no_memory_address(tmp_path, body, detail):
+    """A default `repr` carries the object's address, so the same commit gave
+    a different error on every run, and a different plan file."""
+    error = load_error(tmp_path, ODD_VALUES.format(body=body))
+
+    assert detail in error.detail
+    assert " at 0x" not in error.detail
+    assert len(error.detail) < 300
 
 
 FROM_A_FACTORY = '''\
@@ -436,6 +705,20 @@ def test_an_import_served_from_the_working_directory_is_refused(
     assert f"ImportError: {named} would be read from the working directory" in error.detail
 
 
+@pytest.mark.parametrize(
+    "statement",
+    ["from .json import dumps", "from . import teams", "from .teams import Teams"],
+)
+def test_a_relative_import_is_refused_with_the_reason(checkout, statement):
+    """Each module under manifests/ is run on its own, so it has no
+    neighbours to import. Run as an absolute import, `from .json import
+    dumps` would load the standard library's json."""
+    error = import_error(checkout, statement)
+
+    assert "ImportError: a manifest cannot use a relative import" in error.detail
+    assert "shared code belongs in an installed package" in error.detail
+
+
 def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
     error = import_error(checkout, in_matches="import checked_out_rules.common")
 
@@ -468,3 +751,225 @@ def test_a_manifest_imports_from_outside_the_repository(tmp_path, monkeypatch):
 
     del sys.modules["installed_rules"]
 
+
+# --- what a manifest may import and declare -----------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+THINGS_WITH = '''\
+from graphstage import FieldIdentity, NodeManifest
+{statement}
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def checked_out(dest: Path, files: dict[str, str]):
+    """A repository whose head commit holds `files`, with the same files in
+    its working directory."""
+    repo, _, head = mini_repo(dest, files)
+
+    for path, text in files.items():
+        (dest / path).parent.mkdir(parents=True, exist_ok=True)
+        (dest / path).write_text(text)
+
+    return repo, head
+
+
+# --- imports that are allowed although they sit under the working directory -------
+
+
+def test_graphstage_itself_may_live_in_the_working_directory(tmp_path):
+    """A repository that keeps the compiler next to its data, as a vendored
+    copy or a development checkout: `python -m graphstage` run there imports
+    graphstage from the working directory, and so does every manifest."""
+    data = tmp_path / "data"
+    files = {"manifests/things.py": THINGS_WITH.format(statement=""), "things/a.yaml": "id: a\n"}
+    _, head = checked_out(data, files)
+    shutil.copytree(REPO_ROOT / "graphstage", data / "graphstage")
+
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import graphstage, pygit2\n"
+            "repo = pygit2.Repository('.')\n"
+            "print(graphstage.__file__)\n"
+            f"print(sorted(graphstage.materialize(repo, {str(head)!r}).nodes))\n",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=data,
+        env={
+            key: value
+            for key, value in os.environ.items()
+            if key != "PYTHONPATH"
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+
+    imported_from, nodes = result.stdout.splitlines()
+
+    assert Path(imported_from).resolve() == (data / "graphstage" / "__init__.py").resolve()
+    assert nodes == "['a']"
+
+
+@pytest.fixture()
+def environment_in_the_checkout(tmp_path, monkeypatch):
+    """A data repository with a virtual environment inside it: Python's
+    site-packages folder is under the working directory, and it holds one
+    installed package."""
+    data = tmp_path / "data"
+    site_packages = data / ".venv" / "lib" / "site-packages"
+    site_packages.mkdir(parents=True)
+    (site_packages / "installed_rules.py").write_text('SUFFIX = "/"\n')
+    get_path = sysconfig.get_path
+
+    def get_path_of_the_environment(name, *args, **kwargs):
+        if name in ("purelib", "platlib"):
+            return str(site_packages)
+
+        return get_path(name, *args, **kwargs)
+
+    monkeypatch.setattr(sysconfig, "get_path", get_path_of_the_environment)
+    monkeypatch.syspath_prepend(str(site_packages))
+    monkeypatch.delitem(sys.modules, "installed_rules", raising=False)
+    loader._installed_folders.cache_clear()
+    loader._under_the_checkout.cache_clear()
+
+    yield data
+
+    sys.modules.pop("installed_rules", None)
+    monkeypatch.undo()
+    loader._installed_folders.cache_clear()
+    loader._under_the_checkout.cache_clear()
+
+
+def test_a_package_installed_in_an_environment_inside_the_repository_imports(
+    environment_in_the_checkout,
+):
+    data = environment_in_the_checkout
+    files = {
+        "manifests/things.py": THINGS_WITH.format(statement="import installed_rules"),
+        "things/a.yaml": "id: a\n",
+    }
+    repo, head = checked_out(data, files)
+
+    assert list(materialize(repo, head).nodes) == ["a"]
+
+
+# --- declarations ------------------------------------------------------------------
+
+
+THINGS_CLASS = '''\
+from graphstage import FieldIdentity, NodeManifest, PathIdentity
+
+
+class Things(NodeManifest):
+{body}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "body, named",
+    [
+        ('    label = "Thing"\n\n    def __init__(self):\n        raise RuntimeError("no settings")',
+         "Things could not be instantiated: RuntimeError: no settings"),
+        ('    label = "Thing"\n\n    def __init__(self, folder):\n        self.folder = folder',
+         "Things could not be instantiated: "),
+        ("    pass", "Things.label must be a Cypher-safe identifier starting with a letter, got None"),
+        ("    label = 5", "Things.label must be a Cypher-safe identifier starting with a letter, got 5"),
+        ('    label = ["Thing"]', "Things.label must be a Cypher-safe identifier"),
+        ('    label = "Thing"\n    identity = PathIdentity', "Things.identity must be an instance, e.g. PathIdentity()"),
+        ('    label = "Thing"\n    identity = FieldIdentity', "Things.identity must be an instance"),
+    ],
+)
+def test_a_manifest_that_cannot_be_made_or_has_no_label_is_a_load_error(
+    tmp_path,
+    body,
+    named,
+):
+    """Without these checks the compile ended in the manifest's own
+    exception, or in a TypeError from the label test."""
+    error = load_error(tmp_path, THINGS_CLASS.format(body=body))
+
+    assert named in error.detail
+
+
+def test_a_manifest_that_is_not_utf8_says_so(tmp_path):
+    source = THINGS_WITH.format(statement="").encode() + b"# caf\xe9\n"
+
+    error = load_error(tmp_path, source)
+
+    assert error.detail == "not valid UTF-8"
+
+
+BEHIND_A_BASE_CLASS = '''\
+from graphstage import NodeManifest
+
+
+class Folder(NodeManifest):
+    label = "Folder"
+
+    def matches(self, ctx):
+        return False
+
+
+def folder(name):
+    class Named(Folder):
+        label = name.capitalize()
+
+        def matches(self, ctx):
+            return ctx.path.startswith(name + "/")
+
+    return Named
+
+
+MANIFESTS = [folder("things"), folder("parts")]
+'''
+
+
+def test_a_nameless_manifest_class_is_found_behind_a_base_class_of_its_own(
+    tmp_path,
+):
+    """The two Named classes are subclasses of a subclass of NodeManifest.
+    Left unreported, things/ and parts/ would stay out of the graph."""
+    error = load_error(tmp_path, BEHIND_A_BASE_CLASS)
+
+    assert error.detail.startswith(
+        "leaves 2 NodeManifest subclass(es) named folder.<locals>.Named without a module-level name"
+    )
+
+
+ANNOTATED = '''\
+from graphstage import NodeManifest
+
+
+def under(folder: str, path: str) -> bool:
+    return path.startswith(folder + "/")
+
+
+class Things(NodeManifest):
+    label = "Thing" if under.__annotations__["folder"] is str else "Unevaluated"
+
+    def matches(self, ctx):
+        return under("things", ctx.path)
+'''
+
+
+def test_annotations_in_a_manifest_are_objects_as_in_any_module(tmp_path):
+    """The loader's own `from __future__ import annotations` stays out of
+    the manifest, so code that reads annotations (a dataclass, a validator)
+    sees types and not their source text."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": ANNOTATED, "things/a.yaml": "id: a\n"})
+
+    assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}

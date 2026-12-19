@@ -21,7 +21,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from .errors import ApplyInterrupted, CompileFailed, GraphStageError
+from .errors import ApplyError, ApplyInterrupted, CompileFailed, GraphStageError
 from .ops import compile_errors
 from .plan import (
     Plan,
@@ -33,6 +33,7 @@ from .plan import (
     render_cold_start,
     render_plan,
 )
+from .text import visible, visible_block
 
 
 class _Failure(Exception):
@@ -289,7 +290,8 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 0
     except CompileFailed as exc:
         raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
-    except database_errors as exc:
+    except (*database_errors, UnicodeError) as exc:
+        # UnicodeError: a host name the resolver cannot encode.
         reason = " ".join(str(exc).split())
 
         raise _Failure(
@@ -297,6 +299,23 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         ) from exc
     finally:
         driver.close()
+
+
+def _error_text(exc: Exception) -> str:
+    """What the command prints for a failure. A message can quote a file
+    name or a database's answer, so control characters are spelled out and a
+    library error is one line. An ApplyError keeps the line breaks of the
+    database's answer, each starting an indented line, which cannot pass for
+    a line of the command's own."""
+    text = str(exc)
+
+    if isinstance(exc, _Failure):
+        return f"error: {visible_block(text, '')}"
+
+    if isinstance(exc, ApplyError):
+        return f"error: {visible_block(text, '  ')}"
+
+    return f"error: {visible(text)}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -307,11 +326,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return command(args)
     except ApplyInterrupted as exc:
-        _say(f"error: {exc}", error=True)
+        _say(_error_text(exc), error=True)
 
         return INTERRUPTED
     except (GraphStageError, _Failure) as exc:
-        _say(f"error: {exc}", error=True)
+        _say(_error_text(exc), error=True)
 
         return 2
     except KeyboardInterrupt:

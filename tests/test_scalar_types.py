@@ -45,6 +45,21 @@ def test_records_that_differ_only_in_a_value_type_are_different():
     assert Snapshot({"a": as_bool}) != Snapshot({"a": as_int})
 
 
+def test_a_change_of_sign_on_a_zero_is_a_property_update(tmp_path):
+    """Python holds `0.0 == -0.0`, and a float keeps its sign in the database."""
+    parent = {
+        "manifests/things.py": THINGS,
+        "things/a.yaml": "id: a\nx: 0.0\n",
+    }
+    child = parent | {"things/a.yaml": "id: a\nx: -0.0\n"}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (op,) = compile_and_check(repo, old, new)
+
+    assert repr(op.set["x"]) == "-0.0"
+    assert NodeRecord(frozenset(), {"x": 0.0}) != NodeRecord(frozenset(), {"x": -0.0})
+
+
 @pytest.mark.parametrize("before, after, value", TYPE_CHANGES)
 def test_a_type_change_is_a_property_update(tmp_path, before, after, value):
     """Incremental mode: only the data file changes."""

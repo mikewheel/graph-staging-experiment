@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import inspect
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Collection, Iterable
 
 import pygit2
 
@@ -32,7 +32,7 @@ from .errors import (
     PlanUnappliable,
 )
 from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
-from .loader import LoadedManifest, load_manifests
+from .loader import RAISED_BY_RULES, LoadedManifest, load_manifests
 from .manifest import (
     DEFAULT_IDENTITY,
     FileContext,
@@ -58,7 +58,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
 )
-from .text import printable
+from .text import failure, printable, shown
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -123,8 +123,8 @@ def _matching(
     for lm in manifests:
         try:
             accepted = lm.manifest.matches(ctx)
-        except Exception as exc:
-            raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "matches()", f"raised {failure(exc)}", ctx) from exc
 
         if not isinstance(accepted, bool):
             """
@@ -137,7 +137,7 @@ def _matching(
             raise _manifest_failure(
                 lm,
                 "matches()",
-                f"returned {accepted!r}, and it must return True or False",
+                f"returned {shown(accepted)}, and it must return True or False",
                 ctx,
             )
 
@@ -188,16 +188,14 @@ def _facts_for(
                     f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
-        except Exception as exc:
-            raise _manifest_failure(
-                lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
-            ) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "identity.key()", f"raised {failure(exc)}", ctx) from exc
 
         if not isinstance(key, str) or not key.strip():
             raise _manifest_failure(
                 lm,
                 "identity.key()",
-                f"returned {key!r}, and a key is a string that is not blank",
+                f"returned {shown(key)}, and a key is a string that is not blank",
                 ctx,
             )
 
@@ -299,6 +297,7 @@ def _resolve_edges(
     nodes_view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
     vacated: dict[str, Key] | None = None,
+    ungated: Collection[Key] = (),
 ) -> tuple[set[Edge], list[PendingEdge], list[CompileError]]:
     """The full outgoing edge set one node's props imply, against a view of
     the nodes that exist (prev state ∪ this changeset's creates).
@@ -306,7 +305,8 @@ def _resolve_edges(
     `vacated` maps the old paths of deleted nodes to their keys. `_dependents`
     passes it, with those nodes put back in the view, to ask which edges a
     node would still have if nothing had been deleted: a path that named a
-    deleted node resolves to that node again."""
+    deleted node resolves to that node again. `ungated` holds the keys a
+    declared rule reaches whatever their labels."""
     edges: set[Edge] = set()
     pending: list[PendingEdge] = []
     errors: list[CompileError] = []
@@ -328,7 +328,9 @@ def _resolve_edges(
             target_labels = resolver.dataset_labels.get(rule.target, frozenset())
             target = nodes_view.get(target_key)
 
-            if target is not None and (target_labels & target.labels):
+            reached = target is not None and (target_labels & target.labels or target_key in ungated)
+
+            if reached:
                 edges.add((facts.key, rule.type, target_key))
             elif rule.on_missing == "defer":
                 pending.append(PendingEdge(facts.key, rule.type, target_key))
@@ -690,19 +692,31 @@ def _dependents(
     survivors: Iterable[FileFacts],
     view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
+    key_before: dict[str, Key],
+    *,
+    rules_changed: bool = False,
 ) -> dict[Key, set[Edge]]:
     """For each deleted key, the references that still hold it.
 
     `restored` holds the deleted nodes. Resolving a surviving file's edges
     with them put back shows which references the file still makes. Such a
     reference holds the deleted node when it continues an edge the node had:
-    its source had an edge into the node before, or its source is a new node
-    and a node deleted with the target had one, which is how a re-keyed or
-    renamed dependent arrives. The edge type is left out of the comparison,
-    since a rules change can rename it.
 
-    A source that was repointed in the same change holds nothing, and neither
-    does a reference first written in it. A reference to the path of a
+    - its source had an edge into the node before;
+    - its file's node had one under another key, the one `key_before` gives
+      for the file's path, which is how a dependent that takes a key already
+      in the graph arrives;
+    - a node that had one is deleted in the same change, which is how a
+      renamed dependent arrives.
+
+    The edge type is left out of the comparison, since a rules change can
+    rename it. After a rules change the labels are left out too for a file
+    whose node had the edge: the node put back may not carry the label the
+    new rules gate the reference on.
+
+    A source that was repointed in the same change holds nothing. Neither
+    does a reference first written in it, while every node that had an edge
+    into the deleted one is still there. A reference to the path of a
     re-keyed file holds the old node, so re-keying a node that others point
     at is a delete with dependents."""
     if not restored:
@@ -718,14 +732,25 @@ def _dependents(
     held: dict[Key, set[Edge]] = {}
 
     for facts in survivors:
-        still_wanted, _, _ = _resolve_edges(facts, with_deleted, resolver, vacated)
+        was = key_before.get(facts.path, facts.key)
+        had_an_edge_into = {
+            target
+            for target, sources in sources_before.items()
+            if facts.key in sources or was in sources
+        }
+        still_wanted, _, _ = _resolve_edges(
+            facts,
+            with_deleted,
+            resolver,
+            vacated,
+            ungated=had_an_edge_into if rules_changed else (),
+        )
 
         for edge in still_wanted:
-            source, _, target = edge
-            before = sources_before.get(target, set())
-            replaces_a_dependent = source not in prev.nodes and not before.isdisjoint(restored)
+            target = edge[2]
+            a_dependent_left = not sources_before.get(target, set()).isdisjoint(restored)
 
-            if source in before or replaces_a_dependent:
+            if target in had_an_edge_into or a_dependent_left:
                 held.setdefault(target, set()).add(edge)
 
     return held
@@ -826,10 +851,10 @@ def compile_delta(
     Errors are reported in-band as CompileError ops. An erroring changeset
     carries NO state ops: there is no partial plan to mis-apply. They come in
     the two stages `materialize` has: problems with a file or a manifest
-    first, then, once those are fixed, references and deletes."""
-    if not delta:
-        return []
+    first, then, once those are fixed, references and deletes.
 
+    A range that changes no file still compiles: it has no state ops, and
+    lists the obligations open at the target commit as any other plan does."""
     rules_changed = any(
         path.startswith(MANIFEST_DIR)
         for _, path in delta
@@ -1024,7 +1049,7 @@ def _key_by_strategies(
 
         try:
             keys.add(strategy.key(ctx))
-        except Exception:
+        except RAISED_BY_RULES:
             return None
 
     if not keys:
@@ -1109,12 +1134,19 @@ def _claiming(
     path: str,
     tree: TreeView,
 ) -> tuple[LoadedManifest, ...]:
-    """The manifests that accept a file of another commit's tree. Rules that
-    raise on such a file were not written for it, and do not claim it."""
-    try:
-        return _matching(manifests, FileContext(path, tree.read(path), tree=tree))
-    except ManifestLoadError:
-        return ()
+    """The manifests that accept a file of another commit's tree. A rule that
+    raises on such a file was not written for it and does not claim it. The
+    others are still asked."""
+    ctx = FileContext(path, tree.read(path), tree=tree)
+    claimed: list[LoadedManifest] = []
+
+    for lm in manifests:
+        try:
+            claimed.extend(_matching((lm,), ctx))
+        except ManifestLoadError:
+            continue
+
+    return tuple(claimed)
 
 
 def _blocked_deletes_after_refresh(
@@ -1160,7 +1192,20 @@ def _blocked_deletes_after_refresh(
         governing[key] = claimed or was.matched
         vacated[was.path] = key
 
-    held = _dependents(prev, restored, vacated, new.facts.values(), new.snapshot.nodes, new.resolver)
+    key_before = {
+        facts.path: key
+        for key, facts in old_facts.items()
+    }
+    held = _dependents(
+        prev,
+        restored,
+        vacated,
+        new.facts.values(),
+        new.snapshot.nodes,
+        new.resolver,
+        key_before,
+        rules_changed=True,
+    )
     errors = []
 
     for key in sorted(held):
@@ -1184,16 +1229,17 @@ def _moved_by_the_tree(
     A predicate that calls ctx.exists() or ctx.children() ties a file's
     labels, key and node-ness to paths outside the file. Rules are pure, so a
     file whose every query has the same answer in both trees evaluates the
-    same in both. The rest are compiled as if they had been modified."""
+    same in both. The rest are compiled as if they had been modified.
+
+    Every file of the new tree is evaluated here, in the order the rebuild
+    reads them, so a rule that raises is reported against the same file by
+    both."""
     moved = []
 
     for path in data_paths:
-        if path in delta_paths:
-            continue
-
         queries = resolver.evaluate(path).queries
 
-        if queries and not same_answers(queries, old_tree):
+        if path not in delta_paths and queries and not same_answers(queries, old_tree):
             moved.append(path)
 
     return moved
@@ -1237,11 +1283,13 @@ def _compile_incremental(
     """
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
+    key_before: dict[str, Key] = {}  # the key each delta file's node had
 
     for status, path in entries:
         old_facts = new_facts = None
 
-        if status in ("M", "D"):
+        # A submodule at a data path is no data file, in either tree.
+        if status in ("M", "D") and old_tree.kind(path) != "submodule":
             old_text = old_tree.read(path)
 
             if old_text is None:
@@ -1260,6 +1308,7 @@ def _compile_incremental(
                     )
 
                 old_side[old_facts.key] = old_facts
+                key_before[path] = old_facts.key
 
         if status in ("A", "M"):
             evaluated = resolver.evaluate(path)
@@ -1352,8 +1401,9 @@ def _compile_incremental(
         outgoing.setdefault(edge[0], set()).add(edge)
 
     """
-    The delete policy needs the facts of surviving nodes that had an edge
-    into a deleted node, and of new nodes, which may replace one that had.
+    The delete policy needs the facts of every file of the delta, which may
+    have written a reference in this change, and of the untouched files
+    whose node had an edge into a deleted node.
     """
     points_at_deleted = {
         edge[0]
@@ -1368,9 +1418,7 @@ def _compile_incremental(
         errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, outgoing.get(key, set())))
-
-        if key in points_at_deleted or key not in prev.nodes:
-            survivors.append(facts)
+        survivors.append(facts)
 
     """
     The derived views (§1.2). A node whose file is outside the delta can gain
@@ -1429,7 +1477,7 @@ def _compile_incremental(
         key: prev.nodes[key]
         for key in deleted
     }
-    held = _dependents(prev, restored, vacated, survivors, effective, resolver)
+    held = _dependents(prev, restored, vacated, survivors, effective, resolver, key_before)
 
     for key in sorted(deleted):
         facts = old_side[key]

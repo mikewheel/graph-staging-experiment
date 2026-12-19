@@ -141,9 +141,11 @@ def raw_repo(
     entries: dict[bytes, object],
     *,
     parent_files: dict[str, str] | None = None,
+    parent_entries: dict[bytes, object] | None = None,
 ):
     """`mini_repo` for a head commit whose tree is given as `raw_tree`
-    entries. Returns (repo, old_oid_or_None, new_oid)."""
+    entries. The parent commit is given as files or as entries too.
+    Returns (repo, old_oid_or_None, new_oid)."""
     repo = pygit2.init_repository(str(dest), initial_head="main")
     sig = pygit2.Signature("mini", "mini@graph-staging.local", _SIG_TIME, 0)
     old_oid = None
@@ -151,6 +153,9 @@ def raw_repo(
     if parent_files is not None:
         old_tree = _tree_from_snapshot(repo, parent_files)
         old_oid = repo.create_commit(None, sig, sig, "parent", old_tree, [])
+
+    if parent_entries is not None:
+        old_oid = repo.create_commit(None, sig, sig, "parent", raw_tree(repo, parent_entries), [])
 
     new_sig = pygit2.Signature("mini", "mini@graph-staging.local", _SIG_TIME + 60, 0)
     new_oid = repo.create_commit(

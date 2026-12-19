@@ -31,13 +31,22 @@ import yaml
 
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
-from .text import is_unicode, printable
+from .text import is_unicode, printable, shown
 
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
 
 # Neo4j (and openCypher) integers are 64-bit.
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+
+"""
+The size a data file may have (SPEC §1.3): how deep its collections nest, and
+how many keys and values it holds when each YAML alias counts as a copy of
+the value it names. Fixed numbers give a file the same reading at any call
+depth, and stop a few aliases from expanding into billions of values.
+"""
+MAX_NESTING = 100
+MAX_VALUES = 1_000_000
 
 # Reserved names (SPEC §1.3): the compiler's own addressing scheme.
 RESERVED_PROP = "_key"
@@ -54,7 +63,7 @@ Auto-hydration candidates (manifest-spec §5): a string shaped like the path
 of a data file in a git tree. The lookup against the tree decides whether it
 is a reference, so this only spares the lookup for strings no tree can hold.
 """
-PATH_REF_RE = re.compile(r"[^/\x00]+(?:/[^/\x00]+)*\.(?:ya?ml|json)")
+PATH_REF_RE = re.compile(r"(?:[^/\x00]+/)*[^/\x00]*\.(?:ya?ml|json)")
 
 
 def is_path_reference(value: str) -> bool:
@@ -192,13 +201,92 @@ class _Parsed:
     repeated: tuple[str, ...]  # field names the file spells more than once
 
 
+class _Unreadable(Exception):
+    """Why a data file's text does not parse."""
+
+
+def _too_deep() -> _Unreadable:
+    return _Unreadable(f"nested more than {MAX_NESTING} levels deep")
+
+
+def _too_many(counting: str = "") -> _Unreadable:
+    return _Unreadable(f"holds more than {MAX_VALUES:,} keys and values{counting}")
+
+
+@dataclass
+class _Open:
+    """A collection the YAML composer is still reading."""
+
+    anchor: str | None
+    count_before: int  # keys and values read before it started
+    levels: int = 0  # the deepest nesting among what it holds so far
+
+
 class _FieldLoader(yaml.SafeLoader):
-    """SafeLoader that remembers the keys a mapping spells more than once.
-    PyYAML keeps the last one and says nothing."""
+    """SafeLoader that remembers the keys a mapping spells more than once,
+    where PyYAML keeps the last one and says nothing, and that measures the
+    document while the composer reads it. A document past MAX_NESTING or
+    MAX_VALUES is refused before any of it is built."""
 
     def __init__(self, stream: str):
         super().__init__(stream)
         self.repeated: list[str] = []
+        self._count = 0  # keys and values read so far, with aliases written out
+        self._open: list[_Open] = []
+        self._measured: dict[str, tuple[int, int]] = {}  # anchor -> (count, levels)
+
+    def get_event(self):
+        """Every event the composer consumes passes through here once."""
+        event = super().get_event()
+        self._measure(event)
+
+        return event
+
+    def _measure(self, event: yaml.Event) -> None:
+        if isinstance(event, yaml.AliasEvent):
+            if any(
+                collection.anchor == event.anchor
+                for collection in self._open
+            ):
+                raise _Unreadable(f"alias *{event.anchor} sits inside the value it names")
+
+            # An alias that no anchor defines counts as one value; the composer refuses it next.
+            count, levels = self._measured.get(event.anchor, (1, 0))
+            self._add(count, levels)
+
+        elif isinstance(event, yaml.ScalarEvent):
+            self._add(1, 0)
+
+            if event.anchor is not None:
+                self._measured[event.anchor] = (1, 0)
+
+        elif isinstance(event, yaml.CollectionStartEvent):
+            self._add(1, 1)
+            self._open.append(_Open(event.anchor, self._count - 1))
+
+        elif isinstance(event, yaml.CollectionEndEvent):
+            done = self._open.pop()
+            levels = done.levels + 1
+
+            if done.anchor is not None:
+                self._measured[done.anchor] = (self._count - done.count_before, levels)
+
+            if self._open:
+                self._open[-1].levels = max(self._open[-1].levels, levels)
+
+    def _add(self, count: int, levels: int) -> None:
+        """Count a value of `count` keys and values that nests `levels`
+        collections deep, at the place the composer has reached."""
+        if len(self._open) + levels > MAX_NESTING:
+            raise _too_deep()
+
+        self._count += count
+
+        if self._count > MAX_VALUES:
+            raise _too_many(", counting each alias as a copy of the value it names")
+
+        if self._open:
+            self._open[-1].levels = max(self._open[-1].levels, levels)
 
     def construct_mapping(self, node, deep=False):
         if not isinstance(node, yaml.MappingNode):
@@ -234,8 +322,36 @@ class _JsonObject(dict):
         ]
 
 
-class _Unreadable(Exception):
-    """Why a data file's text does not parse."""
+def _measure_json(value: object) -> None:
+    """Refuse a JSON value past MAX_NESTING or MAX_VALUES. `json` reads
+    nesting as deep as the C stack allows, which varies with the Python
+    version and the platform."""
+    count = 0
+    depth = 0  # the number of collections around each value of `level`
+    level = [value]
+
+    while level:
+        count += len(level)
+        inside: list[object] = []
+
+        for item in level:
+            if not isinstance(item, (dict, list)):
+                continue
+
+            if depth == MAX_NESTING:
+                raise _too_deep()
+
+            if isinstance(item, dict):
+                count += len(item)
+                inside.extend(item.values())
+            else:
+                inside.extend(item)
+
+        if count + len(inside) > MAX_VALUES:
+            raise _too_many()
+
+        depth += 1
+        level = inside
 
 
 def _read_yaml(text: str) -> tuple[object, list[str]]:
@@ -245,6 +361,8 @@ def _read_yaml(text: str) -> tuple[object, list[str]]:
         loader = _FieldLoader(text)
 
         return loader.get_single_data(), loader.repeated
+    except _Unreadable:
+        raise
     except yaml.YAMLError as exc:
         raise _Unreadable(f"unparseable YAML: {exc}") from exc
     except RecursionError:
@@ -272,9 +390,11 @@ def _read_json(text: str) -> tuple[object, list[str]]:
     try:
         raw = json.loads(body, object_pairs_hook=_JsonObject)
     except RecursionError:
-        raise _Unreadable("nested too deeply to read") from None
+        raise _too_deep() from None
     except ValueError as exc:
         raise _Unreadable(f"unparseable JSON: {exc}") from exc
+
+    _measure_json(raw)
 
     return raw, raw.repeated if isinstance(raw, _JsonObject) else []
 
@@ -302,11 +422,12 @@ def _parse(path: str, text: str) -> _Parsed:
 def file_props(ctx: FileContext) -> dict[str, Scalar]:
     """The properties of a file some manifest claims: a flat mapping of
     str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
-    content, a non-mapping top level, repeated or empty or non-string field
-    names, non-scalar values (lists/maps/null), integers outside 64 bits,
-    non-finite floats, the reserved `_key` field, a symbolic link, and a file
-    name, field name or string that is not valid Unicode all raise
-    DataFileError, and the compile reports PARSE_ERROR for the file."""
+    content, content past MAX_NESTING or MAX_VALUES, a non-mapping top level,
+    repeated or empty or non-string field names, non-scalar values
+    (lists/maps/null), integers outside 64 bits, non-finite floats, the
+    reserved `_key` field, a symbolic link, and a file name, field name or
+    string that is not valid Unicode all raise DataFileError, and the compile
+    reports PARSE_ERROR for the file."""
     if not is_unicode(ctx.path):
         raise DataFileError(printable(ctx.path), "the file's name is not valid UTF-8")
 
@@ -322,13 +443,13 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         raise DataFileError(ctx.path, parsed.problem)
 
     if parsed.repeated:
-        raise DataFileError(ctx.path, f"field {parsed.repeated[0]!r} appears more than once")
+        raise DataFileError(ctx.path, f"field {shown(parsed.repeated[0])} appears more than once")
 
     props: dict[str, Scalar] = {}
 
     for field, value in parsed.fields.items():
         if not isinstance(field, str):
-            raise DataFileError(ctx.path, f"field names must be strings, got {field!r}")
+            raise DataFileError(ctx.path, f"field names must be strings, got {shown(field)}")
 
         if field == "" or "\x00" in field or not is_unicode(field):
             raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
@@ -355,7 +476,9 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
             )
 
         if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
-            raise DataFileError(ctx.path, f"field {field!r}: integer {value} does not fit in 64 bits")
+            raise DataFileError(
+                ctx.path, f"field {field!r}: integer {shown(value)} does not fit in 64 bits"
+            )
 
         props[field] = value
 

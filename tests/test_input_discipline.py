@@ -9,14 +9,18 @@ in-band error path matters, `compile_delta`)."""
 
 from __future__ import annotations
 
+import inspect
 import json
+import sys
 
 import pytest
 
 from graphstage import (
     CompileFailed,
     EdgeRule,
+    FileContext,
     NodeManifest,
+    NodeRecord,
     Snapshot,
     compile_delta,
     compile_errors,
@@ -25,7 +29,8 @@ from graphstage import (
     pending_edges,
     state_ops,
 )
-from tests.support.compiler_harness import mini_repo, raw_repo
+from graphstage.manifest import MAX_NESTING, MAX_VALUES, _parse
+from tests.support.compiler_harness import compile_pair, mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -268,15 +273,14 @@ def test_non_scalar_or_malformed_content_is_a_parse_error(tmp_path, body):
         "id: a\npart: 1234-56-78\n",           # a part number shaped like a date
         "id: a\nat: 2016-12-31 23:59:60\n",    # a leap second
         "id: a\nn: " + "9" * 5000 + "\n",      # past Python's limit for reading an integer
-        "id: a\nv: " + "[" * 500 + "]" * 500 + "\n",
         "id: a\nn: !!int abc\n",
         "id: a\nn: !!bool maybe\n",
         "id: a\nnote: x\x7fy\n",              # a control character PyYAML refuses to read
     ],
 )
 def test_a_value_pyyaml_cannot_build_is_a_parse_error(tmp_path, body):
-    """PyYAML raises ValueError, KeyError or RecursionError for these. Both
-    compilers report the file."""
+    """PyYAML raises ValueError or KeyError for these. Both compilers report
+    the file."""
     files = {"manifests/things.py": THINGS_PY}
     repo, old, new = mini_repo(tmp_path, files | {"things/a.yaml": body}, parent_files=files)
 
@@ -407,6 +411,33 @@ def test_an_identity_field_with_no_value_is_refused(tmp_path, body, state):
     assert f"field 'id' is {state} in the file" in error.detail
 
 
+@pytest.mark.parametrize(
+    "body, said",
+    [
+        ("id: a\nsize: 0x" + "f" * 4000 + "\n", "field 'size': integer <an integer of 16000 bits> does not fit"),
+        ("id: a\nsize: 0b" + "1" * 15000 + "\n", "field 'size': integer <an integer of 15000 bits> does not fit"),
+        ("id: a\n? 0x" + "f" * 4000 + "\n: 1\n", "field names must be strings, got <an integer of 16000 bits>"),
+        ("id: a\nsize: 0x1" + "0" * 20 + "\n", "field 'size': integer 1208925819614629174706176 does not fit"),
+    ],
+    ids=["hexadecimal", "binary", "as a field name", "short enough to print"],
+)
+def test_an_integer_too_long_to_print_is_a_parse_error(tmp_path, body, said):
+    """PyYAML reads a hexadecimal or binary integer of any length, and Python
+    refuses to print one of more than 4,300 digits. Writing the error message
+    raised ValueError."""
+    files = {"manifests/things.py": THINGS_PY, "things/a.yaml": "id: a\n"}
+    repo, old, new = mini_repo(tmp_path, files | {"things/a.yaml": body}, parent_files=files)
+
+    error = single_error(repo, new)
+    (planned,) = compile_errors(
+        compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
+    )
+
+    assert error == planned
+    assert error.code == "PARSE_ERROR"
+    assert said in error.detail
+
+
 def test_the_largest_64_bit_integers_are_accepted(tmp_path):
     repo, _, head = mini_repo(
         tmp_path,
@@ -515,6 +546,285 @@ def test_data_reads_as_empty_for_a_file_that_is_not_a_mapping():
     assert FileContext("a.yaml", "id: a\ntags: [x]\n").data() == {"id": "a", "tags": ["x"]}
 
 
+# --- how large a data file may be (§1.3) --------------------------------------
+
+
+def merged(levels: int) -> str:
+    """`id: d` and one field per merge level, each level inside the last. The
+    merge keys flatten to plain fields, so the file is a node at any depth
+    that can be read."""
+    opened = "".join(
+        f"{{f{level}: {level}, <<: "
+        for level in range(1, levels)
+    )
+
+    return f"id: d\n<<: {opened}{{f{levels}: {levels}}}" + "}" * (levels - 1) + "\n"
+
+
+def nested_lists(path: str, depth: int) -> str:
+    """A data file whose `v` field holds `depth` lists, one inside the other."""
+    lists = "[" * depth + "]" * depth
+
+    if path.endswith(".json"):
+        return f'{{"id": "a", "v": {lists}}}'
+
+    return f"id: a\nv: {lists}\n"
+
+
+def merge_bomb(levels: int) -> str:
+    """A mapping that merges the one before it twice, `levels` times over."""
+    lines = ["id: a", "a0: &a0 {k: 0}"]
+    lines += [
+        f"a{level}: &a{level} {{<<: [*a{level - 1}, *a{level - 1}]}}"
+        for level in range(1, levels + 1)
+    ]
+
+    return "\n".join(lines) + "\n"
+
+
+def alias_bomb(levels: int) -> str:
+    """A list that holds the one before it twice, `levels` times over, as the
+    value of the identity field."""
+    lines = ["a0: &a0 [x, x]"]
+    lines += [
+        f"a{level}: &a{level} [*a{level - 1}, *a{level - 1}]"
+        for level in range(1, levels + 1)
+    ]
+
+    return "\n".join(lines) + f"\nid: *a{levels}\n"
+
+
+def at_depth(frames: int, call):
+    """Run `call` from `frames` more Python frames down the stack."""
+    if frames == 0:
+        return call()
+
+    return at_depth(frames - 1, call)
+
+
+def reading(repo, ref) -> object:
+    """What a rebuild makes of the commit: its nodes' fields, or its errors."""
+    try:
+        snapshot = materialize(repo, ref)
+    except CompileFailed as failed:
+        return [
+            (error.code, error.subject, error.detail)
+            for error in failed.errors
+        ]
+
+    return {
+        key: dict(node.props)
+        for key, node in snapshot.nodes.items()
+    }
+
+
+TOO_DEEP = f"nested more than {MAX_NESTING} levels deep"
+
+
+@pytest.mark.parametrize("levels", [MAX_NESTING - 1, MAX_NESTING, 300, 490])
+def test_every_compile_judges_nesting_by_the_same_fixed_limit(
+    tmp_path,
+    levels,
+):
+    """The top-level mapping is one level, so `MAX_NESTING - 1` merge levels
+    are the most a file can hold. PyYAML reads nesting by recursion, and the
+    rebuild, the incremental compile and the full refresh reach it at
+    different stack depths: without a fixed limit a file near Python's own
+    limit was a node in one and a PARSE_ERROR in another."""
+    rules = {"manifests/things.py": THINGS_PY}
+    files = rules | {"things/d.yaml": merged(levels)}
+    added, old, new = mini_repo(tmp_path / "added", files, parent_files=rules)
+    refreshed, was, now = mini_repo(
+        tmp_path / "refreshed",
+        files,
+        parent_files={"manifests/things.py": THINGS_PY + "# reworded\n"},
+    )
+
+    rebuilt = reading(added, new)
+    incremental = compile_errors(compile_pair(added, old, new))
+    full_refresh = compile_errors(compile_pair(refreshed, was, now))
+
+    if levels < MAX_NESTING:
+        fields = {"id": "d"} | {
+            f"f{level}": level
+            for level in range(1, levels + 1)
+        }
+
+        assert rebuilt == {"d": fields}
+        assert incremental == full_refresh == []
+    else:
+        assert rebuilt == [("PARSE_ERROR", "things/d.yaml", TOO_DEEP)]
+        assert [error.detail for error in incremental] == [TOO_DEEP]
+        assert [error.detail for error in full_refresh] == [TOO_DEEP]
+
+
+@pytest.mark.parametrize("levels", [MAX_NESTING - 1, MAX_NESTING, 300])
+def test_what_a_file_reads_as_does_not_depend_on_the_callers_stack(
+    tmp_path,
+    levels,
+):
+    repo, _, head = mini_repo(
+        tmp_path,
+        {"manifests/things.py": THINGS_PY, "things/d.yaml": merged(levels)},
+    )
+
+    assert at_depth(400, lambda: reading(repo, head)) == reading(repo, head)
+
+
+def test_a_file_read_with_almost_no_stack_left_is_too_deep_to_read():
+    """The nesting limit keeps PyYAML far from Python's recursion limit. A
+    caller that has used the stack up itself is still given the reason."""
+    text = "a: " + "[" * 90 + "]" * 90 + "\n"
+    depth = len(inspect.stack())
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(depth + 60)
+
+    try:
+        parsed = _parse("things/a.yaml", text)
+    finally:
+        sys.setrecursionlimit(limit)
+
+    assert parsed.problem == "nested too deeply to read"
+    assert _parse("things/a.yaml", text).problem is None
+
+
+@pytest.mark.parametrize("path", ["things/a.yaml", "things/a.json"])
+def test_yaml_and_json_share_the_nesting_limit(tmp_path, path):
+    def refusal(depth: int) -> str:
+        repo, _, head = mini_repo(
+            tmp_path / str(depth),
+            {"manifests/things.py": THINGS_PY, path: nested_lists(path, depth)},
+        )
+        error = single_error(repo, head)
+
+        assert (error.code, error.subject) == ("PARSE_ERROR", path)
+
+        return error.detail
+
+    assert "scalars only" in refusal(MAX_NESTING - 1)
+    assert refusal(MAX_NESTING) == TOO_DEEP
+    assert refusal(200_000) == TOO_DEEP
+
+
+def test_nesting_is_measured_through_aliases():
+    """Each list holds the one before it, so the last is as deep as the file
+    is long while no line of the file nests more than two levels."""
+    from graphstage import FileContext
+
+    def chain(lists: int) -> str:
+        lines = ["a0: &a0 [x]"]
+        lines += [
+            f"a{n}: &a{n} [*a{n - 1}]"
+            for n in range(1, lists)
+        ]
+
+        return "\n".join(lines) + "\n"
+
+    assert len(FileContext("notes/n.yaml", chain(MAX_NESTING - 1)).data()) == MAX_NESTING - 1
+    assert FileContext("notes/n.yaml", chain(MAX_NESTING)).data() == {}
+
+
+@pytest.mark.parametrize("bomb", [merge_bomb, alias_bomb])
+def test_a_file_whose_aliases_expand_past_the_size_limit_is_a_parse_error(
+    tmp_path,
+    bomb,
+):
+    """Twenty lines of aliases name a million values. Flattening the merge
+    keys, or printing the identity field, doubled the work with every line."""
+    rules = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(tmp_path, rules | {"things/a.yaml": bomb(20)}, parent_files=rules)
+
+    error = single_error(repo, new)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert error.detail == (
+        f"holds more than {MAX_VALUES:,} keys and values, "
+        "counting each alias as a copy of the value it names"
+    )
+    assert compile_errors(compile_pair(repo, old, new)) == [error]
+
+
+def test_a_predicate_reads_an_oversized_file_it_does_not_claim_as_empty(
+    tmp_path,
+):
+    from graphstage import FileContext
+
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": BY_CONTENT_PY,
+            "things/a.yaml": "id: a\n",
+            "notes/scratch.yaml": merge_bomb(20),
+        },
+    )
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+    assert FileContext("notes/scratch.yaml", merge_bomb(20)).data() == {}
+
+
+@pytest.mark.parametrize(
+    "body, alias",
+    [
+        ("id: a\nloop: &loop [*loop]\n", "loop"),
+        ("&me {id: a, self: *me}\n", "me"),
+        ("&me {id: a, <<: *me}\n", "me"),
+        ("id: a\nouter: &outer {inner: [1, *outer]}\n", "outer"),
+    ],
+    ids=["a list in itself", "the file in a field", "the file merged into itself", "two levels down"],
+)
+def test_an_alias_inside_the_value_it_names_is_a_parse_error(
+    tmp_path,
+    body,
+    alias,
+):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
+
+    error = single_error(repo, head)
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert error.detail == f"alias *{alias} sits inside the value it names"
+
+
+@pytest.mark.parametrize(
+    "path, body",
+    [
+        ("things/a.yaml", "id: a\nb: 1\nc: 2\n"),
+        ("things/a.json", '{"id": "a", "b": 1, "c": 2}'),
+    ],
+)
+def test_keys_values_and_collections_all_count_toward_the_size_limit(
+    tmp_path,
+    monkeypatch,
+    path,
+    body,
+):
+    """One mapping, three keys and three values make seven."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
+
+    monkeypatch.setattr("graphstage.manifest.MAX_VALUES", 7)
+
+    assert set(materialize(repo, head).nodes) == {"a"}
+
+    monkeypatch.setattr("graphstage.manifest.MAX_VALUES", 6)
+
+    assert single_error(repo, head).detail.startswith("holds more than 6 keys and values")
+
+
+def test_an_alias_counts_as_a_copy_of_the_value_it_names(monkeypatch):
+    """The mapping, two keys, a list of three and its copy make eleven."""
+    from graphstage import FileContext
+
+    text = "a: &a [1, 2, 3]\nb: *a\n"
+
+    monkeypatch.setattr("graphstage.manifest.MAX_VALUES", 11)
+
+    assert FileContext("notes/n.yaml", text).data() == {"a": [1, 2, 3], "b": [1, 2, 3]}
+
+    monkeypatch.setattr("graphstage.manifest.MAX_VALUES", 10)
+
+    assert FileContext("notes/n.yaml", text).data() == {}
+
+
 # --- loud refusals: MANIFEST_LOAD_ERROR (§2) ----------------------------------
 
 
@@ -586,6 +896,29 @@ def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
         ("MANIFEST_LOAD_ERROR", "manifests/things.py")
     ]
     assert state_ops(cs) == []
+
+
+def test_a_predicate_that_raises_names_the_same_file_in_a_plan_and_a_rebuild(
+    tmp_path,
+):
+    """Two files make matches() raise, and the error names one of them: the
+    first in the tree, whichever of the two the change added."""
+    source = THINGS_PY.replace(
+        'return ctx.path.startswith("things/")',
+        'return ctx.data()["kind"] == "thing"',
+    )
+    parent = {
+        "manifests/things.py": source,
+        "things/a.yaml": "id: a\nkind: thing\n",
+        "things/m.yaml": "id: m\nkind: thing\n",
+    }
+    files = parent | {"things/a.yaml": "id: a\n", "things/z.yaml": "id: z\n"}
+    repo, old, new = mini_repo(tmp_path, files, parent_files=parent)
+
+    error = single_error(repo, new)
+
+    assert error.detail == "things.Things.matches() raised KeyError: 'kind' (while reading things/a.yaml)"
+    assert compile_errors(compile_pair(repo, old, new)) == [error]
 
 
 def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(
@@ -782,6 +1115,8 @@ class Everything(NodeManifest):
         ".archive/old.yaml",
         "things/Mary Ann.json",
         "things/v1.2/part-7.yaml",
+        "things/.yaml",
+        ".json",
     ],
 )
 def test_a_path_reference_resolves_whatever_the_path_is_made_of(
@@ -886,3 +1221,90 @@ def test_empty_delta_compiles_to_an_empty_changeset(fixture_repo):
     prev = materialize(fixture_repo.repo, ref)
     assert git_delta(fixture_repo.repo, ref, ref) == []
     assert compile_delta(prev, fixture_repo.repo, ref, ref, []) == []
+
+
+# --- field names, merge keys, rule arguments and record equality --------------
+
+@pytest.mark.parametrize(
+    "body, name",
+    [
+        ("id: a\n1: one\n", "1"),
+        ("id: a\n2.5: ratio\n", "2.5"),
+        ("id: a\ntrue: flag\n", "True"),
+        ("id: a\n~: nothing\n", "None"),
+        ("id: a\n2024-01-01: day\n", "datetime.date(2024, 1, 1)"),
+    ],
+)
+def test_a_field_name_that_is_not_a_string_is_a_parse_error(
+    tmp_path,
+    body,
+    name,
+):
+    """YAML reads these keys as a number, a boolean, a null and a date."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert (error.code, error.subject) == ("PARSE_ERROR", "things/a.yaml")
+    assert error.detail == f"field names must be strings, got {name}"
+
+
+def test_a_yaml_merge_key_gives_its_fields_to_the_node(tmp_path):
+    """`<<` is YAML's merge key. Its fields become the file's own, and the
+    key itself is no field."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": THINGS_PY,
+            "things/a.yaml": "id: a\n<<: {size: 3, colour: red}\n",
+        },
+    )
+
+    assert materialize(repo, head).nodes["a"].props == {"id": "a", "size": 3, "colour": "red"}
+
+
+COMPOSE = """\
+defaults: &defaults
+  restart: always
+web:
+  <<: *defaults
+  image: nginx
+worker:
+  <<: *defaults
+  <<: {image: worker}
+"""
+
+
+def test_data_reads_a_file_that_uses_anchors_and_merge_keys():
+    """A content predicate sees every YAML file in the repository, a
+    Compose file included."""
+    data = FileContext("docker-compose.yml", COMPOSE).data()
+
+    assert data["web"] == {"restart": "always", "image": "nginx"}
+    assert set(data) == {"defaults", "web", "worker"}
+
+
+@pytest.mark.parametrize("name", ["field", "type", "target"])
+def test_an_edge_rule_needs_a_field_a_type_and_a_target(name):
+    arguments = {"field": "team", "type": "MEMBER_OF", "target": "teams"} | {name: ""}
+
+    with pytest.raises(ValueError, match=f"EdgeRule: {name} must be a non-empty string, got ''"):
+        EdgeRule(**arguments)
+
+
+def test_records_are_equal_only_with_the_same_labels_and_the_same_fields():
+    """Snapshot equality is the oracle, and it compares records with this."""
+    record = NodeRecord(frozenset({"Thing"}), {"x": 1})
+
+    assert record == NodeRecord({"Thing"}, {"x": 1})
+    assert record != NodeRecord(frozenset({"Thing", "Extra"}), {"x": 1})
+    assert record != NodeRecord(frozenset(), {"x": 1})
+    assert record != NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2})
+    assert NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2}) != record
+    assert record != NodeRecord(frozenset({"Thing"}), {})
+    assert NodeRecord(frozenset({"Thing"}), {}) != record
+    assert Snapshot({"a": record}) != Snapshot({"a": NodeRecord(frozenset({"Other"}), {"x": 1})})
+    assert Snapshot({"a": record}) != Snapshot({"a": NodeRecord(frozenset({"Thing"}), {"x": 1, "y": 2})})
