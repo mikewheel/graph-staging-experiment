@@ -116,6 +116,8 @@ pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-
 gse plan <from> <to> --repo path/to/data-repository
 ```
 
+[AGENTS.md](AGENTS.md) is the whole procedure for building a graph from a new repository, written for a coding agent to follow unattended.
+
 The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
 
 ### Recipes
@@ -164,3 +166,4 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | [notebooks/](notebooks/README.md) | A notebook on the diff records git produces |
 | [docs/](docs/README.md) | The docs site: tutorial, glossary, API reference and diagrams |
 | [SPEC.md](SPEC.md) | The reference for what the compiler accepts and produces |
+| [AGENTS.md](AGENTS.md) | How a coding agent builds a knowledge graph with graphstage |

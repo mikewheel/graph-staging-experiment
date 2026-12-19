@@ -38,6 +38,7 @@ markdown files, listed by name so that no other file joins the site.
 root_doc = "docs/index"
 include_patterns = [
     "README.md",
+    "AGENTS.md",
     "SPEC.md",
     "graphstage/README.md",
     "tests/README.md",
