@@ -1,18 +1,18 @@
-"""Internal exceptions, and the two public failure carriers.
+"""The exceptions the package raises. Each derives from `GraphStageError`.
 
-The IR carries compile problems in-band as `CompileError` annotation ops
-(SPEC §4) — a changeset with one present is a valid value, just unappliable.
-Exceptions exist for the callers that cannot return a changeset:
+`compile_delta` reports a problem with the repository as a `CompileError` op
+inside the changeset (SPEC §4). The callers that cannot return a changeset
+raise instead:
 
-- `materialize` returns a Snapshot or nothing, so a tree that cannot compile
-  raises `CompileFailed`, carrying the same CompileError ops the incremental
-  path would have put in-band.
-- `apply_changeset` and the database apply path refuse unappliable plans by
-  raising `PlanUnappliable`.
+- `materialize` returns a Snapshot, so a commit that does not compile raises
+  `CompileFailed`, which carries the CompileError ops `compile_delta` would
+  have returned.
+- `apply_changeset` and the database apply raise `PlanUnappliable` for a
+  plan that holds an error.
 
-Everything else here is plumbing between compile stages: raised where the
-problem is discovered, caught where there is enough context to build the
-CompileError op the spec requires.
+`DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
+problem from the code that finds it to the code that can name the file and
+build the CompileError op.
 """
 
 from __future__ import annotations
@@ -24,13 +24,12 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 class GraphStageError(Exception):
-    """Base class for everything this library raises on purpose."""
+    """Base class of every exception the package raises."""
 
 
 class DataFileError(GraphStageError):
-    """A candidate data file violates the input discipline (SPEC §1.3):
-    unparseable, non-mapping top level, non-scalar values, non-string field
-    names, or the reserved `_key` field. Becomes CompileError PARSE_ERROR."""
+    """A data file that a manifest matches breaks the input rules
+    (SPEC §1.3). Reported as a PARSE_ERROR."""
 
     def __init__(self, path: str, detail: str):
         super().__init__(f"{path}: {detail}")
@@ -39,17 +38,18 @@ class DataFileError(GraphStageError):
 
 
 class MissingIdentityFieldError(GraphStageError):
-    """FieldIdentity's field is absent from the file. Becomes CompileError
-    MISSING_IDENTITY_FIELD once the compile loop adds file/manifest context."""
+    """The field of a FieldIdentity is absent from the file, or blank.
+    Reported as a MISSING_IDENTITY_FIELD naming the file and the manifest."""
 
-    def __init__(self, field: str):
-        super().__init__(f"identity field {field!r} is absent")
+    def __init__(self, field: str, state: str = "absent"):
+        super().__init__(f"identity field {field!r} is {state}")
         self.field = field
+        self.state = state
 
 
 class ManifestLoadError(GraphStageError):
     """A manifest module failed to load, declared something invalid, or
-    raised while evaluating a file. Becomes CompileError MANIFEST_LOAD_ERROR."""
+    raised while evaluating a file. Reported as a MANIFEST_LOAD_ERROR."""
 
     def __init__(self, path: str, detail: str):
         super().__init__(f"{path}: {detail}")
@@ -58,42 +58,55 @@ class ManifestLoadError(GraphStageError):
 
 
 class CompileFailed(GraphStageError):
-    """Raised by `materialize` when the tree cannot compile. Carries the same
-    CompileError ops the incremental path reports in-band."""
+    """Raised by `materialize` for a commit that does not compile. Carries
+    the CompileError ops `compile_delta` returns for the same commit."""
 
     def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(f"{e.code}({e.subject})" for e in errors) or "unknown"
+        detail = "; ".join(
+            f"{e.code}({e.subject})"
+            for e in errors
+        ) or "unknown"
         super().__init__(f"compile failed: {detail}")
         self.errors = tuple(errors)
 
 
 class PlanUnappliable(GraphStageError):
-    """A changeset containing CompileError ops was offered for application.
-    Any present -> the plan physically must not fire (SPEC §4/§7)."""
+    """A changeset that holds a CompileError op was offered for application
+    (SPEC §3.6, §7)."""
 
     def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(f"{e.code}({e.subject})" for e in errors) or "unknown"
+        detail = "; ".join(
+            f"{e.code}({e.subject})"
+            for e in errors
+        ) or "unknown"
         super().__init__(f"plan is unappliable: {detail}")
         self.errors = tuple(errors)
 
 
 class EmitError(GraphStageError):
-    """Emit refused to interpolate an unsafe identifier into Cypher text.
-    Emit is the dumbest code in the repo — if this fires, the bug is upstream."""
+    """A label or relationship type cannot be written safely into Cypher
+    text. The compiler produces no such name, so this is raised for ops built
+    by hand."""
 
 
 class StalePlanError(GraphStageError):
-    """The compare-and-swap on (:_StagingMeta {applied_ref}) did not update
-    exactly one row: the ledger moved since this plan was compiled (SPEC §7)."""
+    """The ledger is not at the plan's from_ref: the graph moved since this
+    plan was compiled (SPEC §7)."""
 
 
 class LedgerError(GraphStageError):
-    """The (:_StagingMeta) singleton is missing, duplicated, or already
-    present when `apply --init` expected a cold start."""
+    """The ledger node is missing or duplicated, or `apply --init` found a
+    database that already has one."""
 
 
 class UnknownRefError(GraphStageError):
     """A git ref given to the compiler names no commit in the repository."""
+
+
+class MissingObjectError(GraphStageError):
+    """A git object the compile needs is not in the repository's object
+    store, as in a partial clone. The compiler reads what is on disk and
+    does not fetch."""
 
 
 class PlanFormatError(GraphStageError, ValueError):
@@ -103,3 +116,8 @@ class PlanFormatError(GraphStageError, ValueError):
 class ApplyError(GraphStageError):
     """The database refused a statement while a plan was being applied. The
     transaction rolled back, so the graph and the ledger are unchanged."""
+
+
+class ApplyInterrupted(GraphStageError):
+    """An apply was asked to stop before its commit. The transaction rolled
+    back, so the graph and the ledger are unchanged."""

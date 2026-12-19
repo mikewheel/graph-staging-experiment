@@ -14,9 +14,12 @@ from graphstage import (
     AddLabel,
     CreateNode,
     DeleteNode,
+    Snapshot,
     build_init_plan,
+    compile_delta,
     compile_errors,
     compile_warnings,
+    git_delta,
     pending_edges,
     state_ops,
 )
@@ -189,7 +192,10 @@ def test_full_refresh_reports_open_obligations(tmp_path):
 
     cs = compile_and_check(repo, old, new)
 
-    assert [(p.src_key, p.type, p.dst_key_ref) for p in pending_edges(cs)] == [
+    assert [
+        (p.src_key, p.type, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ] == [
         ("bob", "MEMBER_OF", "mna")
     ]
 
@@ -207,7 +213,10 @@ def test_cold_start_plan_reports_open_obligations(tmp_path):
     plan = build_init_plan(repo, head)
 
     assert plan.from_ref is None
-    assert [(p.src_key, p.type, p.dst_key_ref) for p in pending_edges(plan.changeset)] == [
+    assert [
+        (p.src_key, p.type, p.dst_key_ref)
+        for p in pending_edges(plan.changeset)
+    ] == [
         ("bob", "MEMBER_OF", "mna")
     ]
 
@@ -408,7 +417,9 @@ def test_a_rename_alone_keeps_field_keyed_nodes(tmp_path):
     assert compile_and_check(repo, old, new) == []
 
 
-def test_an_identity_change_is_refused_when_the_files_are_renamed_with_it(tmp_path):
+def test_an_identity_change_is_refused_when_the_files_are_renamed_with_it(
+    tmp_path,
+):
     """The folder is renamed and the identity moves from id to email in one
     commit. Each file is followed to its new path, where the old strategy
     would have kept its key."""
@@ -432,8 +443,16 @@ def test_renaming_path_keyed_files_deletes_and_creates_their_nodes(tmp_path):
     cs = compile_and_check(repo, old, new)
 
     assert compile_errors(cs) == [] and compile_warnings(cs) == []
-    assert sorted(op.key for op in state_ops(cs) if isinstance(op, DeleteNode)) == sorted(STAFF_BEFORE)
-    assert sorted(op.key for op in state_ops(cs) if isinstance(op, CreateNode)) == sorted(STAFF_AFTER)
+    assert sorted(
+        op.key
+        for op in state_ops(cs)
+        if isinstance(op, DeleteNode)
+    ) == sorted(STAFF_BEFORE)
+    assert sorted(
+        op.key
+        for op in state_ops(cs)
+        if isinstance(op, CreateNode)
+    ) == sorted(STAFF_AFTER)
 
 
 def test_a_refusal_names_the_modules_that_changed(tmp_path):
@@ -474,3 +493,39 @@ def test_a_refusal_for_a_changed_key_function_says_so(tmp_path):
     assert error.detail.startswith(
         "FieldIdentity(\"id\") gives a new key to 1 existing file(s): things/a.yaml: 'thing-a' -> 't-a'."
     )
+
+
+def test_a_refusal_counts_the_files_it_does_not_list(tmp_path):
+    people = {
+        f"people/{name}.yaml": f"id: {name}\nemail: {name}@acme\n"
+        for name in ("ada", "bo", "cy", "di", "ed")
+    }
+    parent = {"manifests/people.py": claimed(IN_FOLDER)} | people
+    child = parent | {"manifests/people.py": claimed(IN_FOLDER, key="email")}
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = reidentification_errors(compile_pair(repo, old, new))
+
+    assert "5 existing file(s)" in error.detail
+    assert "people/cy.yaml: 'cy' -> 'cy@acme' (and 2 more)." in error.detail
+    assert "people/di.yaml" not in error.detail
+
+
+def test_a_rules_change_plans_from_a_state_the_old_tree_does_not_explain(
+    tmp_path,
+):
+    """The old commit does not compile, so the caller's previous state came
+    from somewhere else. The plan is the difference to the new tree."""
+    parent = {
+        "manifests/things.py": THINGS.replace("{gate}", ""),
+        "things/a.yaml": "id: [unclosed\n",
+    }
+    child = {
+        "manifests/things.py": THINGS.replace("{gate}", "") + "\n# reviewed\n",
+        "things/a.yaml": "id: a\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_delta(Snapshot.empty(), repo, old, new, git_delta(repo, old, new))
+
+    assert cs == [CreateNode("a", frozenset({"Thing"}), {"id": "a"})]

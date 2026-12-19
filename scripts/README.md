@@ -1,35 +1,26 @@
-# scripts — small hands-on entry points
+# scripts
 
-Two runnable programs for poking at the project's raw materials. Both add
-the repo root to their own import path, so they run directly inside the
-container.
+Two programs to run by hand. Each puts the repository root on its import path, so it runs from a checkout without an install.
 
-## `hello_diffdelta.py` — see what the compiler sees
+| Script | Run | What it does |
+|---|---|---|
+| `hello_diffdelta.py` | `just hello` | Builds the demo repository and prints what git reports for each of its commits |
+| `check_neo4j.py` | `just check-neo4j` | Checks that the database named in `.env` can be reached |
 
-```bash
-make hello        # or: python scripts/hello_diffdelta.py
-```
-
-Builds the demo repository and prints, for every commit, the raw diff
-records git hands the compiler — then, where it differs, the same diff
-after rename detection. It's the fastest way to *see* the boundary where
-graphstage's work begins: the commit that completes bob's deferred edge
-never mentions bob; a rename is a delete plus an add until you ask
-otherwise; and four very different stories (a name edit, an identity edit,
-an edge repoint, a label change) are all just "one modified file" to git.
-
-Also the designated first debugging target: `make debug
-FILE=scripts/hello_diffdelta.py`, or the "Hello DiffDelta" launch
-configuration in a Dev Container. Put a breakpoint in its delta loop and
-step.
-
-## `check_neo4j.py` — prove the database is reachable
+## `hello_diffdelta.py`
 
 ```bash
-make check-neo4j
+just hello        # or: python scripts/hello_diffdelta.py
 ```
 
-Reads your `.env`, applies the inside-Docker host rewrite (`localhost` →
-`host.docker.internal`), connects, and runs two read-only queries. Prints a
-troubleshooting checklist on failure and exits nonzero; writes nothing,
-ever.
+Builds the demo repository at `fixtures/people-and-teams` and prints, for every commit, the raw diff records that the compiler starts from. Where git's rename detection would change them, it prints that version too. The compiler reads the raw records, in which a rename is a delete and an add.
+
+`just debug` starts this script under debugpy and waits for VS Code to attach on port 5678.
+
+## `check_neo4j.py`
+
+```bash
+just check-neo4j  # or: python scripts/check_neo4j.py
+```
+
+Reads the database settings from the repository's `.env`, connects, runs `RETURN 1` and counts the nodes. It writes nothing. When the connection fails it prints a checklist and exits with status 1. Inside the dev container a `localhost` address is rewritten to `host.docker.internal`, as it is for `gse apply`.

@@ -1,64 +1,43 @@
 # graphstage
 
-**Keep your graph data as plain text files in a git repository. Let git
-history drive your graph database.**
+graphstage keeps a graph database in step with a git repository of data files. Each YAML or JSON file is a node, Python classes committed beside the files say what the files mean, and the difference between two commits compiles to a plan that is applied to Neo4j in one transaction.
 
-You edit small YAML files — one file, one node. Python classes committed
-alongside them say what the files mean: what kind of node, what its identity
-is, which fields point at other nodes. When you commit, `graphstage`
-compiles the git diff into a reviewable **plan** — the exact database
-changes, in openCypher — and applies it in one transaction, guarded so a
-stale plan can never fire:
+![Data files and manifests in a git repository are compiled into a plan, which is applied to Neo4j in one transaction](diagrams/overview.svg)
 
-```
-YAML data + Python rules, in git ──git diff──▶ compile ──▶ plan.json ──▶ apply ──▶ Neo4j
-```
-
-Nobody writes migration scripts, every change is reviewable like a diff, and
-`git log` is the audit trail — for the schema too. Behind it all sits one
-checkable promise, enforced after every commit of the test story: updating
-the graph incrementally must give *exactly* the same result as rebuilding it
-from scratch.
-
-**New here?** Read the {doc}`overview </README>`, then do the
-{doc}`tutorial </docs/tutorial>` — twenty minutes, real commands, real
-output. The {doc}`glossary </docs/glossary>` is the vocabulary on one page.
+| To | Read |
+|---|---|
+| Install it and run it | [Overview and setup](../README.md) |
+| See it work on a small repository | [Tutorial](tutorial.md) |
+| Build a graph from a new repository, as a coding agent | [Agent guide](../AGENTS.md) |
+| Look up a rule, an error or a limit | [Reference](../SPEC.md) |
+| Look up a term | [Glossary](glossary.md) |
+| Read the code | [The package](../graphstage/README.md), [API reference](api/index.md) |
+| Run or add tests | [Tests](../tests/README.md) |
+| Rebuild the demo repository, the golden plans or the diagrams | [Tools](../tools/README.md) |
+| Build the site | [Docs site](README.md) |
 
 ```{toctree}
+:hidden:
 :maxdepth: 1
-:caption: Start here
+:caption: Use
 
-Overview </README>
-Tutorial </docs/tutorial>
-Setup & installation </SETUP>
-Glossary </docs/glossary>
+Overview and setup <../README>
+Tutorial <tutorial>
+Agent guide <../AGENTS>
+Reference <../SPEC>
+Glossary <glossary>
 ```
 
 ```{toctree}
+:hidden:
 :maxdepth: 1
-:caption: Design
+:caption: Code
 
-Architecture </ARCHITECTURE>
-api/index
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: The design documents
-
-SPEC v2 </SPEC>
-Manifest & interface spec </git-graph-manifest-spec>
-The fixture story </git-graph-fixture-v2>
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Repository guide
-
-The library </graphstage/README>
-How the testing works </tests/README>
-Tools </tools/README>
-Scripts </scripts/README>
-Notebooks </notebooks/README>
-Maintaining these docs </docs/README>
+The package <../graphstage/README>
+API reference <api/index>
+Tests <../tests/README>
+Tools <../tools/README>
+Scripts <../scripts/README>
+Notebooks <../notebooks/README>
+Docs site <README>
 ```

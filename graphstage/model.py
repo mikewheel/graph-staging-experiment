@@ -1,10 +1,10 @@
-"""The state model. (SPEC §1 — these definitions are normative.)
+"""The state model (SPEC §1).
 
-One global key namespace. PathIdentity keys are tree-unique by construction;
-FieldIdentity keys are author-managed. Same key from multiple manifests on the
-SAME file = one node, stacked labels (fixture D1). Same key from DIFFERENT
-files = CompileError DUPLICATE_KEY (fixture B4). If you want namespacing,
-prefix your ids.
+Keys share one namespace. PathIdentity keys are unique because paths are, and
+FieldIdentity keys are the author's to keep unique. One key from several
+manifests on the same file is one node with every label. One key from two
+files is a DUPLICATE_KEY error. A prefix on the ids of a dataset gives it a
+namespace of its own.
 """
 
 from __future__ import annotations
@@ -29,21 +29,24 @@ def same_scalar(a: Scalar, b: Scalar) -> bool:
 
 def same_props(a: dict[str, Scalar], b: dict[str, Scalar]) -> bool:
     """Whether two property maps hold the same fields with the same typed values."""
-    return a.keys() == b.keys() and all(same_scalar(a[name], b[name]) for name in a)
+    return a.keys() == b.keys() and all(
+        same_scalar(a[name], b[name])
+        for name in a
+    )
 
 
 @dataclass(frozen=True)
 class NodeRecord:
-    """Everything the graph knows about one node.
+    """What the graph holds about one node.
 
-    `labels` are adjectives, not tattoos: derived on every compile from manifest
-    predicates over file content, so they appear and vanish as content changes
-    (fixture D1/D2). Never treat a label as identity — the key is identity.
+    `labels` are computed on every compile from the manifests that match the
+    file, so a node gains and loses labels as its file changes. The key
+    identifies the node.
 
-    `props` is the totality of the file's fields, INCLUDING reference fields like
-    `team` or `mentor`. Edges are derived views over these props; retaining the
-    raw datum is what lets pending/reverse indexes be recomputed from state alone
-    (SPEC §1.2) and keeps the author's file the honest record. Scalars only in v0.
+    `props` holds every top-level field of the file, including the fields
+    that hold references, such as `team` or `mentor`. Edges are derived from
+    these values, which is why open obligations can be computed from the
+    state alone (SPEC §1.2). Values are scalars.
     """
 
     labels: frozenset[str]
@@ -63,19 +66,16 @@ class NodeRecord:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One complete photograph of the graph implied by one git tree.
+    """The graph that one commit implies.
 
-    Two producers, one type: `materialize(repo, ref)` builds it by full compile
-    (the ORACLE, and the full-refresh/cold-start path), and
-    `apply_changeset(prev, cs)` builds it by advancing the previous photograph
-    (the incremental path under test). Every correctness claim in this project
-    reduces to equality between the two — that is the headline invariant (SPEC §8).
+    Two functions produce one: `materialize(repo, ref)` builds it from
+    nothing, and `apply_changeset(prev, changeset)` advances the snapshot of
+    an earlier commit. The tests check that the two agree (SPEC §8).
 
-    Contains only graph truth: nodes and edges. Pending obligations and
-    unresolved reference candidates are DERIVED views (SPEC §1.2), never stored,
-    so state can never drift from its own bookkeeping.
+    A snapshot holds nodes and edges. Open obligations and unresolved path
+    references are computed from the properties when needed (SPEC §1.2).
 
-    Frozen: snapshots are values. To change one, compile and apply a changeset.
+    Snapshots are frozen values. `apply_changeset` returns a new one.
     """
 
     nodes: dict[Key, NodeRecord] = field(default_factory=dict)

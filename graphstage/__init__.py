@@ -1,13 +1,15 @@
-"""graphstage — compile git history of YAML data files, interpreted by Python
-strategy manifests, into reviewable, oracle-verified openCypher migration
-plans. Terraform's plan/apply discipline; git as the state file; the full
-rebuild as the oracle.
+"""graphstage compiles the git history of a repository of data files into
+plans that keep a graph database in step with it.
 
-The thesis (SPEC v2): identity is a declared policy, labels are derived
-adjectives, edges are views over data — and every incremental shortcut is
-proven against a from-scratch rebuild after every commit:
+Each YAML or JSON file is a node. Manifests, Python classes committed under
+`manifests/`, give the files their labels, keys and edges. The change between
+two commits compiles to a list of ops, and a plan applies them to Neo4j in
+one transaction.
 
-    apply_changeset(state_{n-1}, compile_delta(...)) == materialize(repo, ref_n)
+`compile_delta` is checked against `materialize`, which builds the graph of a
+commit from nothing. For every pair of commits::
+
+    apply_changeset(prev, compile_delta(prev, repo, old, new, delta)) == materialize(repo, new)
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from .compile import apply_changeset, compile_delta, diff_snapshots, materialize
 from .emit import Statement, emit, emit_op
 from .errors import (
     ApplyError,
+    ApplyInterrupted,
     CompileFailed,
     DataFileError,
     EmitError,
@@ -23,6 +26,7 @@ from .errors import (
     LedgerError,
     ManifestLoadError,
     MissingIdentityFieldError,
+    MissingObjectError,
     PlanFormatError,
     PlanUnappliable,
     StalePlanError,
@@ -71,19 +75,21 @@ from .plan import (
     describe_op,
     plan_from_json,
     plan_to_json,
+    render_cold_start,
     render_plan,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "AddLabel", "AnnotationOp", "ApplyError", "Changeset", "CompileError",
-    "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
+    "AddLabel", "AnnotationOp", "ApplyError", "ApplyInterrupted", "Changeset",
+    "CompileError", "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
     "DEFAULT_IDENTITY", "DataFileError", "DeleteEdge", "DeleteNode", "Edge",
     "EdgeRule", "EmitError", "FieldIdentity", "FileContext", "GitDelta",
     "GraphStageError", "IdentityStrategy", "Key", "LedgerError",
     "LoadedManifest", "ManifestLoadError", "MissingIdentityFieldError",
-    "NodeManifest", "NodeRecord", "Op", "PathIdentity", "PendingEdge", "Plan",
+    "MissingObjectError", "NodeManifest", "NodeRecord", "Op", "PathIdentity",
+    "PendingEdge", "Plan",
     "PlanFormatError", "PlanUnappliable", "RemoveLabel", "Scalar", "SetProps",
     "Snapshot", "StalePlanError", "StateOp", "Statement", "TreeView",
     "UnknownRefError", "apply_changeset", "build_init_plan", "build_plan",
@@ -91,5 +97,6 @@ __all__ = [
     "describe_op", "diff_snapshots", "emit", "emit_op", "git_delta",
     "load_manifests", "materialize", "op_from_dict", "op_to_dict",
     "order_state_ops", "pending_edges", "phase_of", "plan_from_json",
-    "plan_to_json", "render_plan", "resolve_commit", "state_ops",
+    "plan_to_json", "render_cold_start", "render_plan", "resolve_commit",
+    "state_ops",
 ]

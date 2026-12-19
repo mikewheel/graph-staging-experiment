@@ -1,6 +1,6 @@
 {
   // Launch configs work best inside the Dev Container ("Reopen in Container").
-  // The last one ("Attach to Docker") is for the make-debug route from outside.
+  // The last one ("Attach to Docker") is for the `just debug` route from outside.
   "version": "0.2.0",
   "configurations": [
     {
@@ -20,7 +20,7 @@
       "justMyCode": false
     },
     {
-      "name": "Pytest: green diff suite",
+      "name": "Pytest: git diff tests",
       "type": "debugpy",
       "request": "launch",
       "module": "pytest",
@@ -29,7 +29,7 @@
       "justMyCode": false
     },
     {
-      "name": "Pytest: red compiler contract",
+      "name": "Pytest: compiler tests",
       "type": "debugpy",
       "request": "launch",
       "module": "pytest",

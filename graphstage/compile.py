@@ -1,25 +1,31 @@
-"""The compilers and the state fold. (SPEC §3 — signatures are normative.)
+"""The two compilers and the functions that relate them (SPEC §3).
 
-Layout of this module:
+- `materialize` builds the graph of one commit from nothing.
+- `compile_delta` compiles the change between two commits into ops, given the
+  graph at the first. A diff that touches `manifests/` is compiled by
+  building the target commit whole and comparing it with that graph.
+- `apply_changeset` applies a changeset to a snapshot, and `diff_snapshots`
+  returns the ops that turn one snapshot into another.
 
-- FileFacts + _facts_for: what ONE data file contributes — matched manifests,
-  stacked labels, unanimous key, props. Pure function of (manifests,
-  FileContext); every compile mode goes through it.
-- _EdgeResolver + _resolve_edges: SPEC §1.1 — declared rules resolve keys
-  (label-gated), auto-hydration resolves path-like strings (existence-gated
-  against the tree, target key via identity resolution on the target's own
-  FileContext).
-- materialize: THE ORACLE and the full-refresh/cold-start compiler. Full walk.
-- compile_delta: THE SYSTEM UNDER TEST — keyed reconciliation of the delta
-  files, plus the derived views (SPEC §1.2): every untouched file's desired
-  edge set recomputed against the effective view and diffed against prev.
-- apply_changeset / diff_snapshots: the pure fold and the keyed differ.
+Both compilers are built from:
+
+- `FileFacts` and `_facts_for`: what one data file contributes, which is its
+  matching manifests, labels, key and properties.
+- `_EdgeResolver` and `_resolve_edges`: reference resolution (SPEC §1.1). A
+  declared rule resolves a key to a node that carries a label of the target
+  dataset. A path reference resolves to the node of the file at that path.
+
+In incremental mode `compile_delta` reconciles the files of the diff by key,
+then resolves the references of every file of the target commit (SPEC §1.2),
+so a file outside the diff gains or loses an edge when its target arrives or
+leaves.
 """
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Collection, Iterable
 
 import pygit2
 
@@ -31,14 +37,14 @@ from .errors import (
     PlanUnappliable,
 )
 from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
-from .loader import LoadedManifest, load_manifests
+from .loader import RAISED_BY_RULES, LoadedManifest, load_manifests
 from .manifest import (
     DEFAULT_IDENTITY,
-    PATH_REF_RE,
     FileContext,
     TreeQuery,
     canon,
     file_props,
+    is_path_reference,
     same_answers,
     tree_queries,
 )
@@ -57,6 +63,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
 )
+from .text import failure, printable, shown
 
 
 # --- per-file evaluation ------------------------------------------------------
@@ -83,6 +90,7 @@ class FileFacts:
                 if lm.manifest.identity is not None
             }
         )
+
         return " = ".join(described) if described else DEFAULT_IDENTITY.describe()
 
 
@@ -106,7 +114,7 @@ def _manifest_failure(
     manifest module, since that is where the fix goes."""
     return ManifestLoadError(
         f"{MANIFEST_DIR}{lm.dataset}.py",
-        f"{lm.qualname}.{what} {problem} (while reading {ctx.path})",
+        f"{lm.qualname}.{what} {problem} (while reading {printable(ctx.path)})",
     )
 
 
@@ -120,8 +128,23 @@ def _matching(
     for lm in manifests:
         try:
             accepted = lm.manifest.matches(ctx)
-        except Exception as exc:
-            raise _manifest_failure(lm, "matches()", f"raised {type(exc).__name__}: {exc}", ctx) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "matches()", f"raised {failure(exc)}", ctx) from exc
+
+        if not isinstance(accepted, bool):
+            """
+            A predicate with no `return` matches nothing, and an `async def`
+            one returns a coroutine, which is true for every file.
+            """
+            if inspect.iscoroutine(accepted):
+                accepted.close()
+
+            raise _manifest_failure(
+                lm,
+                "matches()",
+                f"returned {shown(accepted)}, and it must return True or False",
+                ctx,
+            )
 
         if accepted:
             matched.append(lm)
@@ -129,7 +152,10 @@ def _matching(
     return tuple(matched)
 
 
-def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileFacts | None:
+def _facts_for(
+    manifests: tuple[LoadedManifest, ...],
+    ctx: FileContext,
+) -> FileFacts | None:
     """Evaluate every manifest against one file. None = matches nothing
     (silently ignored, SPEC §1.3). Raises _FactProblem for PARSE_ERROR,
     MISSING_IDENTITY_FIELD, IDENTITY_CONFLICT, and ManifestLoadError when
@@ -164,16 +190,19 @@ def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileF
                     "MISSING_IDENTITY_FIELD",
                     ctx.path,
                     f"{lm.qualname} proposes {strategy.describe()}, "
-                    f"but field {exc.field!r} is absent from the file",
+                    f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
-        except Exception as exc:
-            raise _manifest_failure(
-                lm, "identity.key()", f"raised {type(exc).__name__}: {exc}", ctx
-            ) from exc
+        except RAISED_BY_RULES as exc:
+            raise _manifest_failure(lm, "identity.key()", f"raised {failure(exc)}", ctx) from exc
 
-        if not isinstance(key, str):
-            raise _manifest_failure(lm, "identity.key()", f"returned {key!r}, and a key is a string", ctx)
+        if not isinstance(key, str) or not key.strip():
+            raise _manifest_failure(
+                lm,
+                "identity.key()",
+                f"returned {shown(key)}, and a key is a string that is not blank",
+                ctx,
+            )
 
         proposals.append((lm, key))
 
@@ -216,9 +245,11 @@ class _EdgeResolver:
         self.manifests = manifests
         self.tree = tree
         self.dataset_labels: dict[str, frozenset[str]] = {}
+
         for lm in manifests:
             self.dataset_labels.setdefault(lm.dataset, frozenset())
             self.dataset_labels[lm.dataset] |= {lm.manifest.label}
+
         self._cache: dict[str, _Evaluated] = {}
 
     def evaluate(self, path: str) -> _Evaluated:
@@ -250,6 +281,7 @@ class _EdgeResolver:
         """Every EdgeRule.target must name a known dataset (a module under
         manifests/). A dangling target is a bug in the RULES."""
         errors = []
+
         for lm in self.manifests:
             for rule in lm.manifest.edges:
                 if rule.target not in self.dataset_labels:
@@ -261,6 +293,7 @@ class _EdgeResolver:
                             f"unknown dataset {rule.target!r} — no manifests/{rule.target}.py",
                         )
                     )
+
         return errors
 
 
@@ -269,6 +302,7 @@ def _resolve_edges(
     nodes_view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
     vacated: dict[str, Key] | None = None,
+    ungated: Collection[Key] = (),
 ) -> tuple[set[Edge], list[PendingEdge], list[CompileError]]:
     """The full outgoing edge set one node's props imply, against a view of
     the nodes that exist (prev state ∪ this changeset's creates).
@@ -276,23 +310,32 @@ def _resolve_edges(
     `vacated` maps the old paths of deleted nodes to their keys. `_dependents`
     passes it, with those nodes put back in the view, to ask which edges a
     node would still have if nothing had been deleted: a path that named a
-    deleted node resolves to that node again."""
+    deleted node resolves to that node again. `ungated` holds the keys a
+    declared rule reaches whatever their labels."""
     edges: set[Edge] = set()
     pending: list[PendingEdge] = []
     errors: list[CompileError] = []
 
-    # Declared rules: the field value is a KEY, gated on the target dataset's
-    # label — global keys must not cross-stitch types.
+    """
+    Declared rules: the field value is a key, and it resolves to a node only
+    when that node carries a label of the rule's target dataset.
+    """
     declared_fields: set[str] = set()
+
     for lm in facts.matched:
         for rule in lm.manifest.edges:
             declared_fields.add(rule.field)
+
             if rule.field not in facts.props:
                 continue
+
             target_key = str(facts.props[rule.field])
             target_labels = resolver.dataset_labels.get(rule.target, frozenset())
             target = nodes_view.get(target_key)
-            if target is not None and (target_labels & target.labels):
+
+            reached = target is not None and (target_labels & target.labels or target_key in ungated)
+
+            if reached:
                 edges.add((facts.key, rule.type, target_key))
             elif rule.on_missing == "defer":
                 pending.append(PendingEdge(facts.key, rule.type, target_key))
@@ -307,41 +350,72 @@ def _resolve_edges(
                     )
                 )
 
-    # Auto-hydration: the field value is a PATH-LIKE string. Resolves iff the
-    # path is a data file in the target tree AND that file is a node; the
-    # edge target key comes from identity resolution on THAT file.
-    # Unresolved -> inert prop, no obligation.
+    """
+    Auto-hydration: the field value is a path-like string. It resolves when
+    the path is a data file in the target tree and that file is a node, and
+    the edge target key comes from identity resolution on that file. A value
+    that does not resolve stays a plain prop and leaves no obligation.
+    """
     for field_name in sorted(facts.props):
         if field_name in declared_fields:
             continue
+
         value = facts.props[field_name]
-        if not isinstance(value, str) or not PATH_REF_RE.match(value):
+
+        if not isinstance(value, str) or not is_path_reference(value):
             continue
+
         rel = canon(field_name)
+
         if not rel:
             continue  # canon() cannot name an edge for this field; the prop stays inert
+
         target_key = (vacated or {}).get(value)
+
         if target_key is None:
             target_facts = resolver.facts_at(value)
             target_key = target_facts.key if target_facts is not None else None
+
         if target_key is not None and target_key in nodes_view:
             edges.add((facts.key, rel, target_key))
 
-    return edges, pending, errors
+    # Two manifests over one file can carry the same rule. Its obligation is reported once.
+    return edges, list(dict.fromkeys(pending)), list(dict.fromkeys(errors))
 
 
 def _sorted_errors(errors: list[CompileError]) -> list[CompileError]:
     return sorted(errors, key=lambda e: (e.code, e.subject, e.detail))
 
 
-def _duplicate_key(key: Key, claimants: Iterable[str]) -> CompileError:
-    """One global namespace: the same key from different files would merge
-    silently in a keyed dict, so it is an error instead (SPEC §0.1, B4)."""
-    return CompileError("DUPLICATE_KEY", key, f"two files, one key: {'; '.join(claimants)}")
+def _duplicate_key(key: Key, claimants: Iterable[FileFacts]) -> CompileError:
+    """Keys share one namespace, so two files that resolve to one key would
+    merge into one node. The compile fails instead (SPEC §1)."""
+    claims = [
+        f"{facts.path} (via {facts.identity_used()})"
+        for facts in sorted(claimants, key=lambda facts: facts.path)
+    ]
+
+    return CompileError(
+        "DUPLICATE_KEY",
+        key,
+        f"{len(claims)} files resolve to this key: {'; '.join(claims)}",
+    )
 
 
-def _claim(facts: FileFacts) -> str:
-    return f"{facts.path} (via {facts.identity_used()})"
+def _claimants(
+    resolver: _EdgeResolver,
+    data_paths: Iterable[str],
+    key: Key,
+) -> list[FileFacts]:
+    """Every file of the resolver's tree that resolves to `key`."""
+    return [
+        facts
+        for facts in (
+            resolver.facts_at(path)
+            for path in data_paths
+        )
+        if facts is not None and facts.key == key
+    ]
 
 
 # --- materialize: the oracle --------------------------------------------------
@@ -388,10 +462,10 @@ def _walk_tree(repo: pygit2.Repository, tree: TreeView) -> _TreeFacts:
     facts_by_key: dict[Key, FileFacts] = {}
 
     for key in sorted(claimants):
-        candidates = sorted(claimants[key], key=lambda f: f.path)
+        candidates = claimants[key]
 
         if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
+            errors.append(_duplicate_key(key, candidates))
         else:
             facts_by_key[key] = candidates[0]
 
@@ -424,17 +498,17 @@ def _walk_tree(repo: pygit2.Repository, tree: TreeView) -> _TreeFacts:
 
 
 def materialize(repo: pygit2.Repository, ref) -> Snapshot:
-    """THE ORACLE and the full-refresh/cold-start compiler. Full walk of the
-    tree: load manifests at ref; for each data file, evaluate predicates
-    (labels), resolve identity (unanimity), collect props; then resolve all
-    edges (SPEC §1.1). Pure: (repo, ref) fully determine the output.
+    """Build the graph of one commit from nothing: load the manifests at
+    `ref`, find the labels, key and properties of each data file, then
+    resolve every reference (SPEC §1.1). The repository and the commit fully
+    determine the result, which is what `compile_delta` is tested against.
 
-    Raises CompileFailed (carrying sorted CompileError ops) for a tree that
-    cannot compile: parse errors, identity conflicts, duplicate keys across
-    files, dangling refs under on_missing=fail, manifest load errors.
+    Raises CompileFailed, carrying sorted CompileError ops, for a commit that
+    does not compile: a manifest or a file is at fault, or else a reference
+    under on_missing="fail" has no target.
 
-    Pending obligations are a derived view, not graph truth, so the snapshot
-    does not carry them."""
+    Open obligations are derived from the properties, so the snapshot does
+    not carry them."""
     return _evaluate_tree(repo, TreeView(repo, ref)).snapshot
 
 
@@ -451,7 +525,12 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
     instead of shrugging."""
     from .order import order_state_ops  # local: order.py is a leaf over ops only
 
-    errors = tuple(op for op in cs if isinstance(op, CompileError))
+    errors = tuple(
+        op
+        for op in cs
+        if isinstance(op, CompileError)
+    )
+
     if errors:
         raise PlanUnappliable(errors)
 
@@ -463,42 +542,60 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
             case CreateNode(key=key, labels=labels, props=props):
                 if key in nodes:
                     raise ValueError(f"CreateNode: key already exists: {key!r}")
+
                 nodes[key] = NodeRecord(labels, dict(props))
             case SetProps(key=key, set=set_, unset=unset):
                 if key not in nodes:
                     raise ValueError(f"SetProps: no such node: {key!r}")
+
                 record = nodes[key]
                 props = dict(record.props) | dict(set_)
+
                 for name in unset:
                     if name not in props:
                         raise ValueError(f"SetProps: unset of absent prop {name!r} on {key!r}")
+
                     del props[name]
+
                 nodes[key] = NodeRecord(record.labels, props)
             case AddLabel(key=key, label=label):
                 record = nodes.get(key)
+
                 if record is None or label in record.labels:
                     raise ValueError(f"AddLabel: invalid {label!r} on {key!r}")
+
                 nodes[key] = NodeRecord(record.labels | {label}, record.props)
             case RemoveLabel(key=key, label=label):
                 record = nodes.get(key)
+
                 if record is None or label not in record.labels:
                     raise ValueError(f"RemoveLabel: invalid {label!r} on {key!r}")
+
                 nodes[key] = NodeRecord(record.labels - {label}, record.props)
             case CreateEdge(src_key=src, type=rel, dst_key=dst):
                 if src not in nodes or dst not in nodes:
                     raise ValueError(f"CreateEdge: missing endpoint: ({src!r})-[{rel}]->({dst!r})")
+
                 if (src, rel, dst) in edges:
                     raise ValueError(f"CreateEdge: duplicate edge ({src!r})-[{rel}]->({dst!r})")
+
                 edges.add((src, rel, dst))
             case DeleteEdge(src_key=src, type=rel, dst_key=dst):
                 if (src, rel, dst) not in edges:
                     raise ValueError(f"DeleteEdge: no such edge ({src!r})-[{rel}]->({dst!r})")
+
                 edges.remove((src, rel, dst))
             case DeleteNode(key=key):
                 if key not in nodes:
                     raise ValueError(f"DeleteNode: no such node: {key!r}")
+
                 del nodes[key]
-                dangling = sorted(e for e in edges if e[0] == key or e[2] == key)
+                dangling = sorted(
+                    e
+                    for e in edges
+                    if e[0] == key or e[2] == key
+                )
+
                 if dangling:
                     raise ValueError(f"DeleteNode: {key!r} leaves dangling edges: {dangling}")
 
@@ -509,22 +606,29 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
 
 
 def diff_snapshots(prev: Snapshot, new: Snapshot) -> list[Op]:
-    """The keyed differ (v1's two-snapshot diff, alive and well) — and the
-    constructive proof of IR completeness (SPEC §4): create B-only nodes, fix
-    overlap labels/props, create B-only edges, delete A-only edges, delete
-    A-only nodes. Emitted in that phase-friendly order, every loop sorted."""
+    """The ops that turn `prev` into `new`: create the nodes only `new` has,
+    update the labels and properties of the nodes both have, create the edges
+    only `new` has, delete the edges only `prev` has, then delete the nodes
+    only `prev` has. Every loop is sorted, so the result is the same on every
+    run."""
     ops: list[Op] = []
+
     for key in sorted(new.nodes.keys() - prev.nodes.keys()):
         record = new.nodes[key]
         ops.append(CreateNode(key, record.labels, record.props))
+
     for key in sorted(new.nodes.keys() & prev.nodes.keys()):
         ops.extend(_node_update_ops(key, prev.nodes[key], new.nodes[key].labels, new.nodes[key].props))
+
     for edge in sorted(new.edges - prev.edges):
         ops.append(CreateEdge(*edge))
+
     for edge in sorted(prev.edges - new.edges):
         ops.append(DeleteEdge(*edge))
+
     for key in sorted(prev.nodes.keys() - new.nodes.keys()):
         ops.append(DeleteNode(key))
+
     return ops
 
 
@@ -559,8 +663,14 @@ def _node_update_ops(
 def _edge_ops(desired: set[Edge], previous: set[Edge]) -> list[Op]:
     """The ops that turn one node's previous outgoing edges into the desired set."""
     return [
-        *(CreateEdge(*edge) for edge in sorted(desired - previous)),
-        *(DeleteEdge(*edge) for edge in sorted(previous - desired)),
+        *(
+            CreateEdge(*edge)
+            for edge in sorted(desired - previous)
+        ),
+        *(
+            DeleteEdge(*edge)
+            for edge in sorted(previous - desired)
+        ),
     ]
 
 
@@ -573,7 +683,10 @@ def _delete_policy(governing: tuple[LoadedManifest, ...]) -> str:
     if not governing:
         return "block"
 
-    blocks = any(lm.manifest.on_delete == "block" for lm in governing)
+    blocks = any(
+        lm.manifest.on_delete == "block"
+        for lm in governing
+    )
 
     return "block" if blocks else "cascade"
 
@@ -585,19 +698,31 @@ def _dependents(
     survivors: Iterable[FileFacts],
     view: dict[Key, NodeRecord],
     resolver: _EdgeResolver,
+    key_before: dict[str, Key],
+    *,
+    rules_changed: bool = False,
 ) -> dict[Key, set[Edge]]:
     """For each deleted key, the references that still hold it.
 
     `restored` holds the deleted nodes. Resolving a surviving file's edges
     with them put back shows which references the file still makes. Such a
     reference holds the deleted node when it continues an edge the node had:
-    its source had an edge into the node before, or its source is a new node
-    and a node deleted with the target had one, which is how a re-keyed or
-    renamed dependent arrives. The edge type is left out of the comparison,
-    since a rules change can rename it.
 
-    A source that was repointed in the same change holds nothing, and neither
-    does a reference first written in it. A reference to the path of a
+    - its source had an edge into the node before;
+    - its file's node had one under another key, the one `key_before` gives
+      for the file's path, which is how a dependent that takes a key already
+      in the graph arrives;
+    - a node that had one is deleted in the same change, which is how a
+      renamed dependent arrives.
+
+    The edge type is left out of the comparison, since a rules change can
+    rename it. After a rules change the labels are left out too for a file
+    whose node had the edge: the node put back may not carry the label the
+    new rules gate the reference on.
+
+    A source that was repointed in the same change holds nothing. Neither
+    does a reference first written in it, while every node that had an edge
+    into the deleted one is still there. A reference to the path of a
     re-keyed file holds the old node, so re-keying a node that others point
     at is a delete with dependents."""
     if not restored:
@@ -613,21 +738,39 @@ def _dependents(
     held: dict[Key, set[Edge]] = {}
 
     for facts in survivors:
-        still_wanted, _, _ = _resolve_edges(facts, with_deleted, resolver, vacated)
+        was = key_before.get(facts.path, facts.key)
+        had_an_edge_into = {
+            target
+            for target, sources in sources_before.items()
+            if facts.key in sources or was in sources
+        }
+        still_wanted, _, _ = _resolve_edges(
+            facts,
+            with_deleted,
+            resolver,
+            vacated,
+            ungated=had_an_edge_into if rules_changed else (),
+        )
 
         for edge in still_wanted:
-            source, _, target = edge
-            before = sources_before.get(target, set())
-            replaces_a_dependent = source not in prev.nodes and not before.isdisjoint(restored)
+            target = edge[2]
+            a_dependent_left = not sources_before.get(target, set()).isdisjoint(restored)
 
-            if source in before or replaces_a_dependent:
+            if target in had_an_edge_into or a_dependent_left:
                 held.setdefault(target, set()).add(edge)
 
     return held
 
 
-def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> CompileError:
-    listing = ", ".join(f"({s})-[{t}]->({d})" for s, t, d in sorted(dependents))
+def _blocked_delete(
+    key: Key,
+    path: str | None,
+    dependents: Iterable[Edge],
+) -> CompileError:
+    listing = ", ".join(
+        f"({s})-[{t}]->({d})"
+        for s, t, d in sorted(dependents)
+    )
     where = f"{path}: " if path else ""
 
     return CompileError(
@@ -637,42 +780,93 @@ def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> C
     )
 
 
-def _rekey_warning(path: str, old_key: Key, new_key: Key, edited: bool) -> CompileWarning:
-    """The warning for a file whose key moved. The tree is the cause when the
-    file's old content gets the new key in the new tree, and the file's own
-    edit otherwise."""
+def _rekey_warning(
+    path: str,
+    old_key: Key,
+    new_key: Key,
+    edited: bool,
+    *,
+    destroyed: bool,
+    created: bool,
+) -> CompileWarning:
+    """What moved a file's key, and what that does to the graph.
+
+    The tree is the cause when the file's old content gets the new key in the
+    new tree, and the file's own edit otherwise. The node under the old key is
+    destroyed unless another file takes that key in the same commit. The node
+    under the new key is created unless the key was already in the graph, as
+    when two files exchange keys."""
     cause = (
         "identity key edited in place"
         if edited
         else "identity key changed by a rule that reads the tree"
     )
+    old_node = (
+        f"the node keyed {old_key!r} is destroyed"
+        if destroyed
+        else f"another file takes over the node keyed {old_key!r}"
+    )
+
+    if not created:
+        new_node = f"this file takes over the node keyed {new_key!r}"
+    elif destroyed:
+        new_node = f"{new_key!r} created"
+    else:
+        new_node = f"{new_key!r} is created"
 
     return CompileWarning(
         "REIDENTIFICATION",
         path,
-        f"{cause}: {old_key!r} -> {new_key!r}; the node keyed {old_key!r} "
-        f"is destroyed and {new_key!r} created",
+        f"{cause}: {old_key!r} -> {new_key!r}; {old_node} and {new_node}",
     )
+
+
+def _no_rules_warning(
+    manifests: tuple[LoadedManifest, ...],
+) -> list[CompileWarning]:
+    """A commit that declares no manifest compiles to an empty graph. That is
+    what a misnamed rules folder looks like, so the plan says it."""
+    if manifests:
+        return []
+
+    return [
+        CompileWarning(
+            "NO_MANIFESTS",
+            MANIFEST_DIR.rstrip("/"),
+            "this commit declares no NodeManifest, so none of its files becomes a node",
+        )
+    ]
 
 
 # --- the incremental compiler -------------------------------------------------
 
 
 def compile_delta(
-    prev: Snapshot, repo: pygit2.Repository, old_ref, new_ref, delta: GitDelta
+    prev: Snapshot,
+    repo: pygit2.Repository,
+    old_ref,
+    new_ref,
+    delta: GitDelta,
 ) -> Changeset:
-    """THE SYSTEM UNDER TEST. Touches only delta files plus the derived views
-    (SPEC §1.2). Mode selection per SPEC §3.3: any path under manifests/ in
-    the delta (or a cold compile with no old ref) routes to full-refresh
-    mode; everything else compiles incrementally, with manifests loaded ONCE,
-    from new_ref — guaranteed identical at both refs in incremental mode.
+    """Compile the change from `old_ref` to `new_ref` into ops, given `prev`,
+    the graph at `old_ref` (SPEC §3.2).
 
-    Errors are reported in-band as CompileError ops. An erroring changeset
-    carries NO state ops: there is no partial plan to mis-apply."""
-    if not delta:
-        return []
+    A delta with a path under manifests/, or an `old_ref` of None, is
+    compiled in full-refresh mode (SPEC §3.3). Any other delta is compiled
+    incrementally with the manifests of `new_ref`, which are those of
+    `old_ref` too.
 
-    rules_changed = any(path.startswith(MANIFEST_DIR) for _, path in delta)
+    Errors are reported as CompileError ops, and a changeset with an error
+    carries no state ops. They come in the two rounds `materialize` has:
+    problems with a file or a manifest first, then, once those are fixed,
+    references and deletes.
+
+    A range that changes no file still compiles: it has no state ops, and
+    lists the obligations open at the target commit as any other plan does."""
+    rules_changed = any(
+        path.startswith(MANIFEST_DIR)
+        for _, path in delta
+    )
 
     try:
         if old_ref is None or rules_changed:
@@ -684,24 +878,24 @@ def compile_delta(
 
 
 def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
-    """SPEC §3.3: run the oracle at new_ref and let the keyed differ emit the
-    minimal delta. v0 refreshes the whole tree.
+    """SPEC §3.3: build the graph of `new_ref` whole and compare it with
+    `prev` by key.
 
-    A rules change gets the same scrutiny a data change gets in incremental
-    mode: a delete that on_delete=block forbids is refused, an in-place key
-    edit is warned about, and open obligations are reported. A rules change
-    that re-keys files which did not change is refused (F2): v0 does not
-    re-identify existing nodes."""
+    A rules change gets the checks a data change gets in incremental mode: a
+    delete that on_delete="block" forbids is refused, an in-place key edit is
+    warned about, and open obligations are reported. A rules change that
+    gives a new key to a file that did not change is refused (commit F2 of
+    the demo repository)."""
     try:
         new = _evaluate_tree(repo, TreeView(repo, new_ref))
     except CompileFailed as exc:
         return list(exc.errors)
 
     ops = diff_snapshots(prev, new.snapshot)
-    pending = list(new.pending)
+    notes = [*_no_rules_warning(new.manifests), *new.pending]
 
     if old_ref is None:
-        return [*ops, *pending]
+        return [*ops, *notes]
 
     old_tree = TreeView(repo, old_ref)
 
@@ -717,9 +911,9 @@ def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
         errors = _blocked_deletes_after_refresh(prev, old_facts, new, old_tree)
 
     if errors:
-        return [*_sorted_errors(errors), *warnings, *pending]
+        return [*_sorted_errors(errors), *warnings, *notes]
 
-    return [*ops, *warnings, *pending]
+    return [*ops, *warnings, *notes]
 
 
 def _rekeys_after_refresh(
@@ -745,20 +939,38 @@ def _rekeys_after_refresh(
         elif was.path == now.path:
             old_text = old_tree.read(was.path)
             by_the_tree = _key_under(new.manifests, was.path, old_text, new_tree) == now.key
-            warnings.append(_rekey_warning(was.path, was.key, now.key, edited=not by_the_tree))
+            warnings.append(
+                _rekey_warning(
+                    was.path,
+                    was.key,
+                    now.key,
+                    edited=not by_the_tree,
+                    destroyed=was.key not in new.facts,
+                    created=now.key not in old.facts,
+                )
+            )
 
     return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
 
-def _files_at_both_commits(old: _TreeFacts, new: _TreeFacts) -> list[tuple[FileFacts, FileFacts]]:
+def _files_at_both_commits(
+    old: _TreeFacts,
+    new: _TreeFacts,
+) -> list[tuple[FileFacts, FileFacts]]:
     """Each node file of the old tree with the same file in the new tree,
     sorted by old path.
 
     That is the file at the same path. A file whose path holds no node in the
     new tree is followed to a new path with the same content, so a rename
     does not hide a file from the re-key check."""
-    old_by_path = {facts.path: facts for facts in old.facts.values()}
-    new_by_path = {facts.path: facts for facts in new.facts.values()}
+    old_by_path = {
+        facts.path: facts
+        for facts in old.facts.values()
+    }
+    new_by_path = {
+        facts.path: facts
+        for facts in new.facts.values()
+    }
     arrived: dict[str | None, list[FileFacts]] = {}
 
     for path in sorted(new_by_path.keys() - old_by_path.keys()):
@@ -829,7 +1041,10 @@ def _key_under(
     return facts.key if facts is not None else None
 
 
-def _key_by_strategies(matched: tuple[LoadedManifest, ...], ctx: FileContext) -> Key | None:
+def _key_by_strategies(
+    matched: tuple[LoadedManifest, ...],
+    ctx: FileContext,
+) -> Key | None:
     """The key the identity strategies of these manifests give a file, whether
     or not their predicates accept it. None when they give no single key."""
     keys = set()
@@ -842,7 +1057,7 @@ def _key_by_strategies(matched: tuple[LoadedManifest, ...], ctx: FileContext) ->
 
         try:
             keys.add(strategy.key(ctx))
-        except Exception:
+        except RAISED_BY_RULES:
             return None
 
     if not keys:
@@ -883,7 +1098,7 @@ def _reidentification_errors(
                 "REIDENTIFICATION_UNSUPPORTED",
                 modules,
                 f"{change} {len(members)} existing file(s): {shown}{more}. Re-keying "
-                "existing nodes through a rules change is not supported in v0 (SPEC §3.3, §12).",
+                "existing nodes through a rules change is not supported (SPEC §3.3).",
             )
         )
 
@@ -927,12 +1142,19 @@ def _claiming(
     path: str,
     tree: TreeView,
 ) -> tuple[LoadedManifest, ...]:
-    """The manifests that accept a file of another commit's tree. Rules that
-    raise on such a file were not written for it, and do not claim it."""
-    try:
-        return _matching(manifests, FileContext(path, tree.read(path), tree=tree))
-    except ManifestLoadError:
-        return ()
+    """The manifests that accept a file of another commit's tree. A rule that
+    raises on such a file was not written for it and does not claim it. The
+    others are still asked."""
+    ctx = FileContext(path, tree.read(path), tree=tree)
+    claimed: list[LoadedManifest] = []
+
+    for lm in manifests:
+        try:
+            claimed.extend(_matching((lm,), ctx))
+        except ManifestLoadError:
+            continue
+
+    return tuple(claimed)
 
 
 def _blocked_deletes_after_refresh(
@@ -944,7 +1166,7 @@ def _blocked_deletes_after_refresh(
     """BLOCKED_DELETE for every node the refresh removes while a surviving
     node still refers to it and on_delete=block governs it.
 
-    The rules at the target commit decide (SPEC §4): they are run over the
+    The rules at the target commit decide (SPEC §3.5): they are run over the
     node's old file, and give both its policy and the labels a reference to
     it is gated on. A file none of them claims, or none of them can read,
     keeps the policy of the rules that last claimed it. It keeps its labels
@@ -978,7 +1200,20 @@ def _blocked_deletes_after_refresh(
         governing[key] = claimed or was.matched
         vacated[was.path] = key
 
-    held = _dependents(prev, restored, vacated, new.facts.values(), new.snapshot.nodes, new.resolver)
+    key_before = {
+        facts.path: key
+        for key, facts in old_facts.items()
+    }
+    held = _dependents(
+        prev,
+        restored,
+        vacated,
+        new.facts.values(),
+        new.snapshot.nodes,
+        new.resolver,
+        key_before,
+        rules_changed=True,
+    )
     errors = []
 
     for key in sorted(held):
@@ -1002,23 +1237,28 @@ def _moved_by_the_tree(
     A predicate that calls ctx.exists() or ctx.children() ties a file's
     labels, key and node-ness to paths outside the file. Rules are pure, so a
     file whose every query has the same answer in both trees evaluates the
-    same in both. The rest are compiled as if they had been modified."""
+    same in both. The rest are compiled as if they had been modified.
+
+    Every file of the new tree is evaluated here, in the order the rebuild
+    reads them, so a rule that raises is reported against the same file by
+    both."""
     moved = []
 
     for path in data_paths:
-        if path in delta_paths:
-            continue
-
         queries = resolver.evaluate(path).queries
 
-        if queries and not same_answers(queries, old_tree):
+        if path not in delta_paths and queries and not same_answers(queries, old_tree):
             moved.append(path)
 
     return moved
 
 
 def _compile_incremental(
-    prev: Snapshot, repo, old_ref, new_ref, delta: GitDelta
+    prev: Snapshot,
+    repo,
+    old_ref,
+    new_ref,
+    delta: GitDelta,
 ) -> Changeset:
     old_tree = TreeView(repo, old_ref)
     new_tree = TreeView(repo, new_ref)
@@ -1026,29 +1266,38 @@ def _compile_incremental(
 
     resolver = _EdgeResolver(manifests, new_tree)
     errors: list[CompileError] = list(resolver.rule_target_errors())
-    warnings: list[CompileWarning] = []
+    rekeyed: list[tuple[str, Key, Key, bool]] = []
     pending_out: list[PendingEdge] = []
 
     data_paths = new_tree.data_paths()
     delta_paths = {path for _, path in delta}
     moved = _moved_by_the_tree(resolver, old_tree, data_paths, delta_paths)
     entries = [
-        *((status, path) for status, path in sorted(delta) if is_data_path(path)),
+        *(
+            (status, path)
+            for status, path in sorted(delta)
+            if is_data_path(path)
+        ),
         *(("M", path) for path in moved),
     ]
 
-    # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
-    # For every M or D entry the OLD key comes from identity resolution on
-    # the file's OLD content; for A and M the NEW key comes from new content.
-    # Reconciling per KEY (not per path) is what makes B1 compile to nothing
-    # under FieldIdentity: the D and the A meet on the same key.
+    # --- reconciling the files of the delta by key (SPEC §3.2) ---------------
+
+    """
+    For every M or D entry the old key comes from identity resolution on the
+    file's old content, and for A and M the new key comes from the new
+    content. Entries are reconciled per key, which is what makes B1 compile
+    to nothing under FieldIdentity: the D and the A meet on the same key.
+    """
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
+    key_before: dict[str, Key] = {}  # the key each delta file's node had
 
     for status, path in entries:
         old_facts = new_facts = None
 
-        if status in ("M", "D"):
+        # A submodule at a data path is no data file, in either tree.
+        if status in ("M", "D") and old_tree.kind(path) != "submodule":
             old_text = old_tree.read(path)
 
             if old_text is None:
@@ -1067,6 +1316,7 @@ def _compile_incremental(
                     )
 
                 old_side[old_facts.key] = old_facts
+                key_before[path] = old_facts.key
 
         if status in ("A", "M"):
             evaluated = resolver.evaluate(path)
@@ -1080,39 +1330,57 @@ def _compile_incremental(
 
         if old_facts is not None and new_facts is not None and old_facts.key != new_facts.key:
             by_the_tree = _key_under(manifests, path, old_text, new_tree) == new_facts.key
-            warnings.append(
-                _rekey_warning(path, old_facts.key, new_facts.key, edited=not by_the_tree)
-            )
+            rekeyed.append((path, old_facts.key, new_facts.key, not by_the_tree))
 
     # --- duplicate keys (B4): the silent dict merge, made loud ---------------
     new_side: dict[Key, FileFacts] = {}
 
     for key in sorted(new_claimants):
-        candidates = sorted(new_claimants[key], key=lambda f: f.path)
+        candidates = new_claimants[key]
+        held_outside_the_delta = key in prev.nodes and key not in old_side
 
-        if len(candidates) > 1:
-            errors.append(_duplicate_key(key, (_claim(f) for f in candidates)))
-        elif key in prev.nodes and key not in old_side:
-            # Collides with a file NOT in this delta. Finding the other
-            # claimant costs one tree scan — error path only.
-            claimant = candidates[0]
-            others = [
-                _claim(other)
-                for other in (resolver.facts_at(path) for path in data_paths if path != claimant.path)
-                if other is not None and other.key == key
-            ]
-            errors.append(_duplicate_key(key, [_claim(claimant), *others]))
+        if len(candidates) > 1 or held_outside_the_delta:
+            # The error names every file of the tree with this key, as the rebuild does.
+            claimants = _claimants(resolver, data_paths, key)
+
+            if len(claimants) < 2:
+                raise ValueError(
+                    f"ledger drift: the previous state holds a node keyed {key!r} "
+                    "that no file of the old tree produces"
+                )
+
+            errors.append(_duplicate_key(key, claimants))
         else:
             new_side[key] = candidates[0]
 
+    """
+    File-level problems are reported on their own, as the rebuild reports
+    them. Carrying on would count a broken file's node as deleted and every
+    reference to it as dangling.
+    """
+    if errors:
+        return _sorted_errors(errors)
+
     arriving = set(new_side)
     deleted = set(old_side) - arriving
+    warnings = [
+        _rekey_warning(
+            path,
+            old_key,
+            new_key,
+            edited,
+            destroyed=old_key in deleted,
+            created=new_key not in prev.nodes,
+        )
+        for path, old_key, new_key, edited in rekeyed
+    ]
+    warnings.extend(_no_rules_warning(manifests))
 
     ops: list[Op] = []
 
     # --- node ops for arriving keys ------------------------------------------
-    # Old PROPS come from prev state — the ledger is authoritative — never
-    # from re-parsing the old blob.
+
+    # Old props come from prev state, which the ledger makes authoritative.
     for key in sorted(arriving):
         facts = new_side[key]
 
@@ -1122,8 +1390,11 @@ def _compile_incremental(
             ops.append(CreateNode(key, facts.labels, facts.props))
 
     # --- edge reconciliation (§1.1, §1.2) ------------------------------------
-    # The view a reference resolves against: prev state minus everything
-    # withdrawn, plus this changeset's creates and updates.
+
+    """
+    The view a reference resolves against: prev state minus everything
+    withdrawn, plus the creates and updates of this changeset.
+    """
     effective: dict[Key, NodeRecord] = dict(prev.nodes)
 
     for key in old_side:
@@ -1137,9 +1408,16 @@ def _compile_incremental(
     for edge in prev.edges:
         outgoing.setdefault(edge[0], set()).add(edge)
 
-    # The delete policy needs the facts of surviving nodes that had an edge
-    # into a deleted node, and of new nodes, which may replace one that had.
-    points_at_deleted = {edge[0] for edge in prev.edges if edge[2] in deleted}
+    """
+    The delete policy needs the facts of every file of the delta, which may
+    have written a reference in this change, and of the untouched files
+    whose node had an edge into a deleted node.
+    """
+    points_at_deleted = {
+        edge[0]
+        for edge in prev.edges
+        if edge[2] in deleted
+    }
     survivors: list[FileFacts] = []
 
     for key in sorted(arriving):
@@ -1148,9 +1426,7 @@ def _compile_incremental(
         errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, outgoing.get(key, set())))
-
-        if key in points_at_deleted or key not in prev.nodes:
-            survivors.append(facts)
+        survivors.append(facts)
 
     """
     The derived views (§1.2). A node whose file is outside the delta can gain
@@ -1158,7 +1434,9 @@ def _compile_incremental(
     vanished, re-keyed, or lost the gating label), or trip a fail policy.
     Labels do not identify the manifests that govern a node, so each untouched
     file is evaluated against the new tree and its whole outgoing edge set is
-    diffed against prev, the same as for an arriving node. That costs O(state)
+    diffed against prev, the same as for an arriving node. Its open
+    obligations are reported whether or not its edges changed, so a plan
+    lists every obligation open at the target commit. That costs O(state)
     per compile.
     """
     reconciled = delta_paths | set(moved)
@@ -1189,9 +1467,7 @@ def _compile_incremental(
         previous = outgoing.get(src_key, set())
         desired, node_pending, edge_errors = _resolve_edges(facts, effective, resolver)
 
-        if desired == previous:
-            continue  # the common case: nothing this delta did concerns this node
-
+        # A failing reference counts even when a second rule still yields the same edge.
         errors.extend(edge_errors)
         pending_out.extend(node_pending)
         ops.extend(_edge_ops(desired, previous))
@@ -1201,9 +1477,15 @@ def _compile_incremental(
     node was dropped above by its source, because the node is gone from the
     view. What is left is the node's own outgoing edges and the node.
     """
-    vacated = {old_side[key].path: key for key in deleted}
-    restored = {key: prev.nodes[key] for key in deleted}
-    held = _dependents(prev, restored, vacated, survivors, effective, resolver)
+    vacated = {
+        old_side[key].path: key
+        for key in deleted
+    }
+    restored = {
+        key: prev.nodes[key]
+        for key in deleted
+    }
+    held = _dependents(prev, restored, vacated, survivors, effective, resolver, key_before)
 
     for key in sorted(deleted):
         facts = old_side[key]
@@ -1212,7 +1494,10 @@ def _compile_incremental(
             errors.append(_blocked_delete(key, facts.path, held[key]))
             continue
 
-        ops.extend(DeleteEdge(*edge) for edge in sorted(outgoing.get(key, set())))
+        ops.extend(
+            DeleteEdge(*edge)
+            for edge in sorted(outgoing.get(key, set()))
+        )
         ops.append(DeleteNode(key))
 
     # --- assembly -------------------------------------------------------------

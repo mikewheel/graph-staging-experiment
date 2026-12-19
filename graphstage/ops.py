@@ -1,18 +1,17 @@
-"""The IR. (SPEC §4 — op names and shapes are normative.)
+"""The ops a changeset is made of (SPEC §4).
 
-Seven STATE ops — generators, one elementary move per degree of freedom:
-node existence x2, labels x2, props x1 bidirectional, edge existence x2.
-Three ANNOTATION ops — no state change, no Cypher: a visible deferred
-obligation, a loud warning, a blocking error.
+Seven state ops, each one elementary change: create or delete a node, add or
+remove a label, set and unset properties, create or delete an edge. Three
+annotations, which change nothing and have no Cypher: an open obligation, a
+warning and an error.
 
-Exclusivity (by construction, not enforcement): per key, a changeset contains
-exactly one of {CreateNode | DeleteNode | (SetProps/AddLabel/RemoveLabel as
-needed) | nothing}. Label ops are first-class (not props) because labels are
-derived adjectives with their own Cypher syntax, and fixture D1/D2 flip them
-independently of everything else.
+Per key a changeset holds a CreateNode, a DeleteNode, or any of SetProps,
+AddLabel and RemoveLabel. Labels have ops of their own because Cypher sets
+and removes them with a syntax of their own.
 
-Policies live in compile, not ops: `cascade` expands to explicit
-DeleteEdge+DeleteNode; `block` emits BLOCKED_DELETE listing dependent edges.
+The compiler applies the delete policies: `cascade` becomes explicit
+DeleteEdge and DeleteNode ops, and `block` becomes a BLOCKED_DELETE error
+that lists the edges holding the node.
 """
 
 from __future__ import annotations
@@ -47,9 +46,8 @@ class DeleteNode:
 
 @dataclass(frozen=True)
 class SetProps:
-    """Delta in BOTH directions (SPEC §0.1): `set` writes, `unset` removes.
-    Props-only cannot express fixture D2's field removal — the oracle
-    invariant fails without `unset`."""
+    """A change to a node's properties: `set` holds the values to write and
+    `unset` the names to remove."""
 
     key: Key
     set: dict[str, Scalar]
@@ -91,9 +89,9 @@ class DeleteEdge:
 
 @dataclass(frozen=True)
 class PendingEdge:
-    """A visible deferred obligation (fixture A2): a declared-rule reference
-    whose target does not exist yet, under on_missing="defer". Never silent;
-    never stored — the pending index is re-derived from state (SPEC §1.2)."""
+    """An open obligation: a declared reference under on_missing="defer"
+    whose target does not exist. Every plan lists it until the target
+    arrives, and it is computed from the properties each time (SPEC §1.2)."""
 
     src_key: Key
     type: str
@@ -103,7 +101,7 @@ class PendingEdge:
 @dataclass(frozen=True)
 class CompileWarning:
     """Loud but non-blocking (fixture B2). Codes: REIDENTIFICATION,
-    PENDING_BACKLOG."""
+    NO_MANIFESTS, PENDING_BACKLOG."""
 
     code: str
     subject: str
@@ -134,25 +132,43 @@ STATE_OP_TYPES = (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel, Creat
 
 
 def state_ops(cs: Changeset) -> list[StateOp]:
-    return [op for op in cs if isinstance(op, STATE_OP_TYPES)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, STATE_OP_TYPES)
+    ]
 
 
 def pending_edges(cs: Changeset) -> list[PendingEdge]:
-    return [op for op in cs if isinstance(op, PendingEdge)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, PendingEdge)
+    ]
 
 
 def compile_warnings(cs: Changeset) -> list[CompileWarning]:
-    return [op for op in cs if isinstance(op, CompileWarning)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, CompileWarning)
+    ]
 
 
 def compile_errors(cs: Changeset) -> list[CompileError]:
-    return [op for op in cs if isinstance(op, CompileError)]
+    return [
+        op
+        for op in cs
+        if isinstance(op, CompileError)
+    ]
 
 
 # --- serialization ------------------------------------------------------------
-# The wire shape of plan.json. Collections are sorted here, once, so every
-# serialized plan is byte-deterministic (SPEC §8: sort everything you
-# serialize; no dict/set iteration-order leakage).
+
+"""
+The wire shape of plan.json. Collections are sorted here, once, so that a
+plan always serializes to the same bytes (SPEC §8).
+"""
 
 
 def op_to_dict(op: Op) -> dict:
@@ -183,8 +199,68 @@ def op_to_dict(op: Op) -> dict:
             raise TypeError(f"not an op: {op!r}")
 
 
+def _is_text(value) -> bool:
+    return isinstance(value, str)
+
+
+def _is_names(value) -> bool:
+    return isinstance(value, (list, tuple, set, frozenset)) and all(
+        isinstance(name, str)
+        for name in value
+    )
+
+
+def _is_props(value) -> bool:
+    return isinstance(value, dict) and all(
+        isinstance(name, str) and isinstance(scalar, (str, int, float, bool))
+        for name, scalar in value.items()
+    )
+
+
+"""
+The fields of each op's wire form, each with the check its value must pass
+and the words for a value that fails it.
+"""
+_TEXT = (_is_text, "a string")
+_NAMES = (_is_names, "a list of strings")
+_PROPS = (_is_props, "an object of strings, numbers and booleans")
+_EDGE = {"src": _TEXT, "type": _TEXT, "dst": _TEXT}
+_ANNOTATION = {"code": _TEXT, "subject": _TEXT, "detail": _TEXT}
+
+_WIRE_FIELDS = {
+    "CreateNode": {"key": _TEXT, "labels": _NAMES, "props": _PROPS},
+    "DeleteNode": {"key": _TEXT},
+    "SetProps": {"key": _TEXT, "set": _PROPS, "unset": _NAMES},
+    "AddLabel": {"key": _TEXT, "label": _TEXT},
+    "RemoveLabel": {"key": _TEXT, "label": _TEXT},
+    "CreateEdge": _EDGE,
+    "DeleteEdge": _EDGE,
+    "PendingEdge": {"src": _TEXT, "type": _TEXT, "dst_ref": _TEXT},
+    "CompileWarning": _ANNOTATION,
+    "CompileError": _ANNOTATION,
+}
+
+
 def op_from_dict(d: dict) -> Op:
-    match d["op"]:
+    """The op that `op_to_dict` wrote as `d`. Raises ValueError for anything
+    else: an unknown op name, a missing field, or a field of the wrong type.
+
+    A string where a list belongs would otherwise be read letter by letter,
+    and a number or a list would reach the database as a key."""
+    name = d.get("op") if isinstance(d, dict) else None
+    fields = _WIRE_FIELDS.get(name) if isinstance(name, str) else None
+
+    if fields is None:
+        raise ValueError(f"unknown op: {_brief(d if name is None else name)}")
+
+    for field, (holds, wanted) in fields.items():
+        if field not in d:
+            raise ValueError(f"{name} has no {field!r}")
+
+        if not holds(d[field]):
+            raise ValueError(f"{name}.{field} must be {wanted}, not {_brief(d[field])}")
+
+    match name:
         case "CreateNode":
             return CreateNode(d["key"], frozenset(d["labels"]), dict(d["props"]))
         case "DeleteNode":
@@ -203,7 +279,12 @@ def op_from_dict(d: dict) -> Op:
             return PendingEdge(d["src"], d["type"], d["dst_ref"])
         case "CompileWarning":
             return CompileWarning(d["code"], d["subject"], d["detail"])
-        case "CompileError":
+        case _:
             return CompileError(d["code"], d["subject"], d["detail"])
-        case other:
-            raise ValueError(f"unknown op name: {other!r}")
+
+
+def _brief(value) -> str:
+    """A value as an error message shows it, cut to a readable length."""
+    text = repr(value)
+
+    return text if len(text) <= 60 else text[:57] + "..."

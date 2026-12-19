@@ -1,6 +1,6 @@
 # graphstage.order
 
-Five-phase design-time ordering.
+The five phases.
 
 ```{eval-rst}
 .. automodule:: graphstage.order

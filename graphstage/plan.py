@@ -1,15 +1,16 @@
-"""Plans: a compiled changeset, addressed by the refs that produced it.
+"""Plans: a changeset with the two commits it leads from and to.
 
-`gse plan <from> <to>` writes one of these as plan.json; `gse apply` replays
-it under the compare-and-swap ledger check (SPEC §7). Serialization is
-byte-deterministic (SPEC §8): ops in phase order, annotations sorted, every
-collection sorted, and the emitted Cypher text included — so a golden plan
-file pins the IR *and* the §6 harness contract at once.
+`gse plan <from> <to>` writes one as plan.json, and `gse apply` applies it
+if the ledger is still at its starting commit (SPEC §7). The JSON form is the
+same bytes on every run (SPEC §8): ops in phase order, annotations sorted,
+every collection sorted, with the Cypher text of each op included. A golden
+plan file therefore pins the ops and the emitted statements together.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 
 from .errors import CompileFailed, PlanFormatError
@@ -17,6 +18,8 @@ from .ops import (
     Changeset,
     CompileError,
     CompileWarning,
+    CreateEdge,
+    CreateNode,
     PendingEdge,
     compile_errors,
     compile_warnings,
@@ -25,6 +28,7 @@ from .ops import (
     pending_edges,
 )
 from .order import order_state_ops, phase_of
+from .text import visible, visible_block
 
 PLAN_FORMAT = 1
 
@@ -48,10 +52,10 @@ class Plan:
 
 
 def build_plan(repo, from_ref, to_ref) -> Plan:
-    """Compile the from->to range into a Plan. The previous state is
-    materialize(from_ref) — legitimate because the oracle invariant makes the
-    ledger state at a ref and the full rebuild of that ref the same value.
-    Multi-commit ranges are the production usage pattern (SPEC §8)."""
+    """Compile the range from `from_ref` to `to_ref` into a Plan. The
+    starting graph is `materialize(from_ref)`, which equals the graph a
+    database at that commit holds (SPEC §8). A range can span any number of
+    commits."""
     from .compile import compile_delta, materialize
     from .gitio import git_delta, resolve_commit
 
@@ -60,6 +64,7 @@ def build_plan(repo, from_ref, to_ref) -> Plan:
     prev = materialize(repo, from_commit)
     delta = git_delta(repo, from_commit, to_commit)
     changeset = compile_delta(prev, repo, from_commit, to_commit, delta)
+
     return Plan(str(from_commit.id), str(to_commit.id), changeset)
 
 
@@ -104,6 +109,7 @@ def plan_to_json(plan: Plan) -> str:
             for statement in emit(ordered)
         ],
     }
+
     return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
@@ -111,24 +117,52 @@ def plan_from_json(text: str) -> Plan:
     """Rebuild a Plan from its wire form. Statements are not read back —
     apply re-emits from the ops, and emission is deterministic, so the two
     are the same text by construction. Raises PlanFormatError for text that
-    is not a plan."""
+    is not a plan, including a plan with a field of the wrong type."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
         raise PlanFormatError(f"not JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise PlanFormatError("not a graphstage plan: its JSON is nested too deeply to read") from exc
 
     if not isinstance(payload, dict) or payload.get("graphstage_plan") != PLAN_FORMAT:
         raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {text[:80]!r}")
 
+    changeset: Changeset = []
+
     try:
-        changeset: Changeset = [op_from_dict(d) for d in payload["ops"]]
+        for section in ("ops", "warnings", "errors", "pending"):
+            if not isinstance(payload[section], list):
+                raise ValueError(f"{section!r} must be a list")
 
-        for section in ("warnings", "errors", "pending"):
-            changeset.extend(op_from_dict(d) for d in payload[section])
+            changeset.extend(
+                op_from_dict(d)
+                for d in payload[section]
+            )
 
-        return Plan(payload["from_ref"], payload["to_ref"], changeset)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise PlanFormatError(f"malformed plan: {type(exc).__name__}: {exc}") from exc
+        from_ref, to_ref = payload["from_ref"], payload["to_ref"]
+    except KeyError as exc:
+        raise PlanFormatError(f"malformed plan: it has no {exc.args[0]!r}") from exc
+    except ValueError as exc:
+        raise PlanFormatError(f"malformed plan: {exc}") from exc
+
+    """
+    Apply writes to_ref to the ledger as it stands, so a null there would
+    leave the ledger with no ref and no command able to move it.
+    """
+    if not _is_commit_id(to_ref):
+        raise PlanFormatError(f"malformed plan: 'to_ref' must be a full commit id, not {to_ref!r:.60}")
+
+    if from_ref is not None and not _is_commit_id(from_ref):
+        raise PlanFormatError(
+            f"malformed plan: 'from_ref' must be a full commit id or null, not {from_ref!r:.60}"
+        )
+
+    return Plan(from_ref, to_ref, changeset)
+
+
+def _is_commit_id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
 
 
 def describe_op(op) -> str:
@@ -143,65 +177,133 @@ def describe_op(op) -> str:
         SetProps,
     )
 
+    def names(collection) -> str:
+        return ", ".join(
+            visible(name)
+            for name in sorted(collection)
+        )
+
     match op:
         case CreateNode(key=key, labels=labels, props=props):
-            label_text = "".join(f":{label}" for label in sorted(labels))
-            return f"+ ({key} {label_text}) props: {', '.join(sorted(props))}"
+            label_text = "".join(
+                f":{visible(label)}"
+                for label in sorted(labels)
+            )
+
+            return f"+ ({visible(key)} {label_text}) props: {names(props)}"
         case SetProps(key=key, set=set_, unset=unset):
             parts = []
+
             if set_:
-                parts.append(f"set: {', '.join(sorted(set_))}")
+                parts.append(f"set: {names(set_)}")
+
             if unset:
-                parts.append(f"unset: {', '.join(sorted(unset))}")
-            return f"~ ({key}) {'; '.join(parts)}"
+                parts.append(f"unset: {names(unset)}")
+
+            return f"~ ({visible(key)}) {'; '.join(parts)}"
         case AddLabel(key=key, label=label):
-            return f"+ ({key}):{label}"
+            return f"+ ({visible(key)}):{visible(label)}"
         case RemoveLabel(key=key, label=label):
-            return f"- ({key}):{label}"
+            return f"- ({visible(key)}):{visible(label)}"
         case CreateEdge(src_key=src, type=rel, dst_key=dst):
-            return f"+ ({src})-[{rel}]->({dst})"
+            return f"+ ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
         case DeleteEdge(src_key=src, type=rel, dst_key=dst):
-            return f"- ({src})-[{rel}]->({dst})"
+            return f"- ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
         case DeleteNode(key=key):
-            return f"- ({key})"
+            return f"- ({visible(key)})"
         case _:
             return repr(op)
 
 
+def describe_annotation(
+    mark: str,
+    annotation: CompileWarning | CompileError,
+) -> str:
+    """A warning or an error as the line `gse plan` prints for it. A detail
+    of several lines keeps them, indented under the first."""
+    detail = visible_block(annotation.detail, "      ")
+
+    return f"{mark} {annotation.code} {visible(annotation.subject)}: {detail}"
+
+
 def render_plan(plan: Plan) -> str:
-    """The human-readable form `gse plan` prints: phases, annotations,
-    errors — reviewable like a diff."""
+    """The text `gse plan` prints: the ops by phase, then the open
+    obligations, the warnings, the errors and a summary line."""
     short_from = (plan.from_ref or "∅")[:7]
     lines = [f"Plan: {short_from} -> {plan.to_ref[:7]}"]
-
     ordered = order_state_ops(plan.changeset)
+
     if not ordered:
         lines.append("  (no state changes)")
+
     current_phase = None
+
     for op in ordered:
         if phase_of(op) != current_phase:
             current_phase = phase_of(op)
             lines.append(f"{PHASE_TITLES[current_phase]}:")
+
         lines.append(f"  {describe_op(op)}")
 
-    pending = pending_edges(plan.changeset)
+    lines.extend(_annotation_lines(plan.changeset))
+    lines.append(
+        f"Summary: {len(ordered)} op(s), {len(pending_edges(plan.changeset))} pending, "
+        f"{len(compile_warnings(plan.changeset))} warning(s), "
+        f"{len(compile_errors(plan.changeset))} error(s)"
+    )
+
+    return "\n".join(lines)
+
+
+def render_cold_start(plan: Plan) -> str:
+    """What `gse apply --init` prints once the graph is written: the open
+    obligations and the warnings, then how much was created."""
+    nodes = sum(
+        isinstance(op, CreateNode)
+        for op in plan.changeset
+    )
+    edges = sum(
+        isinstance(op, CreateEdge)
+        for op in plan.changeset
+    )
+
+    return "\n".join(
+        [
+            *_annotation_lines(plan.changeset),
+            f"ledger initialized at {plan.to_ref[:7]}; cold start applied: "
+            f"{nodes} node(s), {edges} edge(s)",
+        ]
+    )
+
+
+def _annotation_lines(changeset: Changeset) -> list[str]:
+    """A changeset's open obligations, warnings and errors, each group under
+    its heading."""
+    lines: list[str] = []
+    pending = pending_edges(changeset)
+    warnings = compile_warnings(changeset)
+    errors = compile_errors(changeset)
+
     if pending:
         lines.append("Pending obligations (visible, not applied):")
-        for p in pending:
-            lines.append(f"  ? ({p.src_key})-[{p.type}]->({p.dst_key_ref})  [target absent]")
-    warnings = compile_warnings(plan.changeset)
+        lines.extend(
+            f"  ? ({visible(p.src_key)})-[{visible(p.type)}]->({visible(p.dst_key_ref)})"
+            "  [unresolved]"
+            for p in pending
+        )
+
     if warnings:
         lines.append("Warnings:")
-        for w in warnings:
-            lines.append(f"  ! {w.code} {w.subject}: {w.detail}")
-    errors = compile_errors(plan.changeset)
+        lines.extend(
+            f"  {describe_annotation('!', warning)}"
+            for warning in warnings
+        )
+
     if errors:
         lines.append("Errors (plan is UNAPPLIABLE):")
-        for e in errors:
-            lines.append(f"  x {e.code} {e.subject}: {e.detail}")
+        lines.extend(
+            f"  {describe_annotation('x', error)}"
+            for error in errors
+        )
 
-    lines.append(
-        f"Summary: {len(ordered)} op(s), {len(pending)} pending, "
-        f"{len(warnings)} warning(s), {len(errors)} error(s)"
-    )
-    return "\n".join(lines)
+    return lines

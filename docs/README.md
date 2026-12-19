@@ -1,56 +1,51 @@
-# docs — the documentation site
+# docs
 
-A [Sphinx](https://www.sphinx-doc.org) site, in the Read the Docs style
-([Furo](https://pradyunsg.me/furo/) theme, markdown via
-[MyST](https://myst-parser.readthedocs.io)), that bundles everything:
-the overview, the tutorial, the glossary, the setup guide, the
-architecture, the normative specs, the per-folder READMEs, and an API
-reference generated from the code's own docstrings.
+The documentation site: a [Sphinx](https://www.sphinx-doc.org) build with the [Furo](https://pradyunsg.me/furo/) theme that reads markdown through [MyST](https://myst-parser.readthedocs.io).
 
-## The one unusual thing about it
+![Sphinx builds the site from the repository's markdown files and the package's docstrings, and GitHub Actions publishes it to GitHub Pages](diagrams/docs-site.svg)
 
-The Sphinx **source directory is the repository root**, with the
-configuration here in `docs/` (`sphinx-build -c docs . …`). That means the
-repo's markdown files *are* the site's pages: their relative links to each
-other become site navigation, and there is no copied prose to drift out of
-date. To change the site's content, **edit the markdown where it lives.**
-This folder only owns the landing page (`index.md`), the tutorial and
-glossary (site-only pages), the API stubs (`api/*.md`), and the theme
-configuration (`conf.py`).
-
-## Building locally
+## Build
 
 ```bash
-make docs                 # inside the dev workflow -> docs/_build/html/index.html
+just docs          # writes docs/_build/html/index.html
 ```
 
-or anywhere with the docs extra installed:
+Without the dev container:
 
 ```bash
 pip install -e ".[docs]"
 sphinx-build -b html -c docs . docs/_build/html
 ```
 
-## Deploying
+## Where a page comes from
 
-- **GitHub Pages** (recommended): `.github/workflows/docs.yml` builds and
-  deploys on every push to `main`. One-time setup: repository **Settings →
-  Pages → Build and deployment → Source: GitHub Actions**. The site then
-  lives at `https://<user>.github.io/<repo>/`. Any branch can be deployed
-  by hand from the Actions tab (**docs → Run workflow**).
-- **Read the Docs**: `.readthedocs.yaml` at the repo root runs the same
-  build via `build.commands`; import the repository at readthedocs.org and
-  it just builds.
+The Sphinx source directory is the repository root and the configuration is `docs/conf.py`. The repository's markdown files are the site's pages, and a relative link between two of them works on GitHub and on the site.
 
-## Maintaining
+| Page | Source |
+|---|---|
+| Landing page | `docs/index.md` |
+| Tutorial, glossary | `docs/tutorial.md`, `docs/glossary.md` |
+| Overview and setup | `README.md` |
+| Agent guide | `AGENTS.md` |
+| Reference | `SPEC.md` |
+| Folder guides | the `README.md` of `graphstage/`, `tests/`, `tools/`, `scripts/`, `notebooks/` and `docs/` |
+| API reference | `docs/api/*.md`, one stub per module, which autodoc fills from the docstrings |
+| Diagrams | `docs/diagrams/*.svg`, drawn by `tools/make_diagrams.py` |
 
-- **New markdown document?** Add its path to `include_patterns` in
-  `conf.py` and a line to the right `toctree` in `index.md`.
-- **New library module?** Add a stub under `api/` (copy any existing one)
-  and a line to `api/index.md`.
-- **Changed behavior with quoted terminal output?** The tutorial and
-  overview quote *real* output, reproducible because the demo repo builds
-  with fixed SHAs. If output changes shape, re-run the commands and paste
-  reality — never hand-edit a quoted snippet.
-- The API pages render whatever the docstrings say; keeping docstrings
-  honest in the source keeps the reference honest for free.
+`include_patterns` in `conf.py` names each markdown file outside `docs/` that joins the site. `docs/_extra/index.html` redirects the site root to `docs/index.html`.
+
+## Publish
+
+| Host | How |
+|---|---|
+| GitHub Pages | `.github/workflows/docs.yml` builds and deploys on every push to `main`, and on request from the Actions tab. It needs the repository setting Pages → Source set to "GitHub Actions". |
+| Read the Docs | `.readthedocs.yaml` runs the same build once the repository is imported at readthedocs.org. |
+
+## Change
+
+| To | Do |
+|---|---|
+| Add a markdown page | Add it to a `toctree` in `index.md`. A file outside `docs/` also goes in `include_patterns` in `conf.py`. |
+| Add a module to the API reference | Copy a stub under `api/` and add it to `api/index.md`. |
+| Change a diagram | Edit its function in `tools/make_diagrams.py`, run `just diagrams` and commit the SVG. |
+| Update quoted terminal output | Run the command against the demo repository and paste what it prints. The demo repository has the same commit ids on every machine. |

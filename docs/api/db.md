@@ -1,6 +1,6 @@
 # graphstage.db
 
-Neo4j settings, the CAS ledger, transactional apply.
+Neo4j settings, the ledger, apply and cold start.
 
 ```{eval-rst}
 .. automodule:: graphstage.db

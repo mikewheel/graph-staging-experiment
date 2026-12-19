@@ -1,25 +1,37 @@
-"""Manifest loading — from the git tree, never the working directory.
+"""Loading manifests from the commit being compiled (SPEC §2.4).
 
-This is load-bearing for fixture F1/F2 and the e2-block branch: the rules ARE
-part of the commit, so the compiler must read manifest code from the tree of
-the ref being compiled. Mechanics (SPEC §2): read blob text, exec into an
-isolated module namespace, collect NodeManifest subclasses. Discovery order is
-sorted paths, and the unanimity rule makes identity independent of order by
-construction.
+The rules are part of the commit, so the loader reads `manifests/**/*.py`
+from the git tree of the ref and ignores the working directory. Each file is
+run in a module namespace of its own, and the NodeManifest subclasses it
+defines are collected. Modules load in sorted path order. A file's key does
+not depend on that order, because all its manifests must agree on it.
 
-Security posture (SPEC §2): manifest code executes at compile time with the
-compiler's privileges. v0 is for single-author repos; run compiles inside the
-container. Multi-tenant hardening is roadmap, not a v0 promise.
+A manifest may import the standard library, graphstage and installed
+packages. A relative import is refused, and so is a module that Python would
+read from the repository's working directory.
+
+Manifest code runs at compile time with the privileges of the compiling
+process and no sandbox, so compile only repositories whose manifests are
+trusted.
 """
 
 from __future__ import annotations
 
+import builtins
+import os
+import site
+import sys
+import sysconfig
+import types
+from collections import Counter
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 
 import pygit2
 
 from .errors import ManifestLoadError
-from .gitio import TreeView
+from .gitio import MANIFEST_DIR, TreeView
 from .manifest import (
     IDENTIFIER_RE,
     EdgeRule,
@@ -27,6 +39,17 @@ from .manifest import (
     NodeManifest,
     PathIdentity,
 )
+from .text import failure, is_unicode, printable, shown
+
+
+# How error messages name what a tree holds at a path.
+_ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
+
+"""
+What manifest code can raise that the compiler reports as MANIFEST_LOAD_ERROR.
+`sys.exit()` in a manifest would otherwise end the compile with its status.
+"""
+RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 
 
 @dataclass(frozen=True)
@@ -34,8 +57,8 @@ class LoadedManifest:
     """One manifest class, instantiated, plus where it came from.
 
     `dataset` is the module stem (manifests/<dataset>.py) — the name EdgeRule
-    targets refer to. `qualname` ("<dataset>.<ClassName>") names the manifest
-    in error messages."""
+    targets refer to. `qualname` ("<dataset>.<name>") names the manifest in
+    error messages, by the module-level name the class is bound to."""
 
     dataset: str
     qualname: str
@@ -52,73 +75,373 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     """
     tree = ref if isinstance(ref, TreeView) else TreeView(repo, ref)
     loaded: list[LoadedManifest] = []
+    root = tree.kind(MANIFEST_DIR.rstrip("/"))
+    checkout = Path(repo.workdir).resolve() if repo.workdir else None
+
+    if root not in (None, "folder"):
+        """
+        Without this check the commit would compile as one with no rules,
+        and the plan would delete every node.
+        """
+        raise ManifestLoadError(
+            MANIFEST_DIR.rstrip("/"),
+            f"is {_ENTRY[root]} in this commit; rules are read from a folder of "
+            "regular files, and links and submodules are not followed",
+        )
+
     for path, source in tree.manifest_sources():
+        if not is_unicode(path):
+            raise ManifestLoadError(printable(path), "the file's name is not valid UTF-8")
+
+        if tree.kind(path) != "file":
+            raise ManifestLoadError(
+                path,
+                f"is {_ENTRY[tree.kind(path)]}; links and submodules are not followed",
+            )
+
+        if not is_unicode(source):
+            raise ManifestLoadError(path, "not valid UTF-8")
+
         stem = path.removeprefix("manifests/").removesuffix(".py")
         module_name = f"graphstage_manifests.{stem}"
-        namespace: dict = {"__name__": module_name}
-        try:
-            source.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise ManifestLoadError(path, "not valid UTF-8") from exc
 
         try:
-            code = compile(source, f"<{tree.sha[:7]}:{path}>", "exec")
-            exec(code, namespace)  # noqa: S102 — the whole design executes rules
-        except Exception as exc:
-            raise ManifestLoadError(path, f"{type(exc).__name__}: {exc}") from exc
+            run = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>", checkout)
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, failure(exc)) from exc
 
-        classes = [
-            obj
-            for obj in namespace.values()
-            if isinstance(obj, type)
-            and issubclass(obj, NodeManifest)
-            and obj is not NodeManifest
-            and obj.__module__ == module_name
-        ]
+        classes = _manifest_classes(path, run)
+
         if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
-        for cls in classes:  # definition order — dicts preserve it
+
+        for name, cls in classes.items():
             loaded.append(
                 LoadedManifest(
                     dataset=stem,
-                    qualname=f"{stem}.{cls.__name__}",
-                    manifest=_validated(path, cls),
+                    qualname=f"{stem}.{name}",
+                    manifest=_validated(path, name, cls),
                 )
             )
+
     return tuple(loaded)
 
 
-def _validated(path: str, cls: type[NodeManifest]) -> NodeManifest:
-    name = cls.__name__
+@dataclass
+class _ModuleRun:
+    """What running one manifest module left behind."""
 
-    label = getattr(cls, "label", None)
-    if not isinstance(label, str) or not IDENTIFIER_RE.match(label):
+    namespace: dict
+    built: list[type]  # made by the module's `class` statements, in order
+    foreign: set[type]  # NodeManifest subclasses from before the run or from its imports
+
+
+def _subclasses(cls: type) -> list[type]:
+    """Every subclass of `cls` alive in this process, at any depth."""
+    found: list[type] = []
+
+    for sub in cls.__subclasses__():
+        found.append(sub)
+        found.extend(_subclasses(sub))
+
+    return found
+
+
+def _manifest_classes(
+    path: str,
+    run: _ModuleRun,
+) -> dict[str, type[NodeManifest]]:
+    """The manifest classes a module defines, by the module-level name each
+    is bound to, in definition order.
+
+    A manifest is a NodeManifest subclass that the module made and bound to
+    a module-level name. A class made by a factory in an installed package
+    counts. One the module imported does not. A class bound to two names is
+    one manifest, under the first.
+
+    A manifest class that a `class` statement built and that no name leads
+    to is an error: a `class` statement in a loop rebinds one name, and
+    every class but the last would be dropped. Two kinds are left alone: a
+    base of a named manifest, and a class whose decorator bound a copy in
+    its place, as `@dataclass(slots=True)` does.
+    """
+    named: dict[type, str] = {}
+
+    for name, value in run.namespace.items():
+        is_ours = (
+            isinstance(value, type)
+            and issubclass(value, NodeManifest)
+            and value is not NodeManifest
+            and value not in run.foreign
+        )
+
+        if is_ours:
+            named.setdefault(value, name)
+
+    in_use = {
+        base
+        for cls in named
+        for base in cls.__mro__
+    }
+    copies = Counter(
+        cls.__qualname__
+        for cls in named
+        if not any(cls is one for one in run.built)
+    )
+    left = Counter(
+        cls.__qualname__
+        for cls in run.built
+        if isinstance(cls, type) and issubclass(cls, NodeManifest) and cls not in in_use
+    )
+    unnamed = [
+        f"{count - copies[name]} NodeManifest subclass(es) named {name}"
+        for name, count in sorted(left.items())
+        if count > copies[name]
+    ]
+
+    if unnamed:
+        raise ManifestLoadError(
+            path,
+            f"leaves {', '.join(unnamed)} without a module-level name; bind each "
+            "manifest class to a top-level name of its own",
+        )
+
+    return {
+        name: cls
+        for cls, name in named.items()
+    }
+
+
+def _run_module(
+    module_name: str,
+    source: str,
+    filename: str,
+    checkout: Path | None = None,
+) -> _ModuleRun:
+    """Run one manifest module's source.
+
+    The source is compiled without the `__future__` imports of this file, so
+    annotations in a manifest are evaluated unless the manifest opts out
+    itself. The module sits in `sys.modules` while it runs, because
+    `dataclasses` looks a class's module up there. `checkout` is the
+    repository's working directory, which the module may not import from."""
+    module = types.ModuleType(module_name)
+    code = compile(source, filename, "exec", dont_inherit=True)
+    run = _ModuleRun(module.__dict__, [], set(_subclasses(NodeManifest)))
+    module.__dict__["__builtins__"] = _module_builtins(checkout, run)
+
+    displaced = sys.modules.get(module_name)
+    sys.modules[module_name] = module
+
+    try:
+        exec(code, module.__dict__)  # noqa: S102 — the whole design executes rules
+    finally:
+        if displaced is None:
+            sys.modules.pop(module_name, None)
+        else:
+            sys.modules[module_name] = displaced
+
+    return run
+
+
+def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
+    """The builtins a manifest module runs with.
+
+    Their `__build_class__`, which every `class` statement calls, adds the
+    new class to `run.built`. The loader holds the classes there, so what it
+    finds does not depend on when the garbage collector runs.
+
+    Their `import` adds the NodeManifest subclasses an import brings in to
+    `run.foreign`, and refuses a relative import and a module that Python
+    found in the repository's working directory. Python resolves an import through
+    `sys.path`, which holds the current directory when the compiler runs
+    inside the data repository. A helper module found there holds whatever
+    is checked out, so the same commit would compile to different graphs on
+    different days."""
+
+    def recording_build_class(*args, **kwargs):
+        cls = builtins.__build_class__(*args, **kwargs)
+        run.built.append(cls)
+
+        return cls
+
+    def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level:
+            raise ImportError(
+                "a manifest cannot use a relative import: each module under manifests/ "
+                "is run on its own, so shared code belongs in an installed package"
+            )
+
+        before = set(_subclasses(NodeManifest))
+
+        try:
+            module = builtins.__import__(name, globals, locals, fromlist, level)
+        finally:
+            run.foreign.update(set(_subclasses(NodeManifest)) - before)
+
+        if checkout is None:
+            return module
+
+        for reached in _modules_reached(module, name, fromlist):
+            place = _place_in_the_checkout(reached, checkout)
+
+            if place is not None:
+                imported = getattr(reached, "__name__", name)
+
+                raise ImportError(
+                    f"{imported!r} would be read from the working directory ({place}), "
+                    "which is not the commit being compiled; a manifest may import the "
+                    "standard library, graphstage and installed packages"
+                )
+
+        return module
+
+    return {
+        **vars(builtins),
+        "__build_class__": recording_build_class,
+        "__import__": checked_import,
+    }
+
+
+def _modules_reached(
+    module: types.ModuleType,
+    name: str,
+    fromlist,
+) -> list[types.ModuleType]:
+    """The modules one import statement passes through or binds: every
+    package of `import a.b.c`, and `a` plus each submodule named in
+    `from a import b, c`."""
+    reached = [module]
+
+    if fromlist:
+        named = (
+            getattr(module, item, None)
+            for item in fromlist
+        )
+        reached.extend(
+            item
+            for item in named
+            if isinstance(item, types.ModuleType)
+        )
+
+        return reached
+
+    for part in name.split(".")[1:]:
+        module = getattr(module, part, None)
+
+        if not isinstance(module, types.ModuleType):
+            break
+
+        reached.append(module)
+
+    return reached
+
+
+def _place_in_the_checkout(
+    module: types.ModuleType,
+    checkout: Path,
+) -> str | None:
+    """Where under `checkout` the module was read from, as a path relative
+    to it, or None for a module from anywhere else."""
+    places = [getattr(module, "__file__", None), *(getattr(module, "__path__", None) or ())]
+
+    for place in places:
+        found = _under_the_checkout(place, checkout) if isinstance(place, str) else None
+
+        if found is not None:
+            return found
+
+    return None
+
+
+@cache
+def _under_the_checkout(place: str, checkout: Path) -> str | None:
+    resolved = Path(place).resolve()
+    installed = any(
+        resolved.is_relative_to(folder)
+        for folder in _installed_folders()
+    )
+
+    if installed or not resolved.is_relative_to(checkout):
+        return None
+
+    return os.path.relpath(resolved, checkout)
+
+
+@cache
+def _installed_folders() -> tuple[Path, ...]:
+    """The folders of the standard library, of installed packages and of
+    graphstage itself. A virtual environment kept inside the data repository
+    puts the first two under the working directory."""
+    names = ("stdlib", "platstdlib", "purelib", "platlib")
+    found = [
+        sysconfig.get_path(name)
+        for name in names
+    ]
+    found.append(site.getusersitepackages())
+    folders = {
+        Path(folder).resolve()
+        for folder in found
+        if folder
+    }
+    folders.add(Path(__file__).resolve().parent)
+
+    return tuple(sorted(folders))
+
+
+def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
+    """An instance of `cls` whose declarations the compiler can use.
+
+    The instance is checked, so a value set in `__init__` or returned by a
+    property is held to the same rules as a class attribute."""
+    try:
+        manifest = cls()
+    except RAISED_BY_RULES as exc:
+        raise ManifestLoadError(path, f"{name} could not be instantiated: {failure(exc)}") from exc
+
+    def declared(attribute: str) -> object:
+        try:
+            return getattr(manifest, attribute, None)
+        except RAISED_BY_RULES as exc:
+            raise ManifestLoadError(path, f"{name}.{attribute} raised {failure(exc)}") from exc
+
+    label = declared("label")
+
+    if not isinstance(label, str) or not IDENTIFIER_RE.fullmatch(label):
         raise ManifestLoadError(
             path,
             f"{name}.label must be a Cypher-safe identifier starting with a letter, "
-            f"got {label!r} (the leading-letter rule also keeps the reserved "
+            f"got {shown(label)} (the leading-letter rule also keeps the reserved "
             "_Staged/_StagingMeta namespace out of reach)",
         )
 
-    identity = getattr(cls, "identity", None)
+    identity = declared("identity")
+
     if identity is PathIdentity or identity is FieldIdentity:
         raise ManifestLoadError(path, f"{name}.identity must be an instance, e.g. PathIdentity()")
+
     if identity is not None and not isinstance(identity, (FieldIdentity, PathIdentity)):
         raise ManifestLoadError(
             path, f"{name}.identity must be FieldIdentity(...), PathIdentity(), or None"
         )
 
-    on_delete = getattr(cls, "on_delete", "block")
-    if on_delete not in ("block", "cascade"):
+    on_delete = declared("on_delete")
+
+    if not isinstance(on_delete, str) or on_delete not in ("block", "cascade"):
         raise ManifestLoadError(
-            path, f'{name}.on_delete must be "block" or "cascade", got {on_delete!r}'
+            path, f'{name}.on_delete must be "block" or "cascade", got {shown(on_delete)}'
         )
 
-    edges = getattr(cls, "edges", ())
-    if not all(isinstance(rule, EdgeRule) for rule in edges):
-        raise ManifestLoadError(path, f"{name}.edges must contain only EdgeRule instances")
+    edges = declared("edges")
+    is_a_sequence_of_rules = isinstance(edges, (list, tuple)) and all(
+        isinstance(rule, EdgeRule)
+        for rule in edges
+    )
 
-    try:
-        return cls()
-    except Exception as exc:
-        raise ManifestLoadError(path, f"{name} could not be instantiated: {exc}") from exc
+    if not is_a_sequence_of_rules:
+        raise ManifestLoadError(
+            path,
+            f"{name}.edges must be a list or tuple of EdgeRule instances, got {shown(edges)}",
+        )
+
+    return manifest
