@@ -705,6 +705,20 @@ def test_an_import_served_from_the_working_directory_is_refused(
     assert f"ImportError: {named} would be read from the working directory" in error.detail
 
 
+@pytest.mark.parametrize(
+    "statement",
+    ["from .json import dumps", "from . import teams", "from .teams import Teams"],
+)
+def test_a_relative_import_is_refused_with_the_reason(checkout, statement):
+    """Each module under manifests/ is run on its own, so it has no
+    neighbours to import. Run as an absolute import, `from .json import
+    dumps` would load the standard library's json."""
+    error = import_error(checkout, statement)
+
+    assert "ImportError: a manifest cannot use a relative import" in error.detail
+    assert "shared code belongs in an installed package" in error.detail
+
+
 def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
     error = import_error(checkout, in_matches="import checked_out_rules.common")
 

@@ -251,8 +251,8 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
     finds does not depend on when the garbage collector runs.
 
     Their `import` adds the NodeManifest subclasses an import brings in to
-    `run.foreign`, and refuses a module that Python found in the
-    repository's working directory. Python resolves an import through
+    `run.foreign`, and refuses a relative import and a module that Python
+    found in the repository's working directory. Python resolves an import through
     `sys.path`, which holds the current directory when the compiler runs
     inside the data repository. A helper module found there holds whatever
     is checked out, so the same commit would compile to different graphs on
@@ -265,6 +265,12 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
         return cls
 
     def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level:
+            raise ImportError(
+                "a manifest cannot use a relative import: each module under manifests/ "
+                "is run on its own, so shared code belongs in an installed package"
+            )
+
         before = set(_subclasses(NodeManifest))
 
         try:
