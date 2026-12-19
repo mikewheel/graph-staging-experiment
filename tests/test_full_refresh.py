@@ -192,7 +192,10 @@ def test_full_refresh_reports_open_obligations(tmp_path):
 
     cs = compile_and_check(repo, old, new)
 
-    assert [(p.src_key, p.type, p.dst_key_ref) for p in pending_edges(cs)] == [
+    assert [
+        (p.src_key, p.type, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ] == [
         ("bob", "MEMBER_OF", "mna")
     ]
 
@@ -210,7 +213,10 @@ def test_cold_start_plan_reports_open_obligations(tmp_path):
     plan = build_init_plan(repo, head)
 
     assert plan.from_ref is None
-    assert [(p.src_key, p.type, p.dst_key_ref) for p in pending_edges(plan.changeset)] == [
+    assert [
+        (p.src_key, p.type, p.dst_key_ref)
+        for p in pending_edges(plan.changeset)
+    ] == [
         ("bob", "MEMBER_OF", "mna")
     ]
 
@@ -411,7 +417,9 @@ def test_a_rename_alone_keeps_field_keyed_nodes(tmp_path):
     assert compile_and_check(repo, old, new) == []
 
 
-def test_an_identity_change_is_refused_when_the_files_are_renamed_with_it(tmp_path):
+def test_an_identity_change_is_refused_when_the_files_are_renamed_with_it(
+    tmp_path,
+):
     """The folder is renamed and the identity moves from id to email in one
     commit. Each file is followed to its new path, where the old strategy
     would have kept its key."""
@@ -435,8 +443,16 @@ def test_renaming_path_keyed_files_deletes_and_creates_their_nodes(tmp_path):
     cs = compile_and_check(repo, old, new)
 
     assert compile_errors(cs) == [] and compile_warnings(cs) == []
-    assert sorted(op.key for op in state_ops(cs) if isinstance(op, DeleteNode)) == sorted(STAFF_BEFORE)
-    assert sorted(op.key for op in state_ops(cs) if isinstance(op, CreateNode)) == sorted(STAFF_AFTER)
+    assert sorted(
+        op.key
+        for op in state_ops(cs)
+        if isinstance(op, DeleteNode)
+    ) == sorted(STAFF_BEFORE)
+    assert sorted(
+        op.key
+        for op in state_ops(cs)
+        if isinstance(op, CreateNode)
+    ) == sorted(STAFF_AFTER)
 
 
 def test_a_refusal_names_the_modules_that_changed(tmp_path):
@@ -495,7 +511,9 @@ def test_a_refusal_counts_the_files_it_does_not_list(tmp_path):
     assert "people/di.yaml" not in error.detail
 
 
-def test_a_rules_change_plans_from_a_state_the_old_tree_does_not_explain(tmp_path):
+def test_a_rules_change_plans_from_a_state_the_old_tree_does_not_explain(
+    tmp_path,
+):
     """The old commit does not compile, so the caller's previous state came
     from somewhere else. The plan is the difference to the new tree."""
     parent = {

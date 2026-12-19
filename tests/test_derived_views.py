@@ -144,13 +144,18 @@ def test_declared_edge_drops_when_target_loses_the_gate_label(tmp_path):
 
     cs = compile_and_check(repo, old, new)
     assert DeleteEdge("alice", "MEMBER_OF", "analytics") in cs
-    assert [(p.src_key, p.type, p.dst_key_ref) for p in pending_edges(cs)] == [
+    assert [
+        (p.src_key, p.type, p.dst_key_ref)
+        for p in pending_edges(cs)
+    ] == [
         ("alice", "MEMBER_OF", "analytics")
     ]
     assert materialize(repo, new).edges == frozenset()
 
 
-def test_an_open_obligation_is_listed_by_every_plan_until_it_resolves(tmp_path):
+def test_an_open_obligation_is_listed_by_every_plan_until_it_resolves(
+    tmp_path,
+):
     """alice's team does not exist. Each later plan lists the obligation,
     whether or not it touches alice, until the team arrives."""
     rules = {
@@ -183,15 +188,21 @@ def test_untouched_fail_reference_errors_when_its_target_vacates(tmp_path):
         "people/alice.yaml": "id: alice\nteam: analytics\n",
         "teams/analytics.yaml": "id: analytics\n",
     }
-    child = {k: v for k, v in parent.items() if k != "teams/analytics.yaml"}
+    child = {
+        k: v
+        for k, v in parent.items()
+        if k != "teams/analytics.yaml"
+    }
     repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
 
     prev = materialize(repo, old)
     cs = compile_delta(prev, repo, old, new, git_delta(repo, old, new))
     assert [e.code for e in compile_errors(cs)] == ["DANGLING_REF"]
     assert state_ops(cs) == []
+
     with pytest.raises(CompileFailed) as exc_info:
         materialize(repo, new)
+
     assert [e.code for e in exc_info.value.errors] == ["DANGLING_REF"]
 
 
@@ -214,7 +225,9 @@ class People(NodeManifest):
 '''
 
 
-def test_a_failing_reference_is_reported_when_another_rule_keeps_the_edge(tmp_path):
+def test_a_failing_reference_is_reported_when_another_rule_keeps_the_edge(
+    tmp_path,
+):
     """alice's `group` satisfies two rules that yield the same edge. The team
     loses :Team and stays an :Org, so one rule fails while the edge stays.
     The rebuild refuses the tree, and so must the incremental compile."""
@@ -234,7 +247,10 @@ def test_a_failing_reference_is_reported_when_another_rule_keeps_the_edge(tmp_pa
     cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
 
     assert compile_errors(cs) == list(rebuild.value.errors)
-    assert [error.code for error in compile_errors(cs)] == ["DANGLING_REF"]
+    assert [
+        error.code
+        for error in compile_errors(cs)
+    ] == ["DANGLING_REF"]
     assert state_ops(cs) == []
 
 
@@ -260,7 +276,10 @@ def test_shared_label_rules_do_not_leak_to_unmatched_nodes(tmp_path):
     repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
 
     cs = compile_and_check(repo, old, new)
-    assert not any(isinstance(op, CreateEdge) for op in cs), cs
+    assert not any(
+        isinstance(op, CreateEdge)
+        for op in cs
+    ), cs
     assert materialize(repo, new).edges == frozenset()
 
 

@@ -68,8 +68,10 @@ from tests.support.fixture_repo import MAIN_LABELS
 
 pytestmark = pytest.mark.compiler
 
-# The file contents, as prop dicts — restatements of fixture_repo's YAML
-# constants, used only in the few direct spot-pins SPEC §8 licenses.
+"""
+The file contents as prop dicts. They restate fixture_repo's YAML constants
+for the few tests that pin a value directly, which SPEC §8 allows.
+"""
 ALICE_V1_PROPS = {"id": "alice", "name": "Alice Nguyen", "email": "alice@acme.example", "team": "analytics"}
 ALICE_V3_PROPS = {"id": "alicia", "name": "Alicia Nguyen", "email": "alice@acme.example", "team": "analytics"}
 BOB_PROPS = {"id": "bob", "name": "Bob Okafor", "email": "bob@acme.example", "team": "mna"}
@@ -109,7 +111,10 @@ def test_incremental_apply_matches_wipe_and_rebuild(label, fixture_repo):
 
 
 @pytest.mark.parametrize("label", ["B1", "B2"])
-def test_oracle_also_holds_in_the_path_identity_regime(label, path_identity_repo):
+def test_oracle_also_holds_in_the_path_identity_regime(
+    label,
+    path_identity_repo,
+):
     """The Phase B parametrization, second regime: in the variant repo,
     people.py makes no identity proposal, so people key by PathIdentity.
     Expected outcomes differ from the FieldIdentity regime by design — but
@@ -203,7 +208,9 @@ def test_b1_rename_compiles_to_nothing_under_field_identity(fixture_repo):
     assert changeset_at(fixture_repo, "B1") == []
 
 
-def test_b1_rename_is_delete_plus_create_under_path_identity(path_identity_repo):
+def test_b1_rename_is_delete_plus_create_under_path_identity(
+    path_identity_repo,
+):
     """Same commit, other regime: with people keyed by path, the node
     'people/bob.yaml' dies and 'people/robert.yaml' is born; declared edges
     re-stitch (re-deferred per policy where targets allow). This is
@@ -269,6 +276,7 @@ def test_b3_conflicting_identity_proposals_fail_compile(fixture_repo):
 
     with pytest.raises(CompileFailed) as exc_info:
         materialize(fixture_repo.repo, fixture_repo.commits["B3-CONFLICT"])
+
     assert [e.code for e in exc_info.value.errors] == ["IDENTITY_CONFLICT"]
 
 
@@ -302,6 +310,7 @@ def test_b4_two_files_one_key_fail_compile_under_field_identity(fixture_repo):
 
     with pytest.raises(CompileFailed) as exc_info:
         materialize(fixture_repo.repo, fixture_repo.commits["B4-DUP"])
+
     assert [e.code for e in exc_info.value.errors] == ["DUPLICATE_KEY"]
 
 

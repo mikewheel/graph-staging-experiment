@@ -27,8 +27,10 @@ GOLDEN_DIR = REPO_ROOT / "tests" / "golden"
 
 def main() -> None:
     GOLDEN_DIR.mkdir(exist_ok=True)
+
     with tempfile.TemporaryDirectory() as scratch:
         fx = build_fixture_repo(Path(scratch) / "people-and-teams")
+
         for label in GOLDEN_LABELS:
             plan = build_plan(
                 fx.repo, str(fx.commits[PARENT[label]]), str(fx.commits[label])
@@ -36,6 +38,7 @@ def main() -> None:
             path = GOLDEN_DIR / f"plan-{label}.json"
             path.write_text(plan_to_json(plan))
             print(f"wrote {path.relative_to(REPO_ROOT)}")
+
         init_plan = build_init_plan(fx.repo, str(fx.commits["A3"]))
         path = GOLDEN_DIR / "plan-init-A3.json"
         path.write_text(plan_to_json(init_plan))

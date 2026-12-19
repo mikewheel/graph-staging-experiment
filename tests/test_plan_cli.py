@@ -179,6 +179,7 @@ def test_plans_are_byte_identical_across_independent_rebuilds(tmp_path):
     iteration-order leakage anywhere in compile, order, emit, or serialize."""
     fx1 = build_fixture_repo(tmp_path / "one" / "people-and-teams")
     fx2 = build_fixture_repo(tmp_path / "two" / "people-and-teams")
+
     for label in GOLDEN_LABELS:
         one = plan_to_json(build_plan(fx1.repo, parent_sha(fx1, label), sha(fx1, label)))
         two = plan_to_json(build_plan(fx2.repo, parent_sha(fx2, label), sha(fx2, label)))
@@ -225,7 +226,10 @@ def test_squash_equals_fold_over_a_manifest_touching_range(fixture_repo):
 # --- the CLI (SPEC §10) -------------------------------------------------------
 
 
-def run_gse(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def run_gse(
+    *args: str,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-m", "graphstage", *args],
         capture_output=True,
@@ -281,8 +285,10 @@ def test_cli_plan_json_is_loadable(fixture_repo, tmp_path):
 
 # --- CLI failures: one `error:` line, exit status 2 ---------------------------
 
-# A database address nothing listens on, with credentials of its own so the
-# developer's .env is never read for them.
+"""
+A database address nothing listens on. It carries credentials of its own, so
+none are read from the developer's .env.
+"""
 NO_DATABASE = {
     "LOCAL_NEO4J_URI": "bolt://127.0.0.1:1",
     "LOCAL_NEO4J_USER": "neo4j",
@@ -303,7 +309,10 @@ class Things(NodeManifest):
 '''
 
 
-def assert_plain_failure(result: subprocess.CompletedProcess, *fragments: str) -> None:
+def assert_plain_failure(
+    result: subprocess.CompletedProcess,
+    *fragments: str,
+) -> None:
     assert result.returncode == 2, result.stderr
     assert result.stderr.startswith("error: "), result.stderr
     assert "Traceback" not in result.stderr
@@ -361,7 +370,10 @@ def test_cli_plan_reports_an_unwritable_out_path(fixture_repo, tmp_path):
     assert_plain_failure(result, f"cannot write {out}")
 
 
-def test_cli_plan_explains_a_starting_ref_that_does_not_compile(fixture_repo, tmp_path):
+def test_cli_plan_explains_a_starting_ref_that_does_not_compile(
+    fixture_repo,
+    tmp_path,
+):
     """B4-DUP holds two files with one key, so there is no state to plan from."""
     result = run_gse(
         "plan", sha(fixture_repo, "B4-DUP"), sha(fixture_repo, "B2"),
@@ -468,7 +480,10 @@ def planned(fixture_repo, tmp_path) -> Path:
 
 @pytest.mark.parametrize("database", ["unreachable", "vanishing"])
 def test_cli_apply_reports_a_database_failure_on_one_line(
-    fixture_repo, tmp_path, vanishing_database, database
+    fixture_repo,
+    tmp_path,
+    vanishing_database,
+    database,
 ):
     pytest.importorskip("neo4j")
     env = NO_DATABASE if database == "unreachable" else vanishing_database
@@ -487,7 +502,11 @@ def test_cli_apply_reports_a_database_failure_on_one_line(
         {"LOCAL_NEO4J_URI": "127.0.0.1:7687"},
     ],
 )
-def test_cli_apply_reports_settings_it_cannot_use(fixture_repo, tmp_path, settings):
+def test_cli_apply_reports_settings_it_cannot_use(
+    fixture_repo,
+    tmp_path,
+    settings,
+):
     pytest.importorskip("neo4j")
 
     result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env={**NO_DATABASE, **settings})
@@ -586,7 +605,10 @@ def test_cli_apply_refuses_a_plan_file_that_is_not_utf8(tmp_path):
     assert_plain_failure(run_gse("apply", str(latin_1), env=NO_DATABASE), "is not UTF-8 text")
 
 
-def run_gse_unread(*args: str, stderr_too: bool = False) -> subprocess.CompletedProcess:
+def run_gse_unread(
+    *args: str,
+    stderr_too: bool = False,
+) -> subprocess.CompletedProcess:
     """Run gse with stdout on a pipe whose reader has already gone, as when
     `gse plan a b | head` has printed its ten lines."""
     reader, writer = os.pipe()
@@ -619,7 +641,10 @@ def test_cli_plan_outlives_its_reader(fixture_repo, tmp_path):
     )
 
 
-def test_cli_plan_keeps_its_exit_status_when_nobody_reads_either_stream(fixture_repo, tmp_path):
+def test_cli_plan_keeps_its_exit_status_when_nobody_reads_either_stream(
+    fixture_repo,
+    tmp_path,
+):
     out = tmp_path / "plan.json"
     result = run_gse_unread(
         "plan", sha(fixture_repo, "E2-BLOCK-1"), sha(fixture_repo, "E2-BLOCK-2"),
@@ -660,7 +685,12 @@ def test_cli_plan_writes_the_plan_before_it_prints(fixture_repo, tmp_path):
 # --- Ctrl-C --------------------------------------------------------------------
 
 
-def test_cli_reports_an_interrupt_in_one_line(fixture_repo, tmp_path, monkeypatch, capsys):
+def test_cli_reports_an_interrupt_in_one_line(
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
     """Ctrl-C while compiling."""
     from graphstage import cli
 
@@ -699,6 +729,7 @@ def test_a_second_ctrl_c_ends_the_command_without_waiting():
     waits_forever = (
         "import signal\n"
         "from graphstage.cli import _held_interrupt\n"
+        "\n"
         "with _held_interrupt():\n"
         "    signal.raise_signal(signal.SIGINT)\n"
         "    signal.raise_signal(signal.SIGINT)\n"

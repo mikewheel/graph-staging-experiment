@@ -29,7 +29,10 @@ def same_scalar(a: Scalar, b: Scalar) -> bool:
 
 def same_props(a: dict[str, Scalar], b: dict[str, Scalar]) -> bool:
     """Whether two property maps hold the same fields with the same typed values."""
-    return a.keys() == b.keys() and all(same_scalar(a[name], b[name]) for name in a)
+    return a.keys() == b.keys() and all(
+        same_scalar(a[name], b[name])
+        for name in a
+    )
 
 
 @dataclass(frozen=True)

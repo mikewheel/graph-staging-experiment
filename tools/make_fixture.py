@@ -39,14 +39,18 @@ VARIANTS: list[tuple[str, str | None]] = [
 
 def main(argv: list[str]) -> None:
     dest_root = Path(argv[1]) if len(argv) > 1 else REPO_ROOT / "fixtures"
+
     for name, people_identity in VARIANTS:
         fx = build_fixture_repo(dest_root / name, people_identity=people_identity)
         regime = f'FieldIdentity("{people_identity}")' if people_identity else "PathIdentity (repo default)"
         print(f"{fx.path}  — People keyed by {regime}")
+
         for spec in SPECS:
             short = str(fx.commits[spec.label])[:7]
             print(f"  {short}  {spec.branch:<17} {spec.message}")
+
         print()
+
     print("Browse either variant:")
     print(f"  cd {dest_root / VARIANTS[0][0]}")
     print("  git log --oneline --graph --all")

@@ -154,6 +154,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
     if compile_errors(plan.changeset):
         _say("plan is UNAPPLIABLE: fix the errors above and re-plan", error=True)
+
         return 2
 
     return 0
@@ -307,12 +308,15 @@ def main(argv: list[str] | None = None) -> int:
         return command(args)
     except ApplyInterrupted as exc:
         _say(f"error: {exc}", error=True)
+
         return INTERRUPTED
     except (GraphStageError, _Failure) as exc:
         _say(f"error: {exc}", error=True)
+
         return 2
     except KeyboardInterrupt:
         _say("error: interrupted", error=True)
+
         return INTERRUPTED
 
 

@@ -1,13 +1,13 @@
-# tools — the generators
+# tools
 
-Two small programs that regenerate things the test suite (and the
-documentation) pin down. Running them is always safe; *committing* what they
-produce is a reviewed act.
+Programs for maintaining the repository: two generators for things the test
+suite and the documentation pin down, and a layout checker. Running the
+generators is always safe; *committing* what they produce is a reviewed act.
 
 ## `make_fixture.py` — build the demo repository
 
 ```bash
-make fixture                      # or: python tools/make_fixture.py [dest_root]
+just fixture                      # or: python tools/make_fixture.py [dest_root]
 ```
 
 Generates the demo repo the whole project revolves around — a tiny org
@@ -47,3 +47,26 @@ commits plus a cold start. Because both the fixture and plan serialization
 are deterministic, an unchanged compiler makes this a no-op. If files *do*
 change, the diff is the review — explain in your commit message why the
 wire format or the compiled plans moved.
+
+## `check_layout.py` — check and fix Python layout
+
+```bash
+just layout [PATH...]             # or: python tools/check_layout.py [PATH...]
+just layout-fix [PATH...]         # or: python tools/check_layout.py --fix [PATH...]
+```
+
+Checks Python files and the code cells of notebooks against four layout rules,
+and exits with status 1 when a finding remains. With no path it checks every
+tracked Python file and notebook.
+
+| Rule | What it wants |
+|---|---|
+| `comments` | A comment that runs over several lines is a triple-quoted string. |
+| `blank-line` | A blank line before and after each `if`, `for`, `while`, `try`, `with` and `match` statement, before each `raise`, and before a block's closing `return`. |
+| `signature` | A signature longer than 79 columns has one parameter per line. |
+| `comprehension` | The element and each `for` and `if` clause sit on separate lines. One `for` clause of at most 40 columns can stay on one line. |
+
+`--fix` inserts the blank lines and spreads signatures and comprehensions, and
+it drops any rewrite that would change the syntax tree. Comment runs need a
+hand edit, as does a signature or comprehension that holds a lambda default
+or a string of several lines.

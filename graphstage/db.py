@@ -55,7 +55,9 @@ def in_container() -> bool:
     return os.environ.get("IN_CONTAINER") == "1" or Path("/.dockerenv").exists()
 
 
-def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings:
+def resolve_settings(
+    env_file: str | os.PathLike | None = None,
+) -> Neo4jSettings:
     """Read Neo4j settings from the environment, falling back to `env_file`
     (or ./.env). Real environment variables win over the file."""
     load_dotenv(env_file or Path.cwd() / ".env")
@@ -65,6 +67,7 @@ def resolve_settings(env_file: str | os.PathLike | None = None) -> Neo4jSettings
 
     rewritten = False
     parts = urlsplit(uri)
+
     if in_container() and parts.hostname in LOCAL_HOSTS:
         netloc = f"{DOCKER_HOST_ALIAS}:{parts.port or 7687}"
         uri = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
@@ -86,7 +89,11 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
     from .order import order_state_ops
 
     ordered = order_state_ops(plan.changeset)
-    deletes = [op for op in ordered if isinstance(op, DeleteNode)]
+    deletes = [
+        op
+        for op in ordered
+        if isinstance(op, DeleteNode)
+    ]
 
     for op in ordered:
         if deletes and op is deletes[0]:
@@ -97,8 +104,10 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
             _stop_if_asked(stopped)
 
             try:
-                # consume() makes the server run the statement now, so a
-                # refusal is raised here, against this op.
+                """
+                consume() makes the server run the statement now, so a
+                refusal is raised here, against this op.
+                """
                 tx.run(statement.cypher, statement.params).consume()
             except Neo4jError as exc:
                 raise ApplyError(
@@ -132,7 +141,10 @@ def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
     )
     held = [
         f"`{describe_op(DeleteNode(row['key']))}` still has "
-        + ", ".join(visible(name) for name in sorted(row["types"]))
+        + ", ".join(
+            visible(name)
+            for name in sorted(row["types"])
+        )
         for row in rows
     ]
 
@@ -301,8 +313,10 @@ def apply_plan(
     from .ops import compile_errors
 
     errors = tuple(compile_errors(plan.changeset))
+
     if errors:
         raise PlanUnappliable(errors)
+
     if plan.from_ref is None:
         raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
 

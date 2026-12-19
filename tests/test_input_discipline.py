@@ -85,7 +85,9 @@ def single_error(repo, ref) -> "CompileError":
     """Materialize must fail with exactly one CompileError; return it."""
     with pytest.raises(CompileFailed) as exc_info:
         materialize(repo, ref)
+
     assert len(exc_info.value.errors) == 1
+
     return exc_info.value.errors[0]
 
 
@@ -204,7 +206,10 @@ def test_a_json_file_with_no_fields_is_a_bare_node(tmp_path, body):
         '["id", "a"]\n',
     ],
 )
-def test_a_json_file_that_is_not_one_flat_json_object_is_a_parse_error(tmp_path, body):
+def test_a_json_file_that_is_not_one_flat_json_object_is_a_parse_error(
+    tmp_path,
+    body,
+):
     repo, _, head = mini_repo(
         tmp_path, {"manifests/things.py": THINGS_PY, "things/a.json": body}
     )
@@ -289,7 +294,11 @@ def test_a_value_pyyaml_cannot_build_is_a_parse_error(tmp_path, body):
         ("id: a\ntags: !!set [x, y]\n", "sequence"),
     ],
 )
-def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(tmp_path, body, found):
+def test_a_mapping_tag_on_another_kind_of_value_is_reported_as_yaml_reports_it(
+    tmp_path,
+    body,
+    found,
+):
     repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, "things/a.yaml": body})
 
     error = single_error(repo, head)
@@ -323,7 +332,12 @@ def test_content_that_is_not_utf8_is_reported_as_such(tmp_path, path, body):
         ("things/a.json", '{"id": "a", "\\udfff": 1}\n', "udfff"),
     ],
 )
-def test_text_with_an_unpaired_surrogate_is_a_parse_error(tmp_path, path, body, named):
+def test_text_with_an_unpaired_surrogate_is_a_parse_error(
+    tmp_path,
+    path,
+    body,
+    named,
+):
     """An escape can spell half of a surrogate pair. Such a string cannot be
     written to a plan file or stored, and the report of it can."""
     repo, _, head = mini_repo(tmp_path, {"manifests/things.py": THINGS_PY, path: body})
@@ -557,17 +571,26 @@ def test_a_predicate_that_raises_is_reported_against_its_manifest(tmp_path):
     assert "things.Things.matches()" in error.detail
     assert "KeyError" in error.detail and "things/b.yaml" in error.detail
 
-    parent = {path: text for path, text in files.items() if path != "things/b.yaml"}
+    parent = {
+        path: text
+        for path, text in files.items()
+        if path != "things/b.yaml"
+    }
     repo, old, new = mini_repo(tmp_path / "two", files, parent_files=parent)
     cs = compile_delta(materialize(repo, old), repo, old, new, git_delta(repo, old, new))
 
-    assert [(e.code, e.subject) for e in compile_errors(cs)] == [
+    assert [
+        (e.code, e.subject)
+        for e in compile_errors(cs)
+    ] == [
         ("MANIFEST_LOAD_ERROR", "manifests/things.py")
     ]
     assert state_ops(cs) == []
 
 
-def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(tmp_path):
+def test_an_identity_strategy_that_raises_is_reported_against_its_manifest(
+    tmp_path,
+):
     source = """\
 from graphstage import FieldIdentity, NodeManifest
 
@@ -603,7 +626,11 @@ class Things(NodeManifest):
         ("id: '  '\n", "returned '  '"),
     ],
 )
-def test_an_identity_strategy_must_return_a_string_key_that_is_not_blank(tmp_path, body, returned):
+def test_an_identity_strategy_must_return_a_string_key_that_is_not_blank(
+    tmp_path,
+    body,
+    returned,
+):
     source = """\
 from graphstage import FieldIdentity, NodeManifest
 
@@ -675,6 +702,7 @@ def test_framework_defaults_are_loud():
     fail/block. Fixture manifests declare their quiet policies EXPLICITLY."""
     assert NodeManifest.on_delete == "block"
     assert EdgeRule(field="team", type="MEMBER_OF", target="teams").on_missing == "fail"
+
     with pytest.raises(ValueError):
         EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="maybe")
 
@@ -756,7 +784,10 @@ class Everything(NodeManifest):
         "things/v1.2/part-7.yaml",
     ],
 )
-def test_a_path_reference_resolves_whatever_the_path_is_made_of(tmp_path, target):
+def test_a_path_reference_resolves_whatever_the_path_is_made_of(
+    tmp_path,
+    target,
+):
     """A string equal to the path of a node's file is an edge to that node."""
     repo, _, head = mini_repo(
         tmp_path,
@@ -781,7 +812,10 @@ def test_a_path_reference_resolves_whatever_the_path_is_made_of(tmp_path, target
         "see things/b.yaml for details",
     ],
 )
-def test_a_string_that_is_not_exactly_a_tree_path_stays_a_property(tmp_path, value):
+def test_a_string_that_is_not_exactly_a_tree_path_stays_a_property(
+    tmp_path,
+    value,
+):
     repo, _, head = mini_repo(
         tmp_path,
         {

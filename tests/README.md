@@ -8,7 +8,7 @@ agreement (we call the rebuild **the oracle**) replaces hand-written
 expectations, so a bug in the compiler can't be quietly mirrored by a bug
 in the test.
 
-Run everything with `make test`. Four bands, selected by pytest markers:
+Run everything with `just test`. Four bands, selected by pytest markers:
 
 | Files | Marker | What they establish |
 |---|---|---|

@@ -85,6 +85,7 @@ class FileFacts:
                 if lm.manifest.identity is not None
             }
         )
+
         return " = ".join(described) if described else DEFAULT_IDENTITY.describe()
 
 
@@ -146,7 +147,10 @@ def _matching(
     return tuple(matched)
 
 
-def _facts_for(manifests: tuple[LoadedManifest, ...], ctx: FileContext) -> FileFacts | None:
+def _facts_for(
+    manifests: tuple[LoadedManifest, ...],
+    ctx: FileContext,
+) -> FileFacts | None:
     """Evaluate every manifest against one file. None = matches nothing
     (silently ignored, SPEC §1.3). Raises _FactProblem for PARSE_ERROR,
     MISSING_IDENTITY_FIELD, IDENTITY_CONFLICT, and ManifestLoadError when
@@ -238,9 +242,11 @@ class _EdgeResolver:
         self.manifests = manifests
         self.tree = tree
         self.dataset_labels: dict[str, frozenset[str]] = {}
+
         for lm in manifests:
             self.dataset_labels.setdefault(lm.dataset, frozenset())
             self.dataset_labels[lm.dataset] |= {lm.manifest.label}
+
         self._cache: dict[str, _Evaluated] = {}
 
     def evaluate(self, path: str) -> _Evaluated:
@@ -272,6 +278,7 @@ class _EdgeResolver:
         """Every EdgeRule.target must name a known dataset (a module under
         manifests/). A dangling target is a bug in the RULES."""
         errors = []
+
         for lm in self.manifests:
             for rule in lm.manifest.edges:
                 if rule.target not in self.dataset_labels:
@@ -283,6 +290,7 @@ class _EdgeResolver:
                             f"unknown dataset {rule.target!r} — no manifests/{rule.target}.py",
                         )
                     )
+
         return errors
 
 
@@ -303,17 +311,23 @@ def _resolve_edges(
     pending: list[PendingEdge] = []
     errors: list[CompileError] = []
 
-    # Declared rules: the field value is a KEY, gated on the target dataset's
-    # label — global keys must not cross-stitch types.
+    """
+    Declared rules: the field value is a key, and it resolves to a node only
+    when that node carries a label of the rule's target dataset.
+    """
     declared_fields: set[str] = set()
+
     for lm in facts.matched:
         for rule in lm.manifest.edges:
             declared_fields.add(rule.field)
+
             if rule.field not in facts.props:
                 continue
+
             target_key = str(facts.props[rule.field])
             target_labels = resolver.dataset_labels.get(rule.target, frozenset())
             target = nodes_view.get(target_key)
+
             if target is not None and (target_labels & target.labels):
                 edges.add((facts.key, rule.type, target_key))
             elif rule.on_missing == "defer":
@@ -329,23 +343,32 @@ def _resolve_edges(
                     )
                 )
 
-    # Auto-hydration: the field value is a PATH-LIKE string. Resolves iff the
-    # path is a data file in the target tree AND that file is a node; the
-    # edge target key comes from identity resolution on THAT file.
-    # Unresolved -> inert prop, no obligation.
+    """
+    Auto-hydration: the field value is a path-like string. It resolves when
+    the path is a data file in the target tree and that file is a node, and
+    the edge target key comes from identity resolution on that file. A value
+    that does not resolve stays a plain prop and leaves no obligation.
+    """
     for field_name in sorted(facts.props):
         if field_name in declared_fields:
             continue
+
         value = facts.props[field_name]
+
         if not isinstance(value, str) or not is_path_reference(value):
             continue
+
         rel = canon(field_name)
+
         if not rel:
             continue  # canon() cannot name an edge for this field; the prop stays inert
+
         target_key = (vacated or {}).get(value)
+
         if target_key is None:
             target_facts = resolver.facts_at(value)
             target_key = target_facts.key if target_facts is not None else None
+
         if target_key is not None and target_key in nodes_view:
             edges.add((facts.key, rel, target_key))
 
@@ -380,7 +403,10 @@ def _claimants(
     """Every file of the resolver's tree that resolves to `key`."""
     return [
         facts
-        for facts in (resolver.facts_at(path) for path in data_paths)
+        for facts in (
+            resolver.facts_at(path)
+            for path in data_paths
+        )
         if facts is not None and facts.key == key
     ]
 
@@ -492,7 +518,12 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
     instead of shrugging."""
     from .order import order_state_ops  # local: order.py is a leaf over ops only
 
-    errors = tuple(op for op in cs if isinstance(op, CompileError))
+    errors = tuple(
+        op
+        for op in cs
+        if isinstance(op, CompileError)
+    )
+
     if errors:
         raise PlanUnappliable(errors)
 
@@ -504,42 +535,60 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
             case CreateNode(key=key, labels=labels, props=props):
                 if key in nodes:
                     raise ValueError(f"CreateNode: key already exists: {key!r}")
+
                 nodes[key] = NodeRecord(labels, dict(props))
             case SetProps(key=key, set=set_, unset=unset):
                 if key not in nodes:
                     raise ValueError(f"SetProps: no such node: {key!r}")
+
                 record = nodes[key]
                 props = dict(record.props) | dict(set_)
+
                 for name in unset:
                     if name not in props:
                         raise ValueError(f"SetProps: unset of absent prop {name!r} on {key!r}")
+
                     del props[name]
+
                 nodes[key] = NodeRecord(record.labels, props)
             case AddLabel(key=key, label=label):
                 record = nodes.get(key)
+
                 if record is None or label in record.labels:
                     raise ValueError(f"AddLabel: invalid {label!r} on {key!r}")
+
                 nodes[key] = NodeRecord(record.labels | {label}, record.props)
             case RemoveLabel(key=key, label=label):
                 record = nodes.get(key)
+
                 if record is None or label not in record.labels:
                     raise ValueError(f"RemoveLabel: invalid {label!r} on {key!r}")
+
                 nodes[key] = NodeRecord(record.labels - {label}, record.props)
             case CreateEdge(src_key=src, type=rel, dst_key=dst):
                 if src not in nodes or dst not in nodes:
                     raise ValueError(f"CreateEdge: missing endpoint: ({src!r})-[{rel}]->({dst!r})")
+
                 if (src, rel, dst) in edges:
                     raise ValueError(f"CreateEdge: duplicate edge ({src!r})-[{rel}]->({dst!r})")
+
                 edges.add((src, rel, dst))
             case DeleteEdge(src_key=src, type=rel, dst_key=dst):
                 if (src, rel, dst) not in edges:
                     raise ValueError(f"DeleteEdge: no such edge ({src!r})-[{rel}]->({dst!r})")
+
                 edges.remove((src, rel, dst))
             case DeleteNode(key=key):
                 if key not in nodes:
                     raise ValueError(f"DeleteNode: no such node: {key!r}")
+
                 del nodes[key]
-                dangling = sorted(e for e in edges if e[0] == key or e[2] == key)
+                dangling = sorted(
+                    e
+                    for e in edges
+                    if e[0] == key or e[2] == key
+                )
+
                 if dangling:
                     raise ValueError(f"DeleteNode: {key!r} leaves dangling edges: {dangling}")
 
@@ -555,17 +604,23 @@ def diff_snapshots(prev: Snapshot, new: Snapshot) -> list[Op]:
     overlap labels/props, create B-only edges, delete A-only edges, delete
     A-only nodes. Emitted in that phase-friendly order, every loop sorted."""
     ops: list[Op] = []
+
     for key in sorted(new.nodes.keys() - prev.nodes.keys()):
         record = new.nodes[key]
         ops.append(CreateNode(key, record.labels, record.props))
+
     for key in sorted(new.nodes.keys() & prev.nodes.keys()):
         ops.extend(_node_update_ops(key, prev.nodes[key], new.nodes[key].labels, new.nodes[key].props))
+
     for edge in sorted(new.edges - prev.edges):
         ops.append(CreateEdge(*edge))
+
     for edge in sorted(prev.edges - new.edges):
         ops.append(DeleteEdge(*edge))
+
     for key in sorted(prev.nodes.keys() - new.nodes.keys()):
         ops.append(DeleteNode(key))
+
     return ops
 
 
@@ -600,8 +655,14 @@ def _node_update_ops(
 def _edge_ops(desired: set[Edge], previous: set[Edge]) -> list[Op]:
     """The ops that turn one node's previous outgoing edges into the desired set."""
     return [
-        *(CreateEdge(*edge) for edge in sorted(desired - previous)),
-        *(DeleteEdge(*edge) for edge in sorted(previous - desired)),
+        *(
+            CreateEdge(*edge)
+            for edge in sorted(desired - previous)
+        ),
+        *(
+            DeleteEdge(*edge)
+            for edge in sorted(previous - desired)
+        ),
     ]
 
 
@@ -614,7 +675,10 @@ def _delete_policy(governing: tuple[LoadedManifest, ...]) -> str:
     if not governing:
         return "block"
 
-    blocks = any(lm.manifest.on_delete == "block" for lm in governing)
+    blocks = any(
+        lm.manifest.on_delete == "block"
+        for lm in governing
+    )
 
     return "block" if blocks else "cascade"
 
@@ -667,8 +731,15 @@ def _dependents(
     return held
 
 
-def _blocked_delete(key: Key, path: str | None, dependents: Iterable[Edge]) -> CompileError:
-    listing = ", ".join(f"({s})-[{t}]->({d})" for s, t, d in sorted(dependents))
+def _blocked_delete(
+    key: Key,
+    path: str | None,
+    dependents: Iterable[Edge],
+) -> CompileError:
+    listing = ", ".join(
+        f"({s})-[{t}]->({d})"
+        for s, t, d in sorted(dependents)
+    )
     where = f"{path}: " if path else ""
 
     return CompileError(
@@ -719,7 +790,9 @@ def _rekey_warning(
     )
 
 
-def _no_rules_warning(manifests: tuple[LoadedManifest, ...]) -> list[CompileWarning]:
+def _no_rules_warning(
+    manifests: tuple[LoadedManifest, ...],
+) -> list[CompileWarning]:
     """A commit that declares no manifest compiles to an empty graph. That is
     what a misnamed rules folder looks like, so the plan says it."""
     if manifests:
@@ -738,7 +811,11 @@ def _no_rules_warning(manifests: tuple[LoadedManifest, ...]) -> list[CompileWarn
 
 
 def compile_delta(
-    prev: Snapshot, repo: pygit2.Repository, old_ref, new_ref, delta: GitDelta
+    prev: Snapshot,
+    repo: pygit2.Repository,
+    old_ref,
+    new_ref,
+    delta: GitDelta,
 ) -> Changeset:
     """THE SYSTEM UNDER TEST. Touches only delta files plus the derived views
     (SPEC §1.2). Mode selection per SPEC §3.3: any path under manifests/ in
@@ -753,7 +830,10 @@ def compile_delta(
     if not delta:
         return []
 
-    rules_changed = any(path.startswith(MANIFEST_DIR) for _, path in delta)
+    rules_changed = any(
+        path.startswith(MANIFEST_DIR)
+        for _, path in delta
+    )
 
     try:
         if old_ref is None or rules_changed:
@@ -840,15 +920,24 @@ def _rekeys_after_refresh(
     return _reidentification_errors(by_rules, old_tree, new_tree), warnings
 
 
-def _files_at_both_commits(old: _TreeFacts, new: _TreeFacts) -> list[tuple[FileFacts, FileFacts]]:
+def _files_at_both_commits(
+    old: _TreeFacts,
+    new: _TreeFacts,
+) -> list[tuple[FileFacts, FileFacts]]:
     """Each node file of the old tree with the same file in the new tree,
     sorted by old path.
 
     That is the file at the same path. A file whose path holds no node in the
     new tree is followed to a new path with the same content, so a rename
     does not hide a file from the re-key check."""
-    old_by_path = {facts.path: facts for facts in old.facts.values()}
-    new_by_path = {facts.path: facts for facts in new.facts.values()}
+    old_by_path = {
+        facts.path: facts
+        for facts in old.facts.values()
+    }
+    new_by_path = {
+        facts.path: facts
+        for facts in new.facts.values()
+    }
     arrived: dict[str | None, list[FileFacts]] = {}
 
     for path in sorted(new_by_path.keys() - old_by_path.keys()):
@@ -919,7 +1008,10 @@ def _key_under(
     return facts.key if facts is not None else None
 
 
-def _key_by_strategies(matched: tuple[LoadedManifest, ...], ctx: FileContext) -> Key | None:
+def _key_by_strategies(
+    matched: tuple[LoadedManifest, ...],
+    ctx: FileContext,
+) -> Key | None:
     """The key the identity strategies of these manifests give a file, whether
     or not their predicates accept it. None when they give no single key."""
     keys = set()
@@ -1108,7 +1200,11 @@ def _moved_by_the_tree(
 
 
 def _compile_incremental(
-    prev: Snapshot, repo, old_ref, new_ref, delta: GitDelta
+    prev: Snapshot,
+    repo,
+    old_ref,
+    new_ref,
+    delta: GitDelta,
 ) -> Changeset:
     old_tree = TreeView(repo, old_ref)
     new_tree = TreeView(repo, new_ref)
@@ -1123,15 +1219,22 @@ def _compile_incremental(
     delta_paths = {path for _, path in delta}
     moved = _moved_by_the_tree(resolver, old_tree, data_paths, delta_paths)
     entries = [
-        *((status, path) for status, path in sorted(delta) if is_data_path(path)),
+        *(
+            (status, path)
+            for status, path in sorted(delta)
+            if is_data_path(path)
+        ),
         *(("M", path) for path in moved),
     ]
 
     # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
-    # For every M or D entry the OLD key comes from identity resolution on
-    # the file's OLD content; for A and M the NEW key comes from new content.
-    # Reconciling per KEY (not per path) is what makes B1 compile to nothing
-    # under FieldIdentity: the D and the A meet on the same key.
+
+    """
+    For every M or D entry the old key comes from identity resolution on the
+    file's old content, and for A and M the new key comes from the new
+    content. Entries are reconciled per key, which is what makes B1 compile
+    to nothing under FieldIdentity: the D and the A meet on the same key.
+    """
     old_side: dict[Key, FileFacts] = {}  # keys whose old contribution is withdrawn
     new_claimants: dict[Key, list[FileFacts]] = {}
 
@@ -1219,8 +1322,8 @@ def _compile_incremental(
     ops: list[Op] = []
 
     # --- node ops for arriving keys ------------------------------------------
-    # Old PROPS come from prev state — the ledger is authoritative — never
-    # from re-parsing the old blob.
+
+    # Old props come from prev state, which the ledger makes authoritative.
     for key in sorted(arriving):
         facts = new_side[key]
 
@@ -1230,8 +1333,11 @@ def _compile_incremental(
             ops.append(CreateNode(key, facts.labels, facts.props))
 
     # --- edge reconciliation (§1.1, §1.2) ------------------------------------
-    # The view a reference resolves against: prev state minus everything
-    # withdrawn, plus this changeset's creates and updates.
+
+    """
+    The view a reference resolves against: prev state minus everything
+    withdrawn, plus the creates and updates of this changeset.
+    """
     effective: dict[Key, NodeRecord] = dict(prev.nodes)
 
     for key in old_side:
@@ -1245,9 +1351,15 @@ def _compile_incremental(
     for edge in prev.edges:
         outgoing.setdefault(edge[0], set()).add(edge)
 
-    # The delete policy needs the facts of surviving nodes that had an edge
-    # into a deleted node, and of new nodes, which may replace one that had.
-    points_at_deleted = {edge[0] for edge in prev.edges if edge[2] in deleted}
+    """
+    The delete policy needs the facts of surviving nodes that had an edge
+    into a deleted node, and of new nodes, which may replace one that had.
+    """
+    points_at_deleted = {
+        edge[0]
+        for edge in prev.edges
+        if edge[2] in deleted
+    }
     survivors: list[FileFacts] = []
 
     for key in sorted(arriving):
@@ -1309,8 +1421,14 @@ def _compile_incremental(
     node was dropped above by its source, because the node is gone from the
     view. What is left is the node's own outgoing edges and the node.
     """
-    vacated = {old_side[key].path: key for key in deleted}
-    restored = {key: prev.nodes[key] for key in deleted}
+    vacated = {
+        old_side[key].path: key
+        for key in deleted
+    }
+    restored = {
+        key: prev.nodes[key]
+        for key in deleted
+    }
     held = _dependents(prev, restored, vacated, survivors, effective, resolver)
 
     for key in sorted(deleted):
@@ -1320,7 +1438,10 @@ def _compile_incremental(
             errors.append(_blocked_delete(key, facts.path, held[key]))
             continue
 
-        ops.extend(DeleteEdge(*edge) for edge in sorted(outgoing.get(key, set())))
+        ops.extend(
+            DeleteEdge(*edge)
+            for edge in sorted(outgoing.get(key, set()))
+        )
         ops.append(DeleteNode(key))
 
     # --- assembly -------------------------------------------------------------

@@ -7,14 +7,14 @@ real database. Every terminal snippet below is genuine output; because the
 demo repo is generated with fixed timestamps, you will see the *same commit
 ids* on your machine.
 
-You need the dev container built (`make build` — see {doc}`/SETUP` for the
+You need the dev container built (`just build` — see {doc}`/SETUP` for the
 one-time setup).
 
 ## 1. Meet the repository
 
 ```bash
-make fixture        # generates the demo repos under fixtures/
-make shell          # a shell inside the container
+just fixture        # generates the demo repos under fixtures/
+just shell          # a shell inside the container
 cd fixtures/people-and-teams
 git log --oneline --graph --all
 ```

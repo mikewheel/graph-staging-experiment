@@ -64,7 +64,10 @@ class CompileFailed(GraphStageError):
     CompileError ops the incremental path reports in-band."""
 
     def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(f"{e.code}({e.subject})" for e in errors) or "unknown"
+        detail = "; ".join(
+            f"{e.code}({e.subject})"
+            for e in errors
+        ) or "unknown"
         super().__init__(f"compile failed: {detail}")
         self.errors = tuple(errors)
 
@@ -74,7 +77,10 @@ class PlanUnappliable(GraphStageError):
     Any present -> the plan physically must not fire (SPEC §4/§7)."""
 
     def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(f"{e.code}({e.subject})" for e in errors) or "unknown"
+        detail = "; ".join(
+            f"{e.code}({e.subject})"
+            for e in errors
+        ) or "unknown"
         super().__init__(f"plan is unappliable: {detail}")
         self.errors = tuple(errors)
 

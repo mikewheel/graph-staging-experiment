@@ -128,5 +128,13 @@ def test_the_warning_matches_the_plans_node_ops(
 
     assert compile_errors(cs) == []
     assert said == effects
-    assert sorted(op.key for op in ops if isinstance(op, DeleteNode)) == deleted
-    assert sorted(op.key for op in ops if isinstance(op, CreateNode)) == created
+    assert sorted(
+        op.key
+        for op in ops
+        if isinstance(op, DeleteNode)
+    ) == deleted
+    assert sorted(
+        op.key
+        for op in ops
+        if isinstance(op, CreateNode)
+    ) == created

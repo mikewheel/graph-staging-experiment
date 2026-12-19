@@ -63,7 +63,10 @@ def is_path_reference(value: str) -> bool:
     if PATH_REF_RE.fullmatch(value) is None:
         return False
 
-    return not any(segment in (".", "..") for segment in value.split("/"))
+    return not any(
+        segment in (".", "..")
+        for segment in value.split("/")
+    )
 
 
 def canon(field: str) -> str:
@@ -76,6 +79,7 @@ def canon(field: str) -> str:
     """
     s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)
     s = re.sub(r"[^A-Za-z0-9]+", "_", s)
+
     return s.strip("_").upper()
 
 
@@ -137,7 +141,10 @@ class FileContext:
 
         prefix = "" if at_root else f"{folder}/"
 
-        return sorted(f"{prefix}{child.name}" for child in entry)
+        return sorted(
+            f"{prefix}{child.name}"
+            for child in entry
+        )
 
     def _note(self, kind: str, path: str, answer: object) -> None:
         queries = self.__dict__.get("_queries")
@@ -220,7 +227,11 @@ class _JsonObject(dict):
     def __init__(self, pairs: list[tuple[str, object]]):
         super().__init__(pairs)
         counts = Counter(name for name, _ in pairs)
-        self.repeated = [name for name, count in counts.items() if count > 1]
+        self.repeated = [
+            name
+            for name, count in counts.items()
+            if count > 1
+        ]
 
 
 class _Unreadable(Exception):

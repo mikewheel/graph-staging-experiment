@@ -40,4 +40,7 @@ def visible_block(text: str, indent: str) -> str:
     """`text` with its line breaks kept and every other control character
     escaped. Lines after the first start with `indent`, so none of them can
     pass for a line of the rendering it sits in."""
-    return f"\n{indent}".join(visible(line) for line in text.splitlines())
+    return f"\n{indent}".join(
+        visible(line)
+        for line in text.splitlines()
+    )

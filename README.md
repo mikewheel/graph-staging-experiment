@@ -103,14 +103,14 @@ A failing compile is a feature. Nothing has touched the database yet.
 
 ## Try it in five minutes
 
-You need Docker and `make`. [SETUP.md](SETUP.md) is the full walkthrough;
+You need Docker and [`just`](https://just.systems). [SETUP.md](SETUP.md) is the full walkthrough;
 the short version:
 
 ```bash
-make build          # build the dev container
-make test           # everything green (172 tests; 2 expected-fail markers)
-make fixture        # generate the demo repo: a tiny org chart with a story
-make shell          # then, inside the container:
+just build          # build the dev container
+just test           # everything green (172 tests; 2 expected-fail markers)
+just fixture        # generate the demo repo: a tiny org chart with a story
+just shell          # then, inside the container:
 
 cd fixtures/people-and-teams
 python -m graphstage plan <sha1> <sha2> --repo .   # pick any two SHAs from git log
@@ -120,7 +120,7 @@ The demo repository is a twenty-one-commit story in which every commit
 demonstrates one behavior — renames, deferred references, label changes,
 refused deletes, schema evolution. The [tutorial](docs/tutorial.md) walks it
 commit by commit, with real output at every step. To apply plans to an
-actual database, `make neo4j` starts a disposable one.
+actual database, `just neo4j` starts a disposable one.
 
 You can also install the library straight from git, no clone needed:
 
@@ -190,5 +190,5 @@ tools/                       generators for the demo repo and the golden test fi
 scripts/                     small hands-on entry points (diff explorer, DB check)
 notebooks/                   a guided Jupyter tour of the raw git diffs
 SPEC.md + companions         the normative design documents
-Dockerfile, docker-compose.yml, Makefile     the dev environment
+Dockerfile, docker-compose.yml, justfile     the dev environment
 ```

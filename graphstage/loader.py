@@ -172,7 +172,10 @@ def _manifest_classes(
             "name of its own; bind each manifest class to a separate top-level name",
         )
 
-    return {name: cls for cls, name in named.items()}
+    return {
+        name: cls
+        for cls, name in named.items()
+    }
 
 
 def _run_module(
@@ -237,15 +240,26 @@ def _builtins_without_the_checkout(checkout: Path) -> dict:
     return {**vars(builtins), "__import__": checked_import}
 
 
-def _modules_reached(module: types.ModuleType, name: str, fromlist) -> list[types.ModuleType]:
+def _modules_reached(
+    module: types.ModuleType,
+    name: str,
+    fromlist,
+) -> list[types.ModuleType]:
     """The modules one import statement passes through or binds: every
     package of `import a.b.c`, and `a` plus each submodule named in
     `from a import b, c`."""
     reached = [module]
 
     if fromlist:
-        named = (getattr(module, item, None) for item in fromlist)
-        reached.extend(item for item in named if isinstance(item, types.ModuleType))
+        named = (
+            getattr(module, item, None)
+            for item in fromlist
+        )
+        reached.extend(
+            item
+            for item in named
+            if isinstance(item, types.ModuleType)
+        )
 
         return reached
 
@@ -260,7 +274,10 @@ def _modules_reached(module: types.ModuleType, name: str, fromlist) -> list[type
     return reached
 
 
-def _place_in_the_checkout(module: types.ModuleType, checkout: Path) -> str | None:
+def _place_in_the_checkout(
+    module: types.ModuleType,
+    checkout: Path,
+) -> str | None:
     """Where under `checkout` the module was read from, as a path relative
     to it, or None for a module from anywhere else."""
     places = [getattr(module, "__file__", None), *(getattr(module, "__path__", None) or ())]
@@ -277,7 +294,10 @@ def _place_in_the_checkout(module: types.ModuleType, checkout: Path) -> str | No
 @cache
 def _under_the_checkout(place: str, checkout: Path) -> str | None:
     resolved = Path(place).resolve()
-    installed = any(resolved.is_relative_to(folder) for folder in _installed_folders())
+    installed = any(
+        resolved.is_relative_to(folder)
+        for folder in _installed_folders()
+    )
 
     if installed or not resolved.is_relative_to(checkout):
         return None
@@ -291,9 +311,16 @@ def _installed_folders() -> tuple[Path, ...]:
     graphstage itself. A virtual environment kept inside the data repository
     puts the first two under the working directory."""
     names = ("stdlib", "platstdlib", "purelib", "platlib")
-    found = [sysconfig.get_path(name) for name in names]
+    found = [
+        sysconfig.get_path(name)
+        for name in names
+    ]
     found.append(site.getusersitepackages())
-    folders = {Path(folder).resolve() for folder in found if folder}
+    folders = {
+        Path(folder).resolve()
+        for folder in found
+        if folder
+    }
     folders.add(Path(__file__).resolve().parent)
 
     return tuple(sorted(folders))
