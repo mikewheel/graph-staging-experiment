@@ -1,12 +1,12 @@
 FROM python:3.14-slim
 
-# git, so you can browse the fixture repo from inside the container too.
+# git, for browsing the demo repository from inside the container.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 
 # PYTHONPATH lets `python -m graphstage` run from any folder, such as the
-# fixture repository under fixtures/.
+# demo repository under fixtures/.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/workspace \

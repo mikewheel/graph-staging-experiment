@@ -1,11 +1,10 @@
-"""Input discipline and loading rules — SPEC §1.1, §1.3, §2. (Red until M1/M2.)
+"""Input rules and manifest loading (SPEC §1.1, §1.3, §2).
 
-The fixture tells the story; these tests pin the boundary conditions the
-story has no room for: what is a candidate file, what gets loudly refused,
-what gets silently ignored, and which framework defaults are LOUD. Each test
-builds a tiny synthetic repo (tests/support/compiler_harness.mini_repo) —
-one commit, a handful of files — and asks `materialize` (and, where the
-in-band error path matters, `compile_delta`)."""
+The edge cases the demo repository has no commit for: which files are
+candidates, what is refused, what is ignored, and what the defaults of a
+manifest do. Each test builds a small repository of one commit with
+tests/support/compiler_harness.mini_repo and calls `materialize`, or
+`compile_delta` where the errors inside a changeset matter."""
 
 from __future__ import annotations
 
@@ -46,7 +45,7 @@ class Things(NodeManifest):
         return ctx.path.startswith("things/")
 '''
 
-# A declared rule with NO on_missing: the framework default is loud (§0.1).
+# A declared rule with no on_missing: the default fails the compile (SPEC §2.3).
 LINKED_THINGS_PY = '''\
 from graphstage import EdgeRule, FieldIdentity, NodeManifest
 
@@ -132,7 +131,7 @@ def test_a_data_file_name_ends_with_its_extension(tmp_path):
 
 
 def test_unmatched_candidate_is_silently_ignored(tmp_path):
-    """A candidate matching ZERO manifests is silently ignored in v0 — not a
+    """A candidate matching ZERO manifests is silently ignored — not a
     node, not a warning."""
     repo, _, head = mini_repo(
         tmp_path,
@@ -1027,7 +1026,7 @@ def test_unknown_edge_target_dataset_is_a_load_error(tmp_path):
     assert "teams" in error.detail
 
 
-# --- the loud framework defaults (§0.1) ---------------------------------------
+# --- the defaults that refuse (SPEC §2) ---------------------------------------
 
 
 def test_framework_defaults_are_loud():

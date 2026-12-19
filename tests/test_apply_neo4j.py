@@ -1,16 +1,15 @@
-"""Apply: transaction + compare-and-swap, against a real Neo4j — SPEC §7.
-(Milestone M7; red until then; skips politely when Neo4j is down.)
+"""Apply against a real Neo4j (SPEC §7). The tests skip when no database
+answers.
 
-This file restates the oracle invariant at the database level — the original
-red-suite framing: wiping the database and rebuilding from a tree must equal
-incrementally applying compiled plans, measured by
-tests/support/graph_snapshot.snapshot(). It also pins the ledger discipline:
-a stale plan physically cannot fire, an unappliable plan is refused before
-anything is written, and the foreign-data contract holds (foreign props
-preserved and ignored; foreign edges block managed deletes loudly).
+The oracle invariant is checked in the database: a database emptied and
+loaded from one commit must equal a database brought there plan by plan,
+compared with tests/support/graph_snapshot.snapshot(). The other tests cover
+the ledger (a stale plan is refused, a plan with an error is refused before
+anything is written), Ctrl-C, and data of other origin (a foreign property
+survives, a foreign relationship stops the delete of its node).
 
-WARNING: these tests WIPE the configured database. Point .env at a
-dedicated, blank-slate instance (the compose file provides one).
+WARNING: these tests WIPE the configured database. Point .env at an empty
+instance kept for them, such as the one the compose file provides.
 """
 
 from __future__ import annotations

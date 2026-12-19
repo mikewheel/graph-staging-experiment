@@ -1,10 +1,10 @@
-"""The gse CLI. (SPEC §10.) ::
+"""The `gse` command line (SPEC §10). ::
 
-    gse plan <from_ref> <to_ref>    human-readable changeset (phases,
-                                    annotations, errors), then plan.json;
-                                    nonzero exit if unappliable
-    gse apply plan.json             CAS + transaction (SPEC §7)
-    gse apply --init <ref>          bootstrap ledger / cold start
+    gse plan <from_ref> <to_ref>    compile a range, write plan.json and
+                                    print the plan; exit 2 if it holds an error
+    gse apply plan.json             apply a plan in one transaction (SPEC §7)
+    gse apply --init <ref>          load the whole graph of a commit into an
+                                    empty database
 
 `python -m graphstage ...` runs the same command. It needs no install inside
 the dev container, whose PYTHONPATH holds the repo.
@@ -43,19 +43,19 @@ class _Failure(Exception):
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gse",
-        description="Compile git history of data files into openCypher migration plans.",
+        description="Compile the git history of data files into plans for a graph database.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     plan_cmd = sub.add_parser("plan", help="compile a from->to range into plan.json")
-    plan_cmd.add_argument("from_ref", help="the ref the ledger is at (git rev)")
-    plan_cmd.add_argument("to_ref", help="the ref to migrate to (git rev)")
+    plan_cmd.add_argument("from_ref", help="the commit the database is at")
+    plan_cmd.add_argument("to_ref", help="the commit to move it to")
     plan_cmd.add_argument("--repo", default=".", help="path to the data repository (default: .)")
     plan_cmd.add_argument("--out", "-o", default="plan.json", help="where to write the plan")
 
-    apply_cmd = sub.add_parser("apply", help="apply a plan under the CAS ledger check")
+    apply_cmd = sub.add_parser("apply", help="apply a plan to the database in one transaction")
     apply_cmd.add_argument("plan_file", nargs="?", help="a plan.json written by `gse plan`")
-    apply_cmd.add_argument("--init", metavar="REF", help="bootstrap the ledger / cold start at REF")
+    apply_cmd.add_argument("--init", metavar="REF", help="load the whole graph of REF into an empty database")
     apply_cmd.add_argument("--repo", default=".", help="path to the data repository (default: .)")
 
     return parser

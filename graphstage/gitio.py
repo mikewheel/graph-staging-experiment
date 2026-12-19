@@ -1,16 +1,11 @@
-"""Git plumbing: trees in, raw deltas out.
+"""Reading from git: trees, data files and deltas.
 
-Two disciplines live here, both load-bearing:
-
-- Candidate discovery (SPEC §1.3): data files are tree paths ending in
-  `.yaml`, `.yml` or `.json` outside manifests/. Everything else is invisible
-  to the compiler — no node, no error. A stray README cannot detonate a
-  path-based predicate.
-
-- Raw deltas (SPEC §3): statuses old_ref -> new_ref with rename detection
-  OFF — `find_similar()` is never called. Renames MUST arrive as D+A;
-  fixture B1 tests exactly this, and pygit2's similarity heuristic would
-  helpfully break the test if allowed.
+- Data files (SPEC §1.3) are the paths of a tree that end in `.yaml`, `.yml`
+  or `.json` and lie outside manifests/. The compiler ignores every other
+  file.
+- A delta (SPEC §3.2) lists the files that differ between two commits as
+  added, modified or deleted. Rename detection is off, so a rename arrives
+  as a delete and an add, which the compiler pairs by key.
 """
 
 from __future__ import annotations

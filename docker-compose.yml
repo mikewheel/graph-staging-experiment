@@ -1,8 +1,8 @@
 services:
-  # A dedicated, blank-slate Neo4j for the M7 apply tests and gse apply.
-  # Started on demand: `just neo4j` (or: docker compose --profile db up -d neo4j).
-  # Point .env at it with LOCAL_NEO4J_URI=neo4j://neo4j:7687 (from inside the
-  # dev container) and LOCAL_NEO4J_PASSWORD=graphstage. Dev-only credentials.
+  # An empty Neo4j for the database tests and `gse apply`.
+  # Start it with `just neo4j` (docker compose --profile db up -d neo4j).
+  # Point .env at it with LOCAL_NEO4J_URI=neo4j://neo4j:7687 (the address
+  # inside the dev container) and LOCAL_NEO4J_PASSWORD=graphstage.
   neo4j:
     image: neo4j:5
     profiles: ["db"]
@@ -25,12 +25,12 @@ services:
       - .:/workspace
     env_file:
       - path: .env
-        required: false # fail soft if you haven't created .env yet
+        required: false # the container starts without a .env
     environment:
       IN_CONTAINER: "1"
     extra_hosts:
-      # So the container can reach the Neo4j that runs on *your machine*.
-      # Docker Desktop provides this on macOS/Windows; this line covers Linux too.
+      # Lets the container reach a Neo4j that runs on the host machine.
+      # Docker Desktop provides the name on macOS and Windows; this adds it on Linux.
       - "host.docker.internal:host-gateway"
     ports:
       - "5678:5678" # debugpy — VS Code attaches here

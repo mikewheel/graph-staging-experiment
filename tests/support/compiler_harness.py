@@ -1,14 +1,13 @@
-"""The measuring rig for the compiler contract.
+"""Helpers the compiler tests share.
 
-The oracle invariant (SPEC §8) compares two producers of the same Snapshot:
-`materialize` (wipe-and-rebuild) and the fold of `apply_changeset` over
-per-commit `compile_delta` outputs (the local train). This module drives the
-fold along the fixture's commit graph — main line and side branches — caching
-per (repo, label) so the session doesn't recompile the same prefix for every
-test.
+The oracle invariant (SPEC §8) compares two ways of building a Snapshot:
+`materialize`, and `apply_changeset` over the `compile_delta` of each commit
+in turn. This module does the second along the demo repository's main line
+and side branches, and caches the result per repository and commit label, so
+a test session compiles each prefix once.
 
-It also provides `mini_repo`, a one-commit synthetic repo builder for the
-input-discipline tests that need trees the fixture story has no room for.
+`mini_repo` builds a small repository for the tests that need files the demo
+repository has no commit for.
 """
 
 from __future__ import annotations

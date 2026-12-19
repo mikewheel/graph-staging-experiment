@@ -1,24 +1,21 @@
-"""Ordering — five phases, no runtime DAG. (SPEC §5.)
+"""The order ops run in (SPEC §5). ::
 
-    P1 CreateNode -> P2 SetProps/AddLabel/RemoveLabel -> P3 CreateEdge
-    -> P4 DeleteEdge -> P5 DeleteNode
+    1 CreateNode -> 2 SetProps/AddLabel/RemoveLabel -> 3 CreateEdge
+    -> 4 DeleteEdge -> 5 DeleteNode
 
-Stable lexicographic sort within each phase -> deterministic plans.
+Ops are sorted by phase, and by canonical JSON within a phase, so a plan is
+the same on every run.
 
-DESIGN NOTE: ops carry *existence preconditions*, never *data-value
-dependencies* — no op consumes another op's output. Existence stratifies
-exactly by op type, so the five phases are a topological sort performed at
-design time on five types, instead of at runtime on N ops. Terraform walks a
-DAG per plan because its resources pass values to each other; we proved once
-what it must re-derive every run. Tripwire: the first future op that consumes
-another op's output (DB-generated IDs, computed cross-record fields) ends
-this regime — hire the DAG walker.
+An op needs other things to exist and uses no value another op produces. What
+must exist follows from the type of the op, so one fixed order of five phases
+serves every plan. A tool whose resources pass values to each other sorts a
+dependency graph for each plan, and an op that consumed another op's output,
+such as an id the database generates, would need that here too.
 
-The hazards stay unrepresentable under this ordering: an edge to a
-never-created node was caught by policy upstream; an edge to a node deleted
-in the same changeset cannot exist, because deleted means absent from the new
-tree, and nothing derives edges from absent files. Pending/reverse
-materializations land as ordinary CreateEdge in P3, after P1.
+The compiler leaves nothing for the order to get wrong: a reference to a node
+that is never created is refused or deferred before ordering, and no edge
+leads to a node deleted in the same changeset, because edges derive from the
+files of the new commit.
 """
 
 from __future__ import annotations

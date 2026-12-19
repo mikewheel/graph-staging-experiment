@@ -1,11 +1,10 @@
-"""IR discipline and the five-phase ordering — SPEC §4, §5. (Red until M6.)
+"""What a changeset may hold, and the five phases (SPEC §4, §5).
 
-Ops carry existence preconditions, never data-value dependencies, so ordering
-is a topological sort performed at design time on five op types: P1
-CreateNode -> P2 SetProps/AddLabel/RemoveLabel -> P3 CreateEdge -> P4
-DeleteEdge -> P5 DeleteNode, stable lexicographic within each phase.
-Exclusivity (§4) is a property of what compile produces — asserted here over
-every fixture changeset, not trusted."""
+An op needs other things to exist and uses no value another op produces, so
+one fixed order serves every plan: 1 CreateNode -> 2 SetProps/AddLabel/
+RemoveLabel -> 3 CreateEdge -> 4 DeleteEdge -> 5 DeleteNode, sorted within a
+phase. The rule that a key has a create, a delete or updates (SPEC §4) is
+asserted over the changeset of every commit of the demo repository."""
 
 from __future__ import annotations
 
@@ -89,7 +88,7 @@ def test_ordering_is_deterministic_under_input_shuffling():
 FIXTURE_CHANGESET_LABELS = [
     label
     for label in MAIN_LABELS
-    if label != "F2"  # F2 refuses in v0
+    if label != "F2"  # F2 is refused
 ] + ["B3-AGREE"]
 
 

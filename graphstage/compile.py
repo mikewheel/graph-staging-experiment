@@ -1,19 +1,24 @@
-"""The compilers and the state fold. (SPEC §3 — signatures are normative.)
+"""The two compilers and the functions that relate them (SPEC §3).
 
-Layout of this module:
+- `materialize` builds the graph of one commit from nothing.
+- `compile_delta` compiles the change between two commits into ops, given the
+  graph at the first. A diff that touches `manifests/` is compiled by
+  building the target commit whole and comparing it with that graph.
+- `apply_changeset` applies a changeset to a snapshot, and `diff_snapshots`
+  returns the ops that turn one snapshot into another.
 
-- FileFacts + _facts_for: what ONE data file contributes — matched manifests,
-  stacked labels, unanimous key, props. Pure function of (manifests,
-  FileContext); every compile mode goes through it.
-- _EdgeResolver + _resolve_edges: SPEC §1.1 — declared rules resolve keys
-  (label-gated), auto-hydration resolves path-like strings (existence-gated
-  against the tree, target key via identity resolution on the target's own
-  FileContext).
-- materialize: THE ORACLE and the full-refresh/cold-start compiler. Full walk.
-- compile_delta: THE SYSTEM UNDER TEST — keyed reconciliation of the delta
-  files, plus the derived views (SPEC §1.2): every untouched file's desired
-  edge set recomputed against the effective view and diffed against prev.
-- apply_changeset / diff_snapshots: the pure fold and the keyed differ.
+Both compilers are built from:
+
+- `FileFacts` and `_facts_for`: what one data file contributes, which is its
+  matching manifests, labels, key and properties.
+- `_EdgeResolver` and `_resolve_edges`: reference resolution (SPEC §1.1). A
+  declared rule resolves a key to a node that carries a label of the target
+  dataset. A path reference resolves to the node of the file at that path.
+
+In incremental mode `compile_delta` reconciles the files of the diff by key,
+then resolves the references of every file of the target commit (SPEC §1.2),
+so a file outside the diff gains or loses an edge when its target arrives or
+leaves.
 """
 
 from __future__ import annotations
@@ -383,8 +388,8 @@ def _sorted_errors(errors: list[CompileError]) -> list[CompileError]:
 
 
 def _duplicate_key(key: Key, claimants: Iterable[FileFacts]) -> CompileError:
-    """One global namespace: the same key from different files would merge
-    silently in a keyed dict, so it is an error instead (SPEC §0.1, B4)."""
+    """Keys share one namespace, so two files that resolve to one key would
+    merge into one node. The compile fails instead (SPEC §1)."""
     claims = [
         f"{facts.path} (via {facts.identity_used()})"
         for facts in sorted(claimants, key=lambda facts: facts.path)
@@ -493,17 +498,17 @@ def _walk_tree(repo: pygit2.Repository, tree: TreeView) -> _TreeFacts:
 
 
 def materialize(repo: pygit2.Repository, ref) -> Snapshot:
-    """THE ORACLE and the full-refresh/cold-start compiler. Full walk of the
-    tree: load manifests at ref; for each data file, evaluate predicates
-    (labels), resolve identity (unanimity), collect props; then resolve all
-    edges (SPEC §1.1). Pure: (repo, ref) fully determine the output.
+    """Build the graph of one commit from nothing: load the manifests at
+    `ref`, find the labels, key and properties of each data file, then
+    resolve every reference (SPEC §1.1). The repository and the commit fully
+    determine the result, which is what `compile_delta` is tested against.
 
-    Raises CompileFailed (carrying sorted CompileError ops) for a tree that
-    cannot compile: parse errors, identity conflicts, duplicate keys across
-    files, dangling refs under on_missing=fail, manifest load errors.
+    Raises CompileFailed, carrying sorted CompileError ops, for a commit that
+    does not compile: a manifest or a file is at fault, or else a reference
+    under on_missing="fail" has no target.
 
-    Pending obligations are a derived view, not graph truth, so the snapshot
-    does not carry them."""
+    Open obligations are derived from the properties, so the snapshot does
+    not carry them."""
     return _evaluate_tree(repo, TreeView(repo, ref)).snapshot
 
 
@@ -601,10 +606,11 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
 
 
 def diff_snapshots(prev: Snapshot, new: Snapshot) -> list[Op]:
-    """The keyed differ (v1's two-snapshot diff, alive and well) — and the
-    constructive proof of IR completeness (SPEC §4): create B-only nodes, fix
-    overlap labels/props, create B-only edges, delete A-only edges, delete
-    A-only nodes. Emitted in that phase-friendly order, every loop sorted."""
+    """The ops that turn `prev` into `new`: create the nodes only `new` has,
+    update the labels and properties of the nodes both have, create the edges
+    only `new` has, delete the edges only `prev` has, then delete the nodes
+    only `prev` has. Every loop is sorted, so the result is the same on every
+    run."""
     ops: list[Op] = []
 
     for key in sorted(new.nodes.keys() - prev.nodes.keys()):
@@ -842,16 +848,18 @@ def compile_delta(
     new_ref,
     delta: GitDelta,
 ) -> Changeset:
-    """THE SYSTEM UNDER TEST. Touches only delta files plus the derived views
-    (SPEC §1.2). Mode selection per SPEC §3.3: any path under manifests/ in
-    the delta (or a cold compile with no old ref) routes to full-refresh
-    mode; everything else compiles incrementally, with manifests loaded ONCE,
-    from new_ref — guaranteed identical at both refs in incremental mode.
+    """Compile the change from `old_ref` to `new_ref` into ops, given `prev`,
+    the graph at `old_ref` (SPEC §3.2).
 
-    Errors are reported in-band as CompileError ops. An erroring changeset
-    carries NO state ops: there is no partial plan to mis-apply. They come in
-    the two stages `materialize` has: problems with a file or a manifest
-    first, then, once those are fixed, references and deletes.
+    A delta with a path under manifests/, or an `old_ref` of None, is
+    compiled in full-refresh mode (SPEC §3.3). Any other delta is compiled
+    incrementally with the manifests of `new_ref`, which are those of
+    `old_ref` too.
+
+    Errors are reported as CompileError ops, and a changeset with an error
+    carries no state ops. They come in the two rounds `materialize` has:
+    problems with a file or a manifest first, then, once those are fixed,
+    references and deletes.
 
     A range that changes no file still compiles: it has no state ops, and
     lists the obligations open at the target commit as any other plan does."""
@@ -870,14 +878,14 @@ def compile_delta(
 
 
 def _compile_full_refresh(prev: Snapshot, repo, old_ref, new_ref) -> Changeset:
-    """SPEC §3.3: run the oracle at new_ref and let the keyed differ emit the
-    minimal delta. v0 refreshes the whole tree.
+    """SPEC §3.3: build the graph of `new_ref` whole and compare it with
+    `prev` by key.
 
-    A rules change gets the same scrutiny a data change gets in incremental
-    mode: a delete that on_delete=block forbids is refused, an in-place key
-    edit is warned about, and open obligations are reported. A rules change
-    that re-keys files which did not change is refused (F2): v0 does not
-    re-identify existing nodes."""
+    A rules change gets the checks a data change gets in incremental mode: a
+    delete that on_delete="block" forbids is refused, an in-place key edit is
+    warned about, and open obligations are reported. A rules change that
+    gives a new key to a file that did not change is refused (commit F2 of
+    the demo repository)."""
     try:
         new = _evaluate_tree(repo, TreeView(repo, new_ref))
     except CompileFailed as exc:
@@ -1090,7 +1098,7 @@ def _reidentification_errors(
                 "REIDENTIFICATION_UNSUPPORTED",
                 modules,
                 f"{change} {len(members)} existing file(s): {shown}{more}. Re-keying "
-                "existing nodes through a rules change is not supported in v0 (SPEC §3.3, §12).",
+                "existing nodes through a rules change is not supported (SPEC §3.3).",
             )
         )
 
@@ -1158,7 +1166,7 @@ def _blocked_deletes_after_refresh(
     """BLOCKED_DELETE for every node the refresh removes while a surviving
     node still refers to it and on_delete=block governs it.
 
-    The rules at the target commit decide (SPEC §4): they are run over the
+    The rules at the target commit decide (SPEC §3.5): they are run over the
     node's old file, and give both its policy and the labels a reference to
     it is gated on. A file none of them claims, or none of them can read,
     keeps the policy of the rules that last claimed it. It keeps its labels
@@ -1273,7 +1281,7 @@ def _compile_incremental(
         *(("M", path) for path in moved),
     ]
 
-    # --- keyed reconciliation of the delta files (OLD-KEY RESOLUTION, §3) ----
+    # --- reconciling the files of the delta by key (SPEC §3.2) ---------------
 
     """
     For every M or D entry the old key comes from identity resolution on the

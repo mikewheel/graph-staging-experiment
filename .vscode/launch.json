@@ -20,7 +20,7 @@
       "justMyCode": false
     },
     {
-      "name": "Pytest: green diff suite",
+      "name": "Pytest: git diff tests",
       "type": "debugpy",
       "request": "launch",
       "module": "pytest",
@@ -29,7 +29,7 @@
       "justMyCode": false
     },
     {
-      "name": "Pytest: red compiler contract",
+      "name": "Pytest: compiler tests",
       "type": "debugpy",
       "request": "launch",
       "module": "pytest",

@@ -1,9 +1,9 @@
-"""Plans, determinism, squash≡fold, and the gse CLI — SPEC §8, §10. (Red until M6.)
+"""Plans, their invariants and the `gse` command line (SPEC §8, §10).
 
-Golden plan files live in tests/golden/ and are regenerated only by
-`python tools/regen_goldens.py` — regenerating them is a reviewed act, like
-editing a fixture. They pin the full wire form at once: ops in phase order,
-annotations, and the emitted Cypher text (the §6 harness contract)."""
+Golden plan files live in tests/golden/ and are written by
+`python tools/regen_goldens.py`. Review the diff of a regenerated golden as
+closely as a change to the demo repository. A golden pins the whole file:
+ops in phase order, annotations, and the Cypher text of each op (SPEC §6)."""
 
 from __future__ import annotations
 

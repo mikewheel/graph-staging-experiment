@@ -1,13 +1,15 @@
-"""graphstage — compile git history of YAML data files, interpreted by Python
-strategy manifests, into reviewable, oracle-verified openCypher migration
-plans. Terraform's plan/apply discipline; git as the state file; the full
-rebuild as the oracle.
+"""graphstage compiles the git history of a repository of data files into
+plans that keep a graph database in step with it.
 
-The thesis (SPEC v2): identity is a declared policy, labels are derived
-adjectives, edges are views over data — and every incremental shortcut is
-proven against a from-scratch rebuild after every commit:
+Each YAML or JSON file is a node. Manifests, Python classes committed under
+`manifests/`, give the files their labels, keys and edges. The change between
+two commits compiles to a list of ops, and a plan applies them to Neo4j in
+one transaction.
 
-    apply_changeset(state_{n-1}, compile_delta(...)) == materialize(repo, ref_n)
+`compile_delta` is checked against `materialize`, which builds the graph of a
+commit from nothing. For every pair of commits::
+
+    apply_changeset(prev, compile_delta(prev, repo, old, new, delta)) == materialize(repo, new)
 """
 
 from __future__ import annotations
