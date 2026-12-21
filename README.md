@@ -151,7 +151,8 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | Symptom | Cause and fix |
 |---|---|
 | `just check-neo4j` fails | The database is stopped, or `.env` names another address, user or password. A shell opened with `just shell` before `.env` was edited keeps the old values. |
-| The database tests are skipped | `.env` names no database, or none answered at its address. `just neo4j` starts the bundled one. |
+| On Linux, `just check-neo4j` cannot reach a Neo4j on the host | It listens on the loopback address only, which is its default. Set its `server.bolt.listen_address` to the address of Docker's bridge, usually `172.17.0.1:7687`. To use the bundled one instead, set `LOCAL_NEO4J_URI` to `neo4j://neo4j:7687`. |
+| The database tests are skipped | `.env` names no database, or the one it names did not answer or refused the password. `just neo4j` starts the bundled one. |
 | `gse apply` reports that the ledger is at another commit | The plan was compiled from a commit the database has moved past. Plan again from the commit the message names. |
 | Files under `fixtures/` cannot be edited or removed | On Linux the container writes them as root. `just fixture` deletes and rebuilds them. |
 

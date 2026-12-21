@@ -25,7 +25,7 @@ test *args:
 test-diff *args:
     {{ run }} pytest -m diff "$@"
 
-# Run the compiler tests
+# Run the compiler tests; with a database reachable, some of them WIPE it
 test-compiler *args:
     {{ run }} pytest -m compiler "$@"
 

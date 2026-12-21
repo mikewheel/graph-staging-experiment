@@ -793,7 +793,7 @@ def test_suite() -> Diagram:
         "Plans applied to a live database. These tests wipe it.",
         anchor="start",
     )
-    d.small(466, 290, "test_apply_neo4j.py, test_neo4j_connectivity.py", color=INK, anchor="start", mono=True)
+    d.small(466, 290, "test_apply_neo4j.py and the other database tests", color=INK, anchor="start", mono=True)
 
     return d
 

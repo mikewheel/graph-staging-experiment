@@ -144,7 +144,7 @@ Summary: 4 op(s), 0 pending, 1 warning(s), 0 error(s)
 wrote plan.json
 ```
 
-A changed key is a different node. The plan deletes one and creates the other, and warns, because anything else in the database that hangs off the old node stays behind.
+The plan deletes the node with the old key and creates one with the new key. It warns because a property that another program added to the old node is lost, and a relationship that it added stops the apply.
 
 ## 6. A refused delete
 
@@ -170,7 +170,7 @@ A plan with an error has no ops, and `gse apply` refuses it. On `main`, commit E
 
 ## 7. Apply to a database
 
-Start a database and name it in `.env` as the [README](../README.md) describes, then open a new shell with `just shell`. `gse apply --init` starts an empty database at a commit:
+Start a database and name it in `.env` as the [README](../README.md) describes. If you ran the example there, the bundled database already holds a commit: replace it with `just neo4j-down` and `just neo4j`. Then open a new shell with `just shell` and repeat the `cd` and the `alias` of [Before starting](#before-starting). `gse apply --init` starts an empty database at a commit:
 
 ```
 $ gse apply --init 6ca9758

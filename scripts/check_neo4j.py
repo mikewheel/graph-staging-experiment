@@ -39,8 +39,8 @@ def main() -> int:
         print("  - Is Neo4j actually running on your machine?")
         print("  - Do the values in .env match it? (see .env.example)")
         print("  - From inside Docker, 'localhost' can't work; this script rewrites")
-        print("    it to host.docker.internal automatically — but only when the")
-        print("    IN_CONTAINER=1 env var is set (docker-compose.yml sets it).")
+        print("    it to host.docker.internal automatically, if IN_CONTAINER=1 is set")
+        print("    (docker-compose.yml sets it) or /.dockerenv exists.")
 
         return 1
 

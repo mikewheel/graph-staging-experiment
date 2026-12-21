@@ -10,13 +10,13 @@ The test suite, the demo repository most of it runs on, and the golden plan file
 |---|---|
 | `just test` | Every test |
 | `just test-diff` | `pytest -m diff` |
-| `just test-compiler` | `pytest -m compiler`, which includes the database tests of `test_apply_neo4j.py` |
+| `just test-compiler` | `pytest -m compiler`, which includes most of the database tests |
 | `just test-neo4j` | `pytest -m neo4j` |
 | `just test -m "not neo4j"` | Every test that needs no database |
 
 Arguments after the recipe name go to pytest, as in `just test -k rekey -x`.
 
-The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer.
+The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer or refuses the password.
 
 Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
 
@@ -41,7 +41,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_full_refresh.py` | `compiler` | Commits that change `manifests/`, and the refusal to re-key through a rules change |
 | `test_tree_queries.py` | `compiler` | Predicates that call `ctx.exists()` or `ctx.children()` |
 | `test_rekey_warnings.py` | `compiler` | The `REIDENTIFICATION` warning against the plan's ops |
-| `test_error_sets.py` | `compiler` | `compile_delta` and `materialize` report the same errors for a broken commit |
+| `test_error_sets.py` | `compiler` | `compile_delta` and `materialize` report the same errors for a broken commit, apart from those that depend on the graph before it |
 | `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
 | `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
 | `test_scalar_types.py` | `compiler` | Property values compared with their types, lists included |
@@ -95,7 +95,7 @@ The repository holds people and teams, with manifests `people.py`, `teams.py` an
 | `b4-duplicate-key` | ivan's file takes the id `bob` | Refused: `DUPLICATE_KEY` |
 | `e2-block` | Teams change to `on_delete="block"`, then analytics is deleted | Refused: `BLOCKED_DELETE` |
 
-A second variant, `people-and-teams-path-identity`, differs in one file: `manifests/people.py` declares no identity, so people are keyed by path. There B1 is a delete and a create, B2 is one `SetProps`, and `b4-duplicate-key` compiles.
+A second variant, `people-and-teams-path-identity`, differs in one file: `manifests/people.py` declares no identity, so people are keyed by path. There B1 is a delete and a create, B2 is one `SetProps`, D2 re-keys frank's node to the path of the file, and `b3-conflict` and `b4-duplicate-key` compile.
 
 ## Support modules
 
