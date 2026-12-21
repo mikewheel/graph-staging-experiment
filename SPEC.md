@@ -336,6 +336,8 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 
 `cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan. An index of one of these names that has no constraint, as an interrupted load can leave behind, is replaced.
 
+Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
+
 Data of other origin in the same database:
 
 | Kind | Treatment |

@@ -31,8 +31,9 @@ local host in the URI is replaced with Docker's alias for the host machine.
 from __future__ import annotations
 
 import os
+import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -209,6 +210,71 @@ def _refuse_unmanaged_relationships(
         "the plan deletes a node that has relationships the plan does not manage: "
         f"{'; '.join(held[:5])}{more}; {ROLLED_BACK}"
     )
+
+
+@contextmanager
+def _transaction(session):
+    """The transaction of an apply, rolled back when the block is left with
+    an error that the database and the driver did not raise: a ledger at
+    another commit, an interruption, a relationship the plan does not manage.
+    The session holds the connection then, and the write lock on the ledger
+    goes with the rollback.
+
+    An error of the database or the driver leaves the transaction to the
+    driver. When the database refuses a statement, the driver resets the
+    connection, which rolls the transaction back, and its session gives the
+    connection back to the pool. Version 6.4 of the driver reads from that
+    connection as it closes the transaction. Another thread of the caller
+    may hold the connection by then, and either thread can wait for good.
+    After an error that leaves the session its connection, the session rolls
+    the transaction back as it closes.
+
+    Python closes the generator, where it would resume it, when an
+    interruption keeps the `with` statement from handling the error of its
+    block. The transaction is left to the driver then as well."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    tx = session.begin_transaction()
+    handled = sys.exception()
+
+    try:
+        yield tx
+    except GeneratorExit:
+        raise
+    except BaseException as exc:
+        refused = _follows_an_error_of(exc, (Neo4jError, DriverError), handled)
+
+        if not refused and not tx.closed():
+            with suppress(Neo4jError, DriverError):
+                tx.rollback()
+
+        raise
+
+
+def _follows_an_error_of(
+    exc: BaseException,
+    kinds: tuple,
+    handled: BaseException | None = None,
+) -> bool:
+    """Whether an exception, or one that it was raised from or while
+    handling, is of one of the kinds. The walk ends at `handled`: the error
+    that the caller of the apply was handling when it called."""
+    seen = {id(handled)}
+    chain = [exc]
+
+    while chain:
+        error = chain.pop()
+
+        if error is None or id(error) in seen:
+            continue
+
+        if isinstance(error, kinds):
+            return True
+
+        seen.add(id(error))
+        chain += [error.__cause__, error.__context__]
+
+    return False
 
 
 def _commit(tx, session, plan: Plan) -> None:
@@ -439,7 +505,7 @@ def cold_start(
         for constraint in CONSTRAINTS:
             _create_constraint(session, constraint)
 
-        with session.begin_transaction() as tx:
+        with _transaction(session) as tx:
             """
             The nodes are counted first, so that a load which commits between
             these two reads is known by its ledger.
@@ -524,7 +590,7 @@ def apply_plan(
     with driver.session(database=database) as session:
         one_ledger = _constrain_an_older_ledger(session, plan)
 
-        with session.begin_transaction() as tx:
+        with _transaction(session) as tx:
             recorded = _locked_ledger(tx)
 
             if not recorded:

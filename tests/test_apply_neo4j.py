@@ -55,6 +55,8 @@ from graphstage.db import (
     CONSTRAINTS,
     _change_schema,
     _create_constraint,
+    _follows_an_error_of,
+    _transaction,
     apply_plan,
     cold_start,
     init_ledger,
@@ -503,6 +505,380 @@ def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):
     assert "the database refused `+ (bob :Person) props: " in str(refused.value)
     assert "rolled back" in str(refused.value)
     assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("first_load", [False, True], ids=["apply", "cold"])
+@pytest.mark.parametrize("raised", [ApplyError, KeyboardInterrupt])
+def test_a_refused_statement_leaves_the_transaction_to_its_session(
+    db,
+    fixture_repo,
+    monkeypatch,
+    raised,
+    first_load,
+):
+    """The driver's session has given the connection back by then, and
+    another thread of the caller may hold it. With version 6.4 of the driver,
+    closing the transaction reads from that connection. A KeyboardInterrupt
+    that arrives while the refusal is worded has the refusal as its context
+    only."""
+    import neo4j
+
+    repo = fixture_repo.repo
+
+    if not first_load:
+        init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    with db.session() as session:
+        session.run("CREATE (:Person {name: 'Bob Okafor'})").consume()
+        session.run(
+            "CREATE CONSTRAINT foreign_person_name IF NOT EXISTS "
+            "FOR (p:Person) REQUIRE p.name IS UNIQUE"
+        ).consume()
+
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+    closed = []
+
+    for name in ("__exit__", "close", "rollback"):
+        monkeypatch.setattr(
+            neo4j.Transaction,
+            name,
+            lambda tx, *args, name=name: closed.append(name),
+        )
+
+    def interrupted(op):
+        raise KeyboardInterrupt
+
+    if raised is KeyboardInterrupt:
+        monkeypatch.setattr("graphstage.db.describe_op", interrupted)
+
+    try:
+        with pytest.raises(raised):
+            if first_load:
+                init_ledger(db, repo, sha(fixture_repo, "A2"))
+            else:
+                apply_plan(db, plan)
+    finally:
+        monkeypatch.undo()
+
+        with db.session() as session:
+            session.run("DROP CONSTRAINT foreign_person_name IF EXISTS").consume()
+
+    assert closed == []
+
+
+class KeptSession:
+    """Stands in for a driver, and gives every call one session that stays
+    open after the call."""
+
+    def __init__(self, session):
+        self.kept = session
+
+    def session(self, database=None):
+        return self
+
+    def __enter__(self):
+        return self.kept
+
+    def __exit__(self, *raised):
+        return False
+
+
+def test_an_error_that_the_database_did_not_raise_is_rolled_back_at_once(
+    db,
+    fixture_repo,
+):
+    """The open transaction holds the write lock on the ledger. Here the
+    session outlives each failed call, and the next call begins a transaction
+    in it. One call is made in the caller's handler of a driver error."""
+    from neo4j.exceptions import ServiceUnavailable
+
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A1"))
+    stale = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    with db.session() as session:
+        caller = KeptSession(session)
+
+        with pytest.raises(StalePlanError):
+            apply_plan(caller, stale)
+
+        with pytest.raises(StalePlanError):
+            try:
+                raise ServiceUnavailable("the first try lost its connection")
+            except ServiceUnavailable:
+                apply_plan(caller, stale)
+
+        with pytest.raises(ApplyInterrupted):
+            apply_plan(caller, plan, stopped=lambda: True)
+
+        with pytest.raises(KeyboardInterrupt):
+            apply_plan(caller, plan, stopped=interrupted)
+
+        with pytest.raises(LedgerError):
+            cold_start(caller, Plan(None, sha(fixture_repo, "A2"), []))
+
+        with db.session() as other:
+            open_now = other.run(
+                "SHOW TRANSACTIONS YIELD currentQuery "
+                "WHERE NOT currentQuery STARTS WITH 'SHOW' RETURN count(*) AS n"
+            ).single()["n"]
+
+        apply_plan(caller, plan)
+
+    assert open_now == 0
+    assert ledger_ref(db) == sha(fixture_repo, "A2")
+
+
+def test_an_error_follows_a_driver_error_by_its_cause_or_its_context():
+    """`raise ... from` gives an error its cause. An error raised in a
+    handler without `from` has the context only."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    kinds = (Neo4jError, DriverError)
+    caused, in_handler = RuntimeError("cannot ask whether to stop"), KeyboardInterrupt()
+    caused.__cause__ = Neo4jError()
+    in_handler.__context__ = Neo4jError()
+
+    assert _follows_an_error_of(Neo4jError(), kinds)
+    assert _follows_an_error_of(caused, kinds)
+    assert _follows_an_error_of(in_handler, kinds)
+    assert not _follows_an_error_of(KeyboardInterrupt(), kinds)
+    assert not _follows_an_error_of(caused, (KeyError,))
+
+
+def test_the_walk_over_the_errors_ends_when_they_form_a_cycle():
+    """`raise first from second` in a handler of `second`, which was raised
+    from `first`, gives each error the other as its cause."""
+    first, second = ValueError("first"), ValueError("second")
+    first.__cause__, second.__cause__ = second, first
+    answers = []
+    walk = threading.Thread(
+        target=lambda: answers.append(_follows_an_error_of(first, (KeyError,))),
+        daemon=True,
+    )
+    walk.start()
+    walk.join(5)
+
+    assert answers == [False]
+
+
+def test_the_walk_over_the_errors_goes_on_beside_the_error_of_the_caller():
+    """An apply that is called in a handler of a driver error has that error
+    as the context of its own errors. A refusal is the cause of the error
+    that words it."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    kinds = (Neo4jError, DriverError)
+    handled = DriverError("the first try lost its connection")
+    stale, worded = StalePlanError("stale"), ApplyError("refused")
+    stale.__context__ = handled
+    worded.__cause__, worded.__context__ = Neo4jError(), handled
+
+    assert _follows_an_error_of(stale, kinds)
+    assert not _follows_an_error_of(stale, kinds, handled)
+    assert not _follows_an_error_of(handled, kinds, handled)
+    assert _follows_an_error_of(worded, kinds, handled)
+
+    worded.__cause__, worded.__context__ = handled, Neo4jError()
+
+    assert _follows_an_error_of(worded, kinds, handled)
+
+
+@pytest.mark.parametrize("failure", ["ServiceUnavailable", "ConstraintError"])
+def test_the_error_of_a_failed_rollback_does_not_replace_the_first_error(
+    failure,
+):
+    """The connection can be gone by the time of the rollback. After an
+    interruption between a statement and its answer, the rollback reads the
+    answer, which can be a refusal."""
+    import neo4j.exceptions
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+    tx.rollback.side_effect = getattr(neo4j.exceptions, failure)("no rollback")
+
+    with pytest.raises(StalePlanError):
+        with _transaction(session):
+            raise StalePlanError("the ledger is at another commit")
+
+    assert tx.rollback.call_count == 1
+
+
+def test_a_transaction_whose_generator_is_closed_is_left_to_the_driver():
+    """An interruption between the error of the block and the end of the
+    `with` statement leaves the generator at its `yield`, and Python closes
+    it there. The error of the block can have been a refusal."""
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+    entered = _transaction(session)
+
+    assert entered.__enter__() is tx
+
+    entered.gen.close()
+
+    assert tx.rollback.call_count == 0
+
+
+def test_an_error_of_the_driver_leaves_the_transaction_to_its_session():
+    """ServiceUnavailable is a DriverError and no Neo4jError."""
+    from neo4j.exceptions import ServiceUnavailable
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+
+    with pytest.raises(ServiceUnavailable):
+        with _transaction(session):
+            raise ServiceUnavailable("the connection is gone")
+
+    assert tx.rollback.call_count == 0
+
+
+def test_a_refusal_in_the_callers_handler_of_a_driver_error_is_left_as_well():
+    """A caller that applies again after a lost connection can do so in its
+    handler of that error, which is then the context of the refusal."""
+    from neo4j.exceptions import ClientError, ServiceUnavailable
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+
+    with pytest.raises(ApplyError):
+        try:
+            raise ServiceUnavailable("the first try lost its connection")
+        except ServiceUnavailable:
+            with _transaction(session):
+                try:
+                    raise ClientError("a constraint refuses the statement")
+                except ClientError as exc:
+                    raise ApplyError("the database refused an op") from exc
+
+    assert tx.rollback.call_count == 0
+
+
+"""
+Run in a process of its own, which is ended if a thread stays stuck. Argument
+1 is "cold" for first loads of an empty database, or "apply" for a plan with
+an op that a constraint of other origin refuses.
+"""
+REFUSALS_AT_ONCE = """
+import os
+import sys
+import threading
+import time
+from collections import Counter
+
+import neo4j
+
+from graphstage import ApplyError, CreateNode, LedgerError, Plan
+from graphstage.db import apply_plan, cold_start, resolve_settings
+
+settings = resolve_settings()
+first = Plan(None, "a" * 40, [CreateNode("a", frozenset({"Thing"}), {"name": "a"})])
+refused = Plan("a" * 40, "b" * 40, [CreateNode("b", frozenset({"Taken"}), {"name": "a"})])
+outcomes = []
+
+
+def load(driver, start):
+    start.wait()
+
+    try:
+        if sys.argv[1] == "cold":
+            cold_start(driver, first)
+        else:
+            apply_plan(driver, refused)
+
+        outcomes.append("done")
+    except (ApplyError, LedgerError) as exc:
+        outcomes.append(type(exc).__name__)
+
+
+with neo4j.GraphDatabase.driver(
+    settings.uri,
+    auth=(settings.user, settings.password),
+    max_connection_pool_size=8,
+) as driver:
+    for _ in range(3):
+        with driver.session() as session:
+            session.run("MATCH (n) DETACH DELETE n").consume()
+
+        if sys.argv[1] == "apply":
+            cold_start(driver, first)
+
+            with driver.session() as session:
+                session.run("CREATE (:Taken {name: 'a'})").consume()
+
+        start = threading.Barrier(32)
+        threads = [
+            threading.Thread(target=load, args=(driver, start), daemon=True)
+            for _ in range(32)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        deadline = time.monotonic() + 20
+
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+
+        stuck = sum(
+            thread.is_alive()
+            for thread in threads
+        )
+
+        if stuck:
+            print(f"{stuck} of 32 threads did not return")
+            sys.stdout.flush()
+            os._exit(3)
+
+    print(sorted(Counter(outcomes).items()))
+"""
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcomes"),
+    [
+        ("cold", "[('LedgerError', 93), ('done', 3)]"),
+        ("apply", "[('ApplyError', 96)]"),
+    ],
+    ids=["cold", "apply"],
+)
+def test_refusals_in_many_threads_of_one_driver_leave_no_thread_waiting(
+    db,
+    kind,
+    outcomes,
+):
+    """32 threads share a driver with 8 connections, three times over. A
+    connection that one thread gives back after a refusal goes to the next
+    thread at once."""
+    taken = "CONSTRAINT foreign_taken_name IF EXISTS"
+
+    with db.session() as session:
+        session.run(
+            "CREATE CONSTRAINT foreign_taken_name IF NOT EXISTS "
+            "FOR (n:Taken) REQUIRE n.name IS UNIQUE"
+        ).consume()
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", REFUSALS_AT_ONCE, kind],
+            capture_output=True,
+            text=True,
+            cwd=Path(__file__).resolve().parents[1],
+            timeout=120,
+        )
+    finally:
+        with db.session() as session:
+            session.run(f"DROP {taken}").consume()
+
+    assert (result.returncode, result.stdout.strip()) == (0, outcomes), result.stderr
 
 
 # --- property types reach the database ----------------------------------------
