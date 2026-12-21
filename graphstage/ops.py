@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Union
 
+from .manifest import RESERVED_LABELS, RESERVED_PROP
 from .model import Key, Scalar
 
 # --- state ops ----------------------------------------------------------------
@@ -241,9 +242,30 @@ _WIRE_FIELDS = {
 }
 
 
+def check_reserved_names(op: Op) -> None:
+    """Protect the compiler's node key and labels (SPEC §1.3)."""
+    match op:
+        case CreateNode(labels=labels, props=props):
+            if RESERVED_PROP in props:
+                raise ValueError(f"property {RESERVED_PROP!r} is reserved")
+        case SetProps(set=set_, unset=unset):
+            if RESERVED_PROP in set_ or RESERVED_PROP in unset:
+                raise ValueError(f"property {RESERVED_PROP!r} is reserved")
+
+            return
+        case AddLabel(label=label) | RemoveLabel(label=label):
+            labels = (label,)
+        case _:
+            return
+
+    for label in RESERVED_LABELS:
+        if label in labels:
+            raise ValueError(f"label {label!r} is reserved")
+
+
 def op_from_dict(d: dict) -> Op:
     """The op that `op_to_dict` wrote as `d`. Raises ValueError for anything
-    else: an unknown op name, a missing field, or a field of the wrong type.
+    else, including an unknown op, a missing or mistyped field, or a reserved name.
 
     A string where a list belongs would otherwise be read letter by letter,
     and a number or a list would reach the database as a key."""
@@ -260,6 +282,13 @@ def op_from_dict(d: dict) -> Op:
         if not holds(d[field]):
             raise ValueError(f"{name}.{field} must be {wanted}, not {_brief(d[field])}")
 
+    op = _decode_op(name, d)
+    check_reserved_names(op)
+
+    return op
+
+
+def _decode_op(name: str, d: dict) -> Op:
     match name:
         case "CreateNode":
             return CreateNode(d["key"], frozenset(d["labels"]), dict(d["props"]))

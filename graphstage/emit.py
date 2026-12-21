@@ -29,6 +29,7 @@ from .ops import (
     RemoveLabel,
     SetProps,
     StateOp,
+    check_reserved_names,
 )
 
 
@@ -61,6 +62,11 @@ def _safe(name: str, kind: str) -> str:
 def emit_op(op: StateOp) -> list[Statement]:
     """The statement(s) for one state op, per the SPEC §6 templates.
     Annotations are not accepted here: they emit nothing by definition."""
+    try:
+        check_reserved_names(op)
+    except ValueError as exc:
+        raise EmitError(str(exc)) from exc
+
     match op:
         case CreateNode(key=key, labels=labels, props=props):
             text = "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key"
