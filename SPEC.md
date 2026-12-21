@@ -324,6 +324,7 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | An op breaks the rules of §4 | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |

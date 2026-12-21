@@ -22,7 +22,9 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -49,7 +51,7 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage.__main__ import main
-from graphstage.db import CONSTRAINTS, apply_plan, cold_start, init_ledger
+from graphstage.db import CONSTRAINTS, _change_schema, apply_plan, cold_start, init_ledger
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
@@ -897,6 +899,293 @@ def test_a_cold_start_creates_both_constraints(new_db, fixture_repo):
         ("graphstage_staged_key", "UNIQUENESS", ("_Staged",), ("_key",)),
         ("graphstage_one_ledger", "UNIQUENESS", ("_StagingMeta",), ("singleton",)),
     }
+
+
+def test_the_constraints_are_created_outside_a_transaction_function(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """With version 6.4 of the driver, a statement that is refused inside one
+    can leave another thread of the caller waiting for good."""
+    import neo4j
+
+    monkeypatch.delattr(neo4j.Session, "execute_write")
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert constraints(new_db) >= set(OURS)
+
+
+def test_a_schema_statement_is_sent_again_after_a_deadlock_only(monkeypatch):
+    """Neo4j ends one of two sessions that wait for each other."""
+    from neo4j.exceptions import ClientError, TransientError
+
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    session = MagicMock()
+    session.run.side_effect = [TransientError(), TransientError(), MagicMock()]
+    _change_schema(session, "DROP INDEX things IF EXISTS")
+
+    assert session.run.call_count == 3
+
+    session.run.side_effect = ClientError()
+
+    with pytest.raises(ClientError):
+        _change_schema(session, "DROP INDEX things IF EXISTS")
+
+    assert session.run.call_count == 4
+
+
+def test_the_first_load_of_a_server_logs_no_warning(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    caplog,
+):
+    """A server warns of a property that it has never stored. This one has
+    stored `applied_ref`, so the load writes another name."""
+    import neo4j
+
+    run = neo4j.Transaction.run
+    unknown = f"ref_{uuid.uuid4().hex}"
+
+    def run_with_the_other_name(tx, query, *args):
+        return run(tx, query.replace("applied_ref", unknown), *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_with_the_other_name)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    with new_db.session() as session:
+        ledger = session.run("MATCH (m:_StagingMeta) RETURN properties(m) AS held").single()["held"]
+
+    assert ledger == {"singleton": True, unknown: sha(fixture_repo, "A1")}
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("neo4j")
+    ] == []
+
+
+def twice_at_once(call) -> list[str]:
+    """The outcomes of two calls that start at the same moment, sorted: the
+    name of the exception, or "done"."""
+    start = threading.Barrier(2)
+    outcomes = []
+
+    def run() -> None:
+        start.wait()
+
+        try:
+            call()
+            outcomes.append("done")
+        except BaseException as exc:
+            outcomes.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=run), threading.Thread(target=run)]
+
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join(timeout=60)
+
+    return sorted(outcomes)
+
+
+def test_one_of_two_first_loads_at_once_is_told_of_the_other(
+    new_db,
+    fixture_repo,
+):
+    """Two sessions that create the same constraint deadlock in Neo4j."""
+
+    def load() -> None:
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+    assert twice_at_once(load) == ["LedgerError", "done"]
+    assert snapshot(new_db) == expected_db(
+        materialize(fixture_repo.repo, sha(fixture_repo, "A3")),
+        sha(fixture_repo, "A3"),
+    )
+
+
+def test_a_load_that_ends_while_another_looks_is_known_by_its_ledger(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """The second load reads the database twice, and the first one runs from
+    start to end in between. The refusal must not advise to delete its nodes."""
+    import neo4j
+
+    run = neo4j.Transaction.run
+    reads = []
+
+    def run_after_the_other_load(tx, query, *args):
+        reads.append(query)
+
+        if len(reads) == 2:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+        return run(tx, query, *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_after_the_other_load)
+
+    with pytest.raises(LedgerError, match="a \\(:_StagingMeta\\) ledger already exists"):
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+
+# --- a database that an earlier version started -----------------------------------
+
+
+@pytest.fixture()
+def older_db(new_db, fixture_repo):
+    """A0 loaded as graphstage did before the ledger had a constraint."""
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A0"))
+
+    with new_db.session() as session:
+        session.run("MATCH (m:_StagingMeta) REMOVE m.singleton").consume()
+        session.run("DROP CONSTRAINT graphstage_one_ledger").consume()
+
+    return new_db
+
+
+def constraints(driver) -> set[str]:
+    with driver.session() as session:
+        return set(session.run("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names").single()["names"])
+
+
+def test_an_apply_holds_an_older_ledger_to_one_node(older_db, fixture_repo):
+    import neo4j
+
+    repo = fixture_repo.repo
+    apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A1")),
+        sha(fixture_repo, "A1"),
+    )
+
+    with older_db.session() as session, pytest.raises(neo4j.exceptions.ConstraintError):
+        session.run("CREATE (:_StagingMeta {singleton: true})").consume()
+
+
+@pytest.mark.parametrize(
+    "ledgers, start, refusal",
+    [
+        (1, "A1", StalePlanError),
+        (2, "A0", LedgerError),
+    ],
+)
+def test_a_refused_apply_leaves_an_older_ledger_as_it_was(
+    older_db,
+    fixture_repo,
+    ledgers,
+    start,
+    refusal,
+):
+    if ledgers == 2:
+        with older_db.session() as session:
+            session.run(
+                "CREATE (:_StagingMeta {applied_ref: $ref})",
+                ref=sha(fixture_repo, "A0"),
+            ).consume()
+
+    before = snapshot(older_db)
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, start), sha(fixture_repo, "A2"))
+
+    with pytest.raises(refusal):
+        apply_plan(older_db, plan)
+
+    assert snapshot(older_db) == before
+    assert "graphstage_one_ledger" not in constraints(older_db)
+
+
+def test_an_older_ledger_moves_on_where_the_constraint_is_refused(
+    older_db,
+    fixture_repo,
+):
+    """A user who may not change the schema is refused it. Community Edition
+    has no such users, and an index in the way is refused alike."""
+    repo = fixture_repo.repo
+
+    with older_db.session() as session:
+        session.run("CREATE INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)").consume()
+
+    try:
+        apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+        assert ledger_ref(older_db) == sha(fixture_repo, "A1")
+        assert "graphstage_one_ledger" not in constraints(older_db)
+    finally:
+        with older_db.session() as session:
+            session.run("DROP INDEX in_the_way").consume()
+
+    apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
+
+    assert "graphstage_one_ledger" in constraints(older_db)
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A2")),
+        sha(fixture_repo, "A2"),
+    )
+
+
+def test_an_apply_that_waited_for_an_older_one_leaves_the_ledger_to_the_next(
+    older_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """An apply of the earlier version ends after this one has looked at the
+    ledger and before it locks it. `singleton` says that the constraint is
+    there, so only an apply that has created the constraint may set it."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    plans = [
+        build_plan(repo, sha(fixture_repo, start), sha(fixture_repo, end))
+        for start, end in (("A0", "A1"), ("A1", "A2"), ("A2", "A3"))
+    ]
+    run = neo4j.Transaction.run
+    other = [plans[0]]
+
+    def run_after_the_older_apply(tx, query, *args):
+        while other:
+            plan = other.pop()
+
+            with older_db.session() as session:
+                for statement in emit(order_state_ops(plan.changeset)):
+                    session.run(statement.cypher, statement.params).consume()
+
+                session.run("MATCH (m:_StagingMeta) SET m.applied_ref = $ref", ref=plan.to_ref).consume()
+
+        return run(tx, query, *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_after_the_older_apply)
+    apply_plan(older_db, plans[1])
+
+    with older_db.session() as session:
+        ledger = session.run("MATCH (m:_StagingMeta) RETURN properties(m) AS held").single()["held"]
+
+    assert ledger == {"applied_ref": sha(fixture_repo, "A2")}
+
+    apply_plan(older_db, plans[2])
+
+    assert "graphstage_one_ledger" in constraints(older_db)
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A3")),
+        sha(fixture_repo, "A3"),
+    )
+
+
+def test_one_of_two_applies_at_once_to_an_older_ledger_is_stale(
+    older_db,
+    fixture_repo,
+):
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    assert twice_at_once(lambda: apply_plan(older_db, plan)) == ["StalePlanError", "done"]
+    assert "graphstage_one_ledger" in constraints(older_db)
+
+
+# --- cold starts that are refused -------------------------------------------------
 
 
 @pytest.mark.parametrize("label", ["A0", "A1"])

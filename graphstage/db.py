@@ -30,6 +30,7 @@ local host in the URI is replaced with Docker's alias for the host machine.
 from __future__ import annotations
 
 import os
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -250,12 +251,74 @@ What `gse apply --init` asks of the database. Managed nodes are unique by
 carries `singleton: true`, so the second constraint allows one ledger: of two
 cold starts that begin together, the second waits at its CREATE and fails.
 """
+ONE_LEDGER = (
+    "CREATE CONSTRAINT graphstage_one_ledger IF NOT EXISTS "
+    "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE"
+)
 CONSTRAINTS = (
     "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
     "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
-    "CREATE CONSTRAINT graphstage_one_ledger IF NOT EXISTS "
-    "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+    ONE_LEDGER,
 )
+
+
+def _change_schema(session, statement: str) -> None:
+    """Run one schema statement in a transaction of its own, because Neo4j does
+    not mix schema and data changes. Two sessions that change the schema at
+    the same time can deadlock, and the one that Neo4j ends tries again.
+
+    `execute_write` would try again by itself. After a refused statement it
+    reads from a connection that it has given back, though, and with version
+    6.4 of the driver that can leave another thread waiting for good."""
+    from neo4j.exceptions import Neo4jError
+
+    for wait in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            session.run(statement).consume()
+
+            return
+        except Neo4jError as exc:
+            if wait is None or not exc.is_retryable():
+                raise
+
+        time.sleep(wait)
+
+
+def _ledgers(runner) -> list[dict]:
+    """The properties of every ledger node. By its name, the server would warn
+    of a property it has never stored."""
+    rows = runner.run("MATCH (m:_StagingMeta) RETURN properties(m) AS ledger")
+
+    return [row["ledger"] for row in rows]
+
+
+def _constrain_an_older_ledger(session, plan: Plan) -> bool:
+    """Create the one-ledger constraint if an earlier version started this
+    database: its ledger has no `singleton`. A ledger at another commit is
+    left as it is, since the apply refuses it unless an apply that is still
+    running moves it to the plan's `from_ref`.
+
+    Returns whether the constraint was created, so that the apply is to set
+    `singleton`. The database refuses the constraint to a user who may not
+    change its schema, and the plan can be applied without it. The ledger
+    then stays without `singleton`, and the next apply tries again."""
+    from neo4j.exceptions import Neo4jError
+
+    ledgers = _ledgers(session)
+
+    if (
+        len(ledgers) != 1
+        or ledgers[0].get("applied_ref") != plan.from_ref
+        or ledgers[0].get("singleton") is True
+    ):
+        return False
+
+    try:
+        _change_schema(session, ONE_LEDGER)
+    except Neo4jError:
+        return False
+
+    return True
 
 
 def _stuck_ledger(applied_ref) -> LedgerError:
@@ -341,14 +404,18 @@ def cold_start(
         raise LedgerError("a cold start takes a plan with no from_ref; apply this one with apply_plan")
 
     with driver.session(database=database) as session:
-        # Schema operations cannot share a transaction with data operations.
         for constraint in CONSTRAINTS:
-            session.run(constraint).consume()
+            _change_schema(session, constraint)
 
         with session.begin_transaction() as tx:
+            """
+            The nodes are counted first, so that a load which commits between
+            these two reads is known by its ledger.
+            """
+            managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
             recorded = [
-                row["applied_ref"]
-                for row in tx.run("MATCH (m:_StagingMeta) RETURN m.applied_ref AS applied_ref")
+                ledger.get("applied_ref")
+                for ledger in _ledgers(tx)
             ]
 
             if len(recorded) == 1 and not is_commit_id(recorded[0]):
@@ -359,8 +426,6 @@ def cold_start(
                     "a (:_StagingMeta) ledger already exists; refusing to re-init "
                     "(wipe the database first if a cold start is really what you want)"
                 )
-
-            managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
 
             if managed:
                 """
@@ -417,6 +482,8 @@ def apply_plan(
         raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
 
     with driver.session(database=database) as session:
+        one_ledger = _constrain_an_older_ledger(session, plan)
+
         with session.begin_transaction() as tx:
             recorded = _locked_ledger(tx)
 
@@ -442,9 +509,14 @@ def apply_plan(
                     f"compiled; re-plan from {recorded[0]}"
                 )
 
+            moved = {"applied_ref": plan.to_ref}
+
+            if one_ledger:
+                moved["singleton"] = True
+
             tx.run(
-                "MATCH (m:_StagingMeta) SET m.applied_ref = $to_ref REMOVE m._lock",
-                {"to_ref": plan.to_ref},
+                "MATCH (m:_StagingMeta) SET m += $moved REMOVE m._lock",
+                {"moved": moved},
             ).consume()
             _run_statements(tx, plan, stopped)
             _commit(tx, session, plan)

@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pygit2
@@ -44,6 +45,7 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage import __main__ as cli
+from graphstage.db import in_container
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
 
@@ -502,18 +504,26 @@ def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):
 
 @pytest.fixture()
 def vanishing_database():
-    """The address of a server that agrees on a Bolt version and then drops
-    the connection, as a database does when it goes away mid-session."""
+    """The settings of a server that agrees on a Bolt version and then drops
+    the connection, as a database does when it goes away mid-session, and a
+    list that grows with each connection.
+
+    In a container `gse` takes 127.0.0.1 for the host machine, and leaves
+    the other loopback addresses of Linux alone."""
+    address = "127.0.0.2" if in_container() else "127.0.0.1"
+    taken = []
     server = socket.socket()
-    server.bind(("127.0.0.1", 0))
+    server.bind((address, 0))
     server.listen(8)
 
     def serve():
         while True:
             try:
-                connection, _ = server.accept()
+                connection, peer = server.accept()
             except OSError:
                 return
+
+            taken.append(peer)
 
             with connection:
                 connection.recv(64)
@@ -527,7 +537,7 @@ def vanishing_database():
 
     threading.Thread(target=serve, daemon=True).start()
 
-    yield {**NO_DATABASE, "LOCAL_NEO4J_URI": f"bolt://127.0.0.1:{server.getsockname()[1]}"}
+    yield {**NO_DATABASE, "LOCAL_NEO4J_URI": f"bolt://{address}:{server.getsockname()[1]}"}, taken
 
     server.close()
 
@@ -544,20 +554,32 @@ def planned(fixture_repo, tmp_path) -> Path:
     return out
 
 
+@pytest.mark.parametrize("init", [False, True])
 @pytest.mark.parametrize("database", ["unreachable", "vanishing"])
 def test_cli_apply_reports_a_database_failure_on_one_line(
     fixture_repo,
     tmp_path,
     vanishing_database,
     database,
+    init,
 ):
+    """It does so at once. The driver can spend 30 seconds on new attempts."""
     pytest.importorskip("neo4j")
-    env = NO_DATABASE if database == "unreachable" else vanishing_database
+    vanishing, taken = vanishing_database
+    env = NO_DATABASE if database == "unreachable" else vanishing
 
-    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env=env)
+    if init:
+        target = ["--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)]
+    else:
+        target = [str(planned(fixture_repo, tmp_path))]
+
+    started = time.monotonic()
+    result = run_gse("apply", *target, env=env)
 
     assert_plain_failure(result, "database at ")
     assert len(result.stderr.splitlines()) == 1
+    assert time.monotonic() - started < 15
+    assert bool(taken) is (database == "vanishing")
 
 
 @pytest.mark.parametrize(
