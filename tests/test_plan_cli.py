@@ -400,7 +400,36 @@ def test_cli_plan_names_a_ref_that_is_not_a_commit(fixture_repo, tmp_path):
 def test_cli_plan_names_a_path_that_is_not_a_repository(tmp_path):
     result = run_gse("plan", "a", "b", "--repo", str(tmp_path), "--out", str(tmp_path / "plan.json"))
 
-    assert_plain_failure(result, "no git repository at", "--repo")
+    assert_plain_failure(result, "cannot open a git repository at", "--repo", "not found")
+
+
+def test_cli_plan_reports_a_repository_path_it_cannot_follow(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+
+    result = run_gse("plan", "a", "b", "--repo", str(loop), "--out", str(tmp_path / "plan.json"))
+
+    assert_plain_failure(result, "cannot open a git repository at", "symbolic links")
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+def test_cli_plan_reports_a_git_file_it_may_not_read(tmp_path):
+    """As after a commit by root, whose objects nobody else may read."""
+    files = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(tmp_path / "data", files | {"things/a.yaml": "id: a\n"}, parent_files=files)
+    blob = str(repo[new].tree["things"]["a.yaml"].id)
+    stored = Path(repo.path) / "objects" / blob[:2] / blob[2:]
+    stored.chmod(0)
+
+    result = run_gse(
+        "plan", str(old), str(new),
+        "--repo", str(tmp_path / "data"),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "Permission denied")
+    assert len(result.stderr.splitlines()) == 1
 
 
 def test_cli_plan_says_when_the_repository_encloses_the_given_path(tmp_path):
@@ -635,6 +664,31 @@ def test_cli_apply_reports_a_host_name_the_resolver_cannot_encode(
     assert len(result.stderr.splitlines()) == 1
 
 
+def test_cli_apply_reports_a_host_that_the_driver_cannot_resolve(
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    """Version 5 of the driver raises a bare ValueError for one, and version 6
+    an error of its own."""
+    neo4j = pytest.importorskip("neo4j")
+    plan = planned(fixture_repo, tmp_path)
+
+    def session(driver, **config):
+        raise ValueError("Cannot resolve address nosuchhost.invalid:7687")
+
+    monkeypatch.setattr(neo4j.Driver, "session", session)
+    monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://nosuchhost.invalid:7687")
+
+    status = cli.main(["apply", str(plan)])
+    (line,) = capsys.readouterr().err.splitlines()
+
+    assert status == 2
+    assert line.startswith("error: database at bolt://nosuchhost.invalid:7687 (user ")
+    assert line.endswith(": ValueError: Cannot resolve address nosuchhost.invalid:7687")
+
+
 @pytest.mark.parametrize(
     "name",
     ["\x1b[2J\x1b[1;1Hpwned.yaml", "a\nerror: all is well.yaml"],
@@ -686,6 +740,21 @@ def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):
     )
 
     assert_plain_failure(result, "does not compile", "DUPLICATE_KEY")
+
+
+def test_cli_init_does_not_blame_the_database_for_a_compiler_error(
+    fixture_repo,
+    monkeypatch,
+):
+    pytest.importorskip("neo4j")
+
+    def compile_with_a_bug(repo, ref):
+        raise ValueError("a bug in the compiler")
+
+    monkeypatch.setattr(cli, "build_init_plan", compile_with_a_bug)
+
+    with pytest.raises(ValueError, match="a bug in the compiler"):
+        cli.main(["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)])
 
 
 # --- CLI output: the same plan whatever the terminal ---------------------------
