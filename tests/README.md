@@ -42,6 +42,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_tree_queries.py` | `compiler` | Predicates that call `ctx.exists()` or `ctx.children()` |
 | `test_rekey_warnings.py` | `compiler` | The `REIDENTIFICATION` warning against the plan's ops |
 | `test_error_sets.py` | `compiler` | `compile_delta` and `materialize` report the same errors for a broken commit |
+| `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
 | `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
 | `test_scalar_types.py` | `compiler` | Property values compared with their types |
 | `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module and what a manifest may import |

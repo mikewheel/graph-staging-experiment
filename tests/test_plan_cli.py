@@ -1176,6 +1176,73 @@ def test_cli_plan_reports_a_missing_object_on_one_line(tmp_path):
     assert not out.exists()
 
 
+REFUSES_THE_FIRST_FILE_PY = '''\
+import sys
+
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        asked = sys.modules.setdefault("_things_asked", [])
+        asked.append(ctx.path)
+
+        return len(asked) > 1 and ctx.path.startswith("things/")
+'''
+
+ACCEPTS_AN_ID_ONCE_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+    seen = set()
+
+    def matches(self, ctx):
+        key = ctx.data()["id"]
+        is_new = key not in self.seen
+        self.seen.add(key)
+
+        return is_new
+'''
+
+
+@pytest.mark.parametrize(
+    "manifest, change",
+    [
+        (REFUSES_THE_FIRST_FILE_PY, {"things/b.yaml": "id: b\n"}),
+        (ACCEPTS_AN_ID_ONCE_PY, {"things/a.yaml": "id: a\nsize: 2\n"}),
+    ],
+    ids=["refuses the first file", "accepts an id once"],
+)
+def test_cli_plan_names_a_file_whose_manifest_gives_two_answers(
+    tmp_path,
+    manifest,
+    change,
+):
+    """`gse plan` evaluates the starting commit, then the range, and these
+    predicates answer differently the second time."""
+    data = tmp_path / "data"
+    parent = {"manifests/things.py": manifest, "things/a.yaml": "id: a\n"}
+    _, old, new = mini_repo(data, parent | change, parent_files=parent)
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
+
+    assert_plain_failure(
+        result,
+        "'things/a.yaml'",
+        "under things.Things",
+        "a manifest gave two answers for one file, which SPEC ",
+        " rules out, or that graph is of another commit",
+    )
+    assert len(result.stderr.splitlines()) == 1
+    assert not out.exists()
+
+
 def test_a_context_with_no_tree_answers_tree_queries():
     """A rule author's own test builds a FileContext from a path and a text,
     and calls a predicate that asks about the tree."""

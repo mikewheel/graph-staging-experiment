@@ -30,6 +30,7 @@ from .errors import (
     PlanFormatError,
     PlanUnappliable,
     StalePlanError,
+    StateMismatchError,
     UnknownRefError,
 )
 from .gitio import GitDelta, TreeView, git_delta, resolve_commit
@@ -91,8 +92,8 @@ __all__ = [
     "MissingObjectError", "NodeManifest", "NodeRecord", "Op", "PathIdentity",
     "PendingEdge", "Plan",
     "PlanFormatError", "PlanUnappliable", "RemoveLabel", "Scalar", "SetProps",
-    "Snapshot", "StalePlanError", "StateOp", "Statement", "TreeView",
-    "UnknownRefError", "apply_changeset", "build_init_plan", "build_plan",
+    "Snapshot", "StalePlanError", "StateMismatchError", "StateOp", "Statement",
+    "TreeView", "UnknownRefError", "apply_changeset", "build_init_plan", "build_plan",
     "canon", "compile_delta", "compile_errors", "compile_warnings",
     "describe_op", "diff_snapshots", "emit", "emit_op", "git_delta",
     "load_manifests", "materialize", "op_from_dict", "op_to_dict",

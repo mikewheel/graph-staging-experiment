@@ -35,6 +35,7 @@ from .errors import (
     ManifestLoadError,
     MissingIdentityFieldError,
     PlanUnappliable,
+    StateMismatchError,
 )
 from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
 from .loader import RAISED_BY_RULES, LoadedManifest, load_manifests
@@ -1253,6 +1254,25 @@ def _moved_by_the_tree(
     return moved
 
 
+def _mismatch(
+    facts: FileFacts,
+    old_tree: TreeView,
+    found: str,
+) -> StateMismatchError:
+    """The error for a file whose key contradicts the previous state. `found` is
+    the rest of a sentence about that state."""
+    rules = ", ".join(
+        lm.qualname
+        for lm in facts.matched
+    )
+
+    return StateMismatchError(
+        f"{facts.path!r} has the key {facts.key!r} under {rules}, and the graph built for "
+        f"commit {old_tree.sha[:7]} {found}. Either a manifest gave two answers for one "
+        "file, which SPEC §2.4 rules out, or that graph is of another commit"
+    )
+
+
 def _compile_incremental(
     prev: Snapshot,
     repo,
@@ -1301,7 +1321,10 @@ def _compile_incremental(
             old_text = old_tree.read(path)
 
             if old_text is None:
-                raise ValueError(f"delta lists {status} {path!r} but old tree has no such file")
+                raise StateMismatchError(
+                    f"the delta lists {status} {path!r}, and commit {old_tree.sha[:7]} holds no "
+                    "such file; compile_delta takes the git_delta of its own two commits"
+                )
 
             try:
                 old_facts = _facts_for(manifests, FileContext(path, old_text, tree=old_tree))
@@ -1310,10 +1333,7 @@ def _compile_incremental(
 
             if old_facts is not None:
                 if old_facts.key not in prev.nodes:
-                    raise ValueError(
-                        f"ledger drift: old content of {path!r} resolves to key "
-                        f"{old_facts.key!r}, which is absent from the previous state"
-                    )
+                    raise _mismatch(old_facts, old_tree, "lacks that node")
 
                 old_side[old_facts.key] = old_facts
                 key_before[path] = old_facts.key
@@ -1344,9 +1364,10 @@ def _compile_incremental(
             claimants = _claimants(resolver, data_paths, key)
 
             if len(claimants) < 2:
-                raise ValueError(
-                    f"ledger drift: the previous state holds a node keyed {key!r} "
-                    "that no file of the old tree produces"
+                raise _mismatch(
+                    candidates[0],
+                    old_tree,
+                    "holds that node, though the compile found no file of the commit with that key",
                 )
 
             errors.append(_duplicate_key(key, claimants))
@@ -1456,10 +1477,7 @@ def _compile_incremental(
             continue  # reconciled above (or being vacated)
 
         if src_key not in prev.nodes:
-            raise ValueError(
-                f"ledger drift: untouched file {path!r} resolves to key {src_key!r}, "
-                "which is absent from the previous state"
-            )
+            raise _mismatch(facts, old_tree, "lacks that node")
 
         if src_key in points_at_deleted:
             survivors.append(facts)

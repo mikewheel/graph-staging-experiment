@@ -1,4 +1,4 @@
-"""The exceptions the package raises. Each derives from `GraphStageError`.
+"""The exceptions the package defines. Each derives from `GraphStageError`.
 
 `compile_delta` reports a problem with the repository as a `CompileError` op
 inside the changeset (SPEC §4). The callers that cannot return a changeset
@@ -13,6 +13,12 @@ raise instead:
 `DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
 problem from the code that finds it to the code that can name the file and
 build the CompileError op.
+
+A call that breaks a function's own contract raises ValueError or TypeError:
+`apply_changeset` for an op that does not fit the snapshot, `EdgeRule` and
+`FieldIdentity` for an argument they cannot use, `resolve_settings` for an
+address that is no Bolt URI, and `phase_of` and `emit_op` for a value that is
+no state op.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 class GraphStageError(Exception):
-    """Base class of every exception the package raises."""
+    """Base class of the package's exceptions."""
 
 
 class DataFileError(GraphStageError):
@@ -68,6 +74,12 @@ class CompileFailed(GraphStageError):
         ) or "unknown"
         super().__init__(f"compile failed: {detail}")
         self.errors = tuple(errors)
+
+
+class StateMismatchError(GraphStageError, ValueError):
+    """The previous state or the delta given to `compile_delta` does not fit
+    the commits it was given for (SPEC §3.2). `gse plan` builds both itself, so
+    there it means that a manifest gave two answers for one file (SPEC §2.4)."""
 
 
 class PlanUnappliable(GraphStageError):

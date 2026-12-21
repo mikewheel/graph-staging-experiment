@@ -502,6 +502,7 @@ A compile error names its file or manifest, and the fix is a new commit.
 |---|---|---|
 | `'x' does not name a commit in this repository` | An unknown ref, or an empty one when `check_graph.py --ledger` failed | Run the check script on its own and read its message |
 | `<ref> does not compile, so there is no state to plan from` | The starting commit has errors | Plan from the commit the database is at |
+| `... a manifest gave two answers for one file ...` | The manifest the message names keeps state between calls, or reads a clock, the network or randomness | Make `matches` depend on `ctx` alone, commit, and go to step 11, because the loaded graph can differ from what the manifest gives now |
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |

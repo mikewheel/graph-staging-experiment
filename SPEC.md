@@ -158,7 +158,7 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR` |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
-Manifest code must be a pure function of its `FileContext`: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
+Manifest code must be a pure function of the `FileContext` members in §2.1: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. A manifest that answers differently on a second run gives a wrong plan, or a `StateMismatchError` where the two answers contradict each other. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
 
 ## 3. Compilation
 
@@ -179,6 +179,8 @@ Compiles the change from one commit to another into a list of ops (§4). `prev` 
 | References | Resolved for every file of the new commit (§1.2) |
 
 A modified file whose key changes is a delete and a create, with a `REIDENTIFICATION` warning.
+
+With a `prev` or a `delta` of other commits the changeset can be wrong. `StateMismatchError` is raised only where the compile meets a key or a path that does not fit.
 
 ### 3.3 Mode selection
 
