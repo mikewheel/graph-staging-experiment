@@ -568,6 +568,17 @@ def test_a_value_that_a_plan_may_hold_is_stored_as_it_is(db, value):
     assert list(map(repr, stored)) == [repr(value)] * 2
 
 
+@pytest.mark.parametrize("old, new", [(0.0, -0.0), (-0.0, 0.0)])
+def test_a_change_of_sign_on_a_zero_reaches_the_database(db, old, new):
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": old})]))
+    apply_plan(db, Plan("1" * 40, "2" * 40, [SetProps("a", {"v": new}, ())]))
+
+    with db.session() as session:
+        stored = session.run("MATCH (n:_Staged) RETURN n.v AS v").single()["v"]
+
+    assert repr(stored) == repr(new)
+
+
 @pytest.mark.parametrize(
     "op",
     [SetProps("a", {}, ("_key",)), SetProps("a", {"_key": "b"}, ()), RemoveLabel("a", "_Staged")],

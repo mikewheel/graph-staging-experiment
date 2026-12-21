@@ -303,6 +303,7 @@ DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
 ```
 
 - Keys, property names and values are parameters. A removed property is a `null` in `$set`.
+- A `SetProps` that sets a property to `0.0` or `-0.0` removes it first, in one statement: `SET n += $zeros, n += $set`. Neo4j takes the two as equal and skips a write of one over the other.
 - Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, which is why one that holds a backtick or a backslash is refused (§4).
 - `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
 

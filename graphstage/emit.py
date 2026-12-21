@@ -90,19 +90,32 @@ def statements_of(op: StateOp) -> list[Statement]:
             `SET n += $map` removes a property whose value in the map is
             null, so removals ride in the same map and no property name from
             a data file reaches the query text.
+
+            Neo4j takes 0.0 and -0.0 as equal and skips a write of one over
+            the other, so a zero is removed before it is set.
             """
             changes = dict(set_) | dict.fromkeys(unset)
 
             if not changes:
                 return []
 
+            params = {"key": key, "set": {
+                name: changes[name]
+                for name in sorted(changes)
+            }}
+            zeros = [
+                name
+                for name, value in params["set"].items()
+                if isinstance(value, float) and value == 0
+            ]
+
+            if not zeros:
+                return [Statement("MATCH (n:_Staged {_key: $key}) SET n += $set", params)]
+
             return [
                 Statement(
-                    "MATCH (n:_Staged {_key: $key}) SET n += $set",
-                    {"key": key, "set": {
-                        name: changes[name]
-                        for name in sorted(changes)
-                    }},
+                    "MATCH (n:_Staged {_key: $key}) SET n += $zeros, n += $set",
+                    {**params, "zeros": dict.fromkeys(zeros)},
                 )
             ]
         case AddLabel(key=key, label=label):

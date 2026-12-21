@@ -58,6 +58,14 @@ def test_set_props_sends_removals_as_nulls_in_the_same_map():
     assert list(stmt.params["set"]) == ["badge", "employee_no", "name"]
 
 
+def test_set_props_removes_a_zero_before_it_sets_it():
+    (stmt,) = emit_op(SetProps("k", {"a": -0.0, "b": 0, "c": [0.0], "d": 0.0}, ("e",)))
+
+    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) SET n += $zeros, n += $set"
+    assert stmt.params["zeros"] == {"a": None, "d": None}
+    assert repr(stmt.params["set"]) == "{'a': -0.0, 'b': 0, 'c': [0.0], 'd': 0.0, 'e': None}"
+
+
 def test_set_props_with_only_one_direction_emits_one_statement():
     assert len(emit_op(SetProps("k", {"a": 1}, ()))) == 1
     assert len(emit_op(SetProps("k", {}, ("a",)))) == 1
