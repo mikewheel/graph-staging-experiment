@@ -251,15 +251,11 @@ What `gse apply --init` asks of the database. Managed nodes are unique by
 carries `singleton: true`, so the second constraint allows one ledger: of two
 cold starts that begin together, the second waits at its CREATE and fails.
 """
-ONE_LEDGER = (
-    "CREATE CONSTRAINT graphstage_one_ledger IF NOT EXISTS "
-    "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE"
-)
-CONSTRAINTS = (
-    "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
-    "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
-    ONE_LEDGER,
-)
+ONE_LEDGER = "graphstage_one_ledger"
+CONSTRAINTS = {
+    "graphstage_staged_key": "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
+    ONE_LEDGER: "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+}
 
 
 def _change_schema(session, statement: str) -> None:
@@ -282,6 +278,29 @@ def _change_schema(session, statement: str) -> None:
                 raise
 
         time.sleep(wait)
+
+
+def _create_constraint(session, name: str) -> None:
+    """Create one constraint.
+
+    Neo4j first builds an index of the same name. If the client or the server
+    goes away before the constraint is there, the index can stay behind, and
+    Neo4j refuses the constraint until somebody drops it."""
+    from neo4j.exceptions import ClientError, Neo4jError
+
+    create = f"CREATE CONSTRAINT {name} IF NOT EXISTS {CONSTRAINTS[name]}"
+
+    try:
+        _change_schema(session, create)
+    except ClientError as exc:
+        if exc.code != "Neo.ClientError.Schema.IndexWithNameAlreadyExists":
+            raise
+
+        # Refused once another session has created the constraint, which then holds the index.
+        with suppress(Neo4jError):
+            _change_schema(session, f"DROP INDEX {name} IF EXISTS")
+
+        _change_schema(session, create)
 
 
 def _ledgers(runner) -> list[dict]:
@@ -314,7 +333,7 @@ def _constrain_an_older_ledger(session, plan: Plan) -> bool:
         return False
 
     try:
-        _change_schema(session, ONE_LEDGER)
+        _create_constraint(session, ONE_LEDGER)
     except Neo4jError:
         return False
 
@@ -405,7 +424,7 @@ def cold_start(
 
     with driver.session(database=database) as session:
         for constraint in CONSTRAINTS:
-            _change_schema(session, constraint)
+            _create_constraint(session, constraint)
 
         with session.begin_transaction() as tx:
             """

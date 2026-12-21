@@ -51,7 +51,14 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage.__main__ import main
-from graphstage.db import CONSTRAINTS, _change_schema, apply_plan, cold_start, init_ledger
+from graphstage.db import (
+    CONSTRAINTS,
+    _change_schema,
+    _create_constraint,
+    apply_plan,
+    cold_start,
+    init_ledger,
+)
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
@@ -235,8 +242,8 @@ def test_two_cold_starts_at_once_leave_one_ledger(db, fixture_repo):
     waiting = threading.Thread(target=second_init)
 
     with db.session() as session:
-        for constraint in CONSTRAINTS:
-            session.run(constraint).consume()
+        for name in CONSTRAINTS:
+            _create_constraint(session, name)
 
         with session.begin_transaction() as first:
             first.run(
@@ -859,16 +866,15 @@ def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(
 
 # --- what a cold start sets up and refuses ------------------------------------
 
-OURS = ("graphstage_staged_key", "graphstage_one_ledger")
-
 
 @pytest.fixture()
 def new_db(db):
     """The database as a new one is: no nodes and none of our constraints.
     The wipe between tests removes nodes and leaves constraints behind."""
     with db.session() as session:
-        for name in OURS:
+        for name in CONSTRAINTS:
             session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
 
     return db
 
@@ -913,7 +919,7 @@ def test_the_constraints_are_created_outside_a_transaction_function(
     monkeypatch.delattr(neo4j.Session, "execute_write")
     init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
 
-    assert constraints(new_db) >= set(OURS)
+    assert constraints(new_db) >= set(CONSTRAINTS)
 
 
 def test_a_schema_statement_is_sent_again_after_a_deadlock_only(monkeypatch):
@@ -963,6 +969,62 @@ def test_the_first_load_of_a_server_logs_no_warning(
         for record in caplog.records
         if record.name.startswith("neo4j")
     ] == []
+
+
+@pytest.mark.parametrize(
+    "name, place",
+    [
+        ("graphstage_staged_key", "(n:_Staged) ON (n._key)"),
+        ("graphstage_one_ledger", "(m:_StagingMeta) ON (m.singleton)"),
+    ],
+)
+def test_a_first_load_replaces_the_index_of_an_interrupted_one(
+    new_db,
+    fixture_repo,
+    name,
+    place,
+):
+    """Neo4j builds the index of a constraint first, and can keep it when the
+    client goes away. It refuses the constraint while that index is there."""
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR {place}").consume()
+
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+def test_a_first_load_leaves_an_index_that_another_load_has_replaced(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """The other load is faster by one statement. Neo4j refuses to drop the
+    index of a constraint."""
+    import neo4j
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+    replaced = []
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    def run_after_the_other_load(session, query, *args):
+        if query.startswith("DROP INDEX"):
+            with new_db.session() as other:
+                run(other, query).consume()
+                run(other, f"CREATE CONSTRAINT {name} {CONSTRAINTS[name]}").consume()
+
+            replaced.append(name)
+
+        return run(session, query, *args)
+
+    monkeypatch.setattr(neo4j.Session, "run", run_after_the_other_load)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert replaced == [name]
+    assert constraints(new_db) >= set(CONSTRAINTS)
 
 
 def twice_at_once(call) -> list[str]:
@@ -1173,6 +1235,19 @@ def test_an_apply_that_waited_for_an_older_one_leaves_the_ledger_to_the_next(
         materialize(repo, sha(fixture_repo, "A3")),
         sha(fixture_repo, "A3"),
     )
+
+
+def test_an_apply_to_an_older_ledger_replaces_the_index_of_an_interrupted_one(
+    older_db,
+    fixture_repo,
+):
+    with older_db.session() as session:
+        session.run("CREATE INDEX graphstage_one_ledger FOR (m:_StagingMeta) ON (m.singleton)").consume()
+
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    apply_plan(older_db, plan)
+
+    assert "graphstage_one_ledger" in constraints(older_db)
 
 
 def test_one_of_two_applies_at_once_to_an_older_ledger_is_stale(
