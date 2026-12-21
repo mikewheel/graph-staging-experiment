@@ -507,6 +507,7 @@ A compile error names its file or manifest, and the fix is a new commit.
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
+| `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |
 | `the ledger is at ... and this plan starts from ...` | The plan was compiled from another commit than the database is at | Plan again from the commit the message names |
 | `the plan deletes a node that has relationships the plan does not manage` | Someone added a relationship to a managed node | Delete that relationship, or rebuild |
 

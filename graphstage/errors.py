@@ -107,8 +107,9 @@ class StalePlanError(GraphStageError):
 
 
 class LedgerError(GraphStageError):
-    """The ledger node is missing or duplicated, or `apply --init` found a
-    database that already has one."""
+    """The ledger node is missing or duplicated or at no full commit id,
+    `apply --init` found a database that already has one, or a plan has a
+    `to_ref` that is no full commit id."""
 
 
 class UnknownRefError(GraphStageError):

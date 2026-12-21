@@ -273,6 +273,72 @@ def test_two_ledger_nodes_are_reported_as_such(db, fixture_repo):
     assert snapshot(db) == before
 
 
+@pytest.mark.parametrize(
+    "applied_ref, state",
+    [
+        (None, "has no applied_ref"),
+        ("", "has no applied_ref"),
+        ("main", "is at 'main', which is not a full commit id"),
+        ("1234567", "is at '1234567', which is not a full commit id"),
+        (1234567, "is at 1234567, which is not a full commit id"),
+    ],
+)
+def test_a_ledger_at_no_full_commit_id_is_reported_as_such(
+    db,
+    fixture_repo,
+    applied_ref,
+    state,
+):
+    """No plan starts from such a ledger and no cold start replaces it, so the
+    message has to give the repair."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+
+    with db.session() as session:
+        session.run("MATCH (m:_StagingMeta) SET m.applied_ref = $ref", ref=applied_ref).consume()
+
+    before = snapshot(db)
+
+    for attempt in (
+        lambda: apply_plan(db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))),
+        lambda: init_ledger(db, repo, sha(fixture_repo, "A0")),
+    ):
+        with pytest.raises(LedgerError) as refused:
+            attempt()
+
+        assert f"ledger {state}, so no plan can start from it" in str(refused.value)
+        assert "set applied_ref to the full id of the commit" in str(refused.value)
+        assert "or delete the graph and its ledger and load it again" in str(refused.value)
+
+    assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("to_ref", [None, "", "main", "1" * 7])
+def test_the_ledger_takes_no_ref_that_is_not_a_commit_id(
+    db,
+    fixture_repo,
+    to_ref,
+):
+    """`gse plan` gives a commit by its full id, so no plan of its would start
+    where such a ledger stands."""
+    empty = snapshot(db)
+    node = CreateNode("a", frozenset({"Thing"}), {})
+
+    with pytest.raises(LedgerError, match="the ledger holds a full commit id"):
+        cold_start(db, Plan(None, to_ref, [node]))
+
+    assert snapshot(db) == empty
+
+    started_at = sha(fixture_repo, "A0")
+    init_ledger(db, fixture_repo.repo, started_at)
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError, match="the ledger holds a full commit id"):
+        apply_plan(db, Plan(started_at, to_ref, [node]))
+
+    assert snapshot(db) == before
+
+
 def test_an_apply_that_waited_for_the_ledger_sees_where_it_went(
     db,
     fixture_repo,

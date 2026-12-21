@@ -146,14 +146,10 @@ def plan_from_json(text: str) -> Plan:
     except ValueError as exc:
         raise PlanFormatError(f"malformed plan: {exc}") from exc
 
-    """
-    Apply writes to_ref to the ledger as it stands, so a null there would
-    leave the ledger with no ref and no command able to move it.
-    """
-    if not _is_commit_id(to_ref):
+    if not is_commit_id(to_ref):
         raise PlanFormatError(f"malformed plan: 'to_ref' must be a full commit id, not {to_ref!r:.60}")
 
-    if from_ref is not None and not _is_commit_id(from_ref):
+    if from_ref is not None and not is_commit_id(from_ref):
         raise PlanFormatError(
             f"malformed plan: 'from_ref' must be a full commit id or null, not {from_ref!r:.60}"
         )
@@ -161,7 +157,7 @@ def plan_from_json(text: str) -> Plan:
     return Plan(from_ref, to_ref, changeset)
 
 
-def _is_commit_id(value) -> bool:
+def is_commit_id(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
 
 

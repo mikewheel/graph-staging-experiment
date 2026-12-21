@@ -36,10 +36,10 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .errors import ApplyError, ApplyInterrupted
-from .ops import DeleteNode
-from .plan import Plan, build_init_plan, describe_op
-from .text import visible
+from .errors import ApplyError, ApplyInterrupted, LedgerError, PlanUnappliable, StalePlanError
+from .ops import DeleteNode, compile_errors
+from .plan import Plan, build_init_plan, describe_op, is_commit_id
+from .text import shown, visible
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
@@ -217,6 +217,38 @@ CONSTRAINTS = (
 )
 
 
+def _stuck_ledger(applied_ref) -> LedgerError:
+    """The error for a ledger that is at no full commit id. No plan of `gse`
+    starts from it, so the message gives the two repairs."""
+    state = (
+        f"is at {shown(applied_ref)}, which is not a full commit id"
+        if applied_ref
+        else "has no applied_ref"
+    )
+
+    return LedgerError(
+        f"the (:_StagingMeta) ledger {state}, so no plan can start from it; set applied_ref "
+        "to the full id of the commit that the graph matches, as `git log -1 --format=%H <ref>` "
+        "prints it, or delete the graph and its ledger and load it again with "
+        "`gse apply --init <ref>`"
+    )
+
+
+def _refuse_unfit(plan: Plan) -> None:
+    """Raise for a plan that no database may take: one that holds an error, or
+    one whose `to_ref` is no full commit id. The ledger records that ref, and
+    every plan that `gse` makes starts from a full id."""
+    errors = tuple(compile_errors(plan.changeset))
+
+    if errors:
+        raise PlanUnappliable(errors)
+
+    if not is_commit_id(plan.to_ref):
+        raise LedgerError(
+            f"the ledger holds a full commit id, and the plan's to_ref is {shown(plan.to_ref)}"
+        )
+
+
 def init_ledger(
     driver,
     repo,
@@ -252,13 +284,7 @@ def cold_start(
     constraints stay."""
     from neo4j.exceptions import ConstraintError
 
-    from .errors import LedgerError, PlanUnappliable
-    from .ops import compile_errors
-
-    errors = tuple(compile_errors(plan.changeset))
-
-    if errors:
-        raise PlanUnappliable(errors)
+    _refuse_unfit(plan)
 
     if plan.from_ref is not None:
         raise LedgerError("a cold start takes a plan with no from_ref; apply this one with apply_plan")
@@ -269,7 +295,15 @@ def cold_start(
             session.run(constraint).consume()
 
         with session.begin_transaction() as tx:
-            if tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]:
+            recorded = [
+                row["applied_ref"]
+                for row in tx.run("MATCH (m:_StagingMeta) RETURN m.applied_ref AS applied_ref")
+            ]
+
+            if len(recorded) == 1 and not is_commit_id(recorded[0]):
+                raise _stuck_ledger(recorded[0])
+
+            if recorded:
                 raise LedgerError(
                     "a (:_StagingMeta) ledger already exists; refusing to re-init "
                     "(wipe the database first if a cold start is really what you want)"
@@ -314,23 +348,18 @@ def apply_plan(
     """One transaction, per SPEC §7:
 
     1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref. A
-       ledger at another ref is StalePlanError; no ledger, or more than
-       one, is LedgerError. Nothing is written in either case.
+       ledger at another commit is StalePlanError; no ledger, more than one,
+       or one at no full commit id is LedgerError. Nothing is written in any
+       of these cases.
     2. Execute the plan's statements in phase order.
     3. Commit — graph and ledger move together, or neither moves.
 
-    Refuses a plan containing CompileError ops (PlanUnappliable) before
-    opening a session at all.
+    Refuses a plan that holds CompileError ops (PlanUnappliable), or whose
+    to_ref is no full commit id (LedgerError), before opening a session.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""
-    from .errors import LedgerError, PlanUnappliable, StalePlanError
-    from .ops import compile_errors
-
-    errors = tuple(compile_errors(plan.changeset))
-
-    if errors:
-        raise PlanUnappliable(errors)
+    _refuse_unfit(plan)
 
     if plan.from_ref is None:
         raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
@@ -352,6 +381,9 @@ def apply_plan(
                 )
 
             if recorded[0] != plan.from_ref:
+                if not is_commit_id(recorded[0]):
+                    raise _stuck_ledger(recorded[0])
+
                 raise StalePlanError(
                     f"the ledger is at {str(recorded[0])[:7]} and this plan starts from "
                     f"{plan.from_ref[:7]}, so the graph has moved since the plan was "

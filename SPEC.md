@@ -309,7 +309,8 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | Situation | Result |
 |---|---|
 | The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| No ledger, or more than one | `LedgerError` |
+| The plan's `to_ref` is not a full commit id | `LedgerError`, before any connection |
+| No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
