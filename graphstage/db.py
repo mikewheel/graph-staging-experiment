@@ -321,9 +321,13 @@ carries `singleton: true`, so the second constraint allows one ledger: of two
 cold starts that begin together, the second waits at its CREATE and fails.
 """
 ONE_LEDGER = "graphstage_one_ledger"
+UNIQUE = {
+    "graphstage_staged_key": ("_Staged", "_key"),
+    ONE_LEDGER: ("_StagingMeta", "singleton"),
+}
 CONSTRAINTS = {
-    "graphstage_staged_key": "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
-    ONE_LEDGER: "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+    name: f"FOR (n:{label}) REQUIRE n.{key} IS UNIQUE"
+    for name, (label, key) in UNIQUE.items()
 }
 
 
@@ -349,12 +353,38 @@ def _change_schema(session, statement: str) -> None:
         time.sleep(wait)
 
 
+def _index_in_the_way(session, name: str) -> str | None:
+    """The index that stands under the name of a constraint without one.
+
+    "leftover" is what an interrupted `_create_constraint` leaves: a RANGE
+    index on the nodes of the constraint's label, over its one property.
+    "other" is any other index. None means that no index of the name is
+    left, or that a constraint owns it, as after another load has created
+    the constraint in the meantime."""
+    label, key = UNIQUE[name]
+    found = session.run(
+        "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, owningConstraint "
+        "WHERE name = $name",
+        {"name": name},
+    ).single()
+
+    if found is None or found["owningConstraint"] is not None:
+        return None
+
+    shape = (found["type"], found["entityType"], found["labelsOrTypes"], found["properties"])
+
+    return "leftover" if shape == ("RANGE", "NODE", [label], [key]) else "other"
+
+
 def _create_constraint(session, name: str) -> None:
     """Create one constraint.
 
     Neo4j first builds an index of the same name. If the client or the server
     goes away before the constraint is there, the index can stay behind, and
-    Neo4j refuses the constraint until somebody drops it."""
+    Neo4j refuses the constraint until somebody drops it. That index is
+    dropped here. Any other index of the name stays, and so does one that
+    the database does not let this user read. The refusal is then raised:
+    the driver's ClientError, whose message names the index."""
     from neo4j.exceptions import ClientError, Neo4jError
 
     create = f"CREATE CONSTRAINT {name} IF NOT EXISTS {CONSTRAINTS[name]}"
@@ -365,9 +395,18 @@ def _create_constraint(session, name: str) -> None:
         if exc.code != "Neo.ClientError.Schema.IndexWithNameAlreadyExists":
             raise
 
-        # Refused once another session has created the constraint, which then holds the index.
-        with suppress(Neo4jError):
-            _change_schema(session, f"DROP INDEX {name} IF EXISTS")
+        try:
+            standing = _index_in_the_way(session, name)
+        except Neo4jError as unread:
+            raise exc from unread
+
+        if standing == "other":
+            raise
+
+        if standing == "leftover":
+            # Refused once another session has created the constraint, which then holds the index.
+            with suppress(Neo4jError):
+                _change_schema(session, f"DROP INDEX {name} IF EXISTS")
 
         _change_schema(session, create)
 
@@ -388,8 +427,9 @@ def _constrain_an_older_ledger(session, plan: Plan) -> bool:
 
     Returns whether the constraint was created, so that the apply is to set
     `singleton`. The database refuses the constraint to a user who may not
-    change its schema, and the plan can be applied without it. The ledger
-    then stays without `singleton`, and the next apply tries again."""
+    change its schema, and while another index has its name, and the plan can
+    be applied without it. The ledger then stays without `singleton`, and the
+    next apply tries again."""
     from neo4j.exceptions import Neo4jError
 
     ledgers = _ledgers(session)
@@ -490,6 +530,11 @@ def cold_start(
     database already has a ledger or managed nodes, creates the
     (:_StagingMeta) singleton stamped with applied_ref = plan.to_ref, and
     replays the plan.
+
+    An index that an interrupted cold start left under the name of a
+    constraint is replaced. Another index of such a name stays, and the
+    driver's ClientError for the refused constraint is raised before the
+    ledger or a node is written.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The

@@ -326,7 +326,7 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | An op breaks the rules of §4 | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
-| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
 | The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
@@ -334,7 +334,14 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
 
-`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan. An index of one of these names that has no constraint, as an interrupted load can leave behind, is replaced.
+`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
+
+Neo4j builds the index of a constraint first, under the constraint's name, and refuses the constraint while an index of that name stands without one:
+
+| Index of the name `graphstage_staged_key` or `graphstage_one_ledger` that no constraint owns | Result |
+|---|---|
+| A RANGE index on the nodes of the constraint's label, over its one property, as an interrupted load can leave behind | Dropped, and the constraint is created |
+| Any other index, and one that the database does not let the user read with `SHOW INDEXES` | Kept. `cold_start` raises the driver's `ClientError` with the code `Neo.ClientError.Schema.IndexWithNameAlreadyExists`, whose message names the index, before it writes the ledger or a node. `apply_plan` goes on without the constraint |
 
 Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
 

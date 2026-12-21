@@ -1414,6 +1414,167 @@ def test_a_first_load_leaves_an_index_that_another_load_has_replaced(
     assert constraints(new_db) >= set(CONSTRAINTS)
 
 
+@pytest.mark.parametrize("constrained", [True, False])
+def test_a_first_load_goes_on_when_the_index_changes_before_it_reads_it(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    constrained,
+):
+    """Another load drops the index of an interrupted one, and with
+    `constrained` creates the constraint too, before this load reads the
+    index."""
+    import neo4j
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+    sent = []
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    def run_after_the_other_load(session, query, *args):
+        if query.startswith("SHOW INDEXES"):
+            with new_db.session() as other:
+                run(other, f"DROP INDEX {name}").consume()
+
+                if constrained:
+                    run(other, f"CREATE CONSTRAINT {name} {CONSTRAINTS[name]}").consume()
+
+        sent.append(query.split()[0])
+
+        return run(session, query, *args)
+
+    monkeypatch.setattr(neo4j.Session, "run", run_after_the_other_load)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert sent[:3] == ["CREATE", "SHOW", "CREATE"]
+    assert "DROP" not in sent
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["no rows", "an error"],
+)
+def test_a_first_load_keeps_an_index_that_it_cannot_read(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    answer,
+):
+    """The database shows this user no index, or refuses the question. The
+    load ends with the refusal of the constraint, which names the index."""
+    import neo4j
+    from neo4j.exceptions import ClientError
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    held = index_called(new_db, name)
+
+    def run_without_the_right_to_read(session, query, *args):
+        if not query.startswith("SHOW INDEXES"):
+            return run(session, query, *args)
+
+        if answer == "an error":
+            raise ClientError("this user may not read the indexes")
+
+        return run(session, query, {"name": "hidden"})
+
+    monkeypatch.setattr(neo4j.Session, "run", run_without_the_right_to_read)
+
+    try:
+        with pytest.raises(ClientError) as refused:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+        monkeypatch.undo()
+
+        assert refused.value.code == "Neo.ClientError.Schema.IndexWithNameAlreadyExists"
+        assert index_called(new_db, name) == held
+        assert snapshot(new_db).is_empty
+    finally:
+        monkeypatch.undo()
+
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
+OTHER_INDEXES = [
+    ("graphstage_staged_key", "INDEX {} FOR (p:Person) ON (p.name)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:Other) ON (n._key)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:_Staged) ON (n.id)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:_Staged) ON (n._key, n.id)"),
+    ("graphstage_staged_key", "TEXT INDEX {} FOR (n:_Staged) ON (n._key)"),
+    ("graphstage_staged_key", "FULLTEXT INDEX {} FOR (n:_Staged) ON EACH [n._key]"),
+    ("graphstage_staged_key", "INDEX {} FOR ()-[r:_Staged]-() ON (r._key)"),
+    ("graphstage_one_ledger", "INDEX {} FOR (m:_StagingMeta) ON (m.applied_ref)"),
+]
+
+
+@pytest.mark.parametrize("name, index", OTHER_INDEXES)
+def test_a_first_load_keeps_another_index_that_has_the_name_of_a_constraint(
+    new_db,
+    fixture_repo,
+    name,
+    index,
+):
+    """An interrupted load leaves a RANGE index on the nodes of the
+    constraint's label, over its one property, and each of these differs
+    from it. Neo4j refuses the constraint while the index is there, and the
+    load ends with that refusal before it writes."""
+    from neo4j.exceptions import ClientError
+
+    with new_db.session() as session:
+        session.run("CREATE " + index.format(name)).consume()
+
+    held = index_called(new_db, name)
+
+    try:
+        with pytest.raises(ClientError) as refused:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+        assert refused.value.code == "Neo.ClientError.Schema.IndexWithNameAlreadyExists"
+        assert name in refused.value.message
+        assert index_called(new_db, name) == held
+        assert name not in constraints(new_db)
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
+def test_cli_init_names_another_index_that_has_the_name_of_a_constraint(
+    new_db,
+    fixture_repo,
+    capsys,
+):
+    name = "graphstage_staged_key"
+
+    with new_db.session() as session:
+        session.run(f"CREATE TEXT INDEX {name} FOR (p:Person) ON (p.name)").consume()
+
+    held = index_called(new_db, name)
+
+    try:
+        status = main(["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)])
+        printed = capsys.readouterr()
+        (line,) = printed.err.splitlines()
+
+        assert status == 2
+        assert line.startswith("error: database at ")
+        assert "IndexWithNameAlreadyExists" in line and f"'{name}'" in line
+        assert printed.out == ""
+        assert index_called(new_db, name) == held
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
 def twice_at_once(call) -> list[str]:
     """The outcomes of two calls that start at the same moment, sorted: the
     name of the exception, or "done"."""
@@ -1502,6 +1663,18 @@ def constraints(driver) -> set[str]:
         return set(session.run("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names").single()["names"])
 
 
+def index_called(driver, name: str) -> dict | None:
+    """What SHOW INDEXES tells of the index of this name, or None without one."""
+    with driver.session() as session:
+        found = session.run(
+            "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, owningConstraint "
+            "WHERE name = $name",
+            {"name": name},
+        ).single()
+
+    return None if found is None else found.data()
+
+
 def test_an_apply_holds_an_older_ledger_to_one_node(older_db, fixture_repo):
     import neo4j
 
@@ -1548,25 +1721,39 @@ def test_a_refused_apply_leaves_an_older_ledger_as_it_was(
     assert "graphstage_one_ledger" not in constraints(older_db)
 
 
+@pytest.mark.parametrize(
+    "name, index",
+    [
+        ("in_the_way", "INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)"),
+        ("graphstage_one_ledger", "TEXT INDEX graphstage_one_ledger FOR (p:Person) ON (p.name)"),
+    ],
+)
 def test_an_older_ledger_moves_on_where_the_constraint_is_refused(
     older_db,
     fixture_repo,
+    name,
+    index,
 ):
     """A user who may not change the schema is refused it. Community Edition
-    has no such users, and an index in the way is refused alike."""
+    has no such users, and an index in the way is refused alike: one over the
+    constraint's property, or another index that has the constraint's name.
+    The index stays."""
     repo = fixture_repo.repo
 
     with older_db.session() as session:
-        session.run("CREATE INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)").consume()
+        session.run(f"CREATE {index}").consume()
+
+    held = index_called(older_db, name)
 
     try:
         apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
 
         assert ledger_ref(older_db) == sha(fixture_repo, "A1")
         assert "graphstage_one_ledger" not in constraints(older_db)
+        assert index_called(older_db, name) == held
     finally:
         with older_db.session() as session:
-            session.run("DROP INDEX in_the_way").consume()
+            session.run(f"DROP INDEX {name}").consume()
 
     apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
 
