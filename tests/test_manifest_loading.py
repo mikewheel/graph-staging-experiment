@@ -1055,6 +1055,590 @@ def test_a_class_of_another_manifest_module_is_no_manifest_of_this_one(
     ] == ["things.Things", "tools.Tools"]
 
 
+SHARES_A_FACTORY = '''\
+import sys
+
+from graphstage import NodeManifest
+
+{register}
+
+
+def folder(label, prefix):
+    class Folder(NodeManifest):
+        def matches(self, ctx):
+            return ctx.path.startswith(prefix)
+
+    Folder.label = label + "{suffix}"
+
+    return Folder
+
+
+def by_a_call(label, prefix):
+    return type(label, (folder(label, prefix),), {{}})
+
+
+Parts = folder("Part", "parts/")
+'''
+EACH_TIME = 'sys.modules["shared_rules"] = sys.modules[__name__]'
+ONCE = 'sys.modules.setdefault("shared_rules", sys.modules[__name__])'
+
+USES_THE_FACTORY = '''\
+from graphstage import NodeManifest
+from shared_rules import Parts as Spares
+from shared_rules import by_a_call, folder
+
+
+class Things(folder("Thing", "things/")):
+    pass
+
+
+Tools = type("Tools", (by_a_call("Tool", "tools/"),), {{}})
+{more}'''
+
+A_MANIFEST_OF_ITS_OWN = '''
+
+class Boxes(NodeManifest):
+    label = "Box"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("boxes/")
+'''
+
+
+@pytest.fixture
+def shared_rules():
+    """The second name that a manifest module gives itself leaves
+    `sys.modules` with the test."""
+    yield
+
+    sys.modules.pop("shared_rules", None)
+
+
+def test_a_subclass_of_what_an_earlier_manifest_module_makes_is_a_manifest(
+    tmp_path,
+    shared_rules,
+):
+    """`manifests/shared.py` gives itself a second name, and
+    `manifests/things.py` imports its function under that name. `Spares` is
+    a manifest of the other module. The second commit changes the function,
+    and the classes follow."""
+    repo, first, second = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix="2"),
+            "manifests/things.py": USES_THE_FACTORY.format(more=""),
+            "things/one.yaml": "id: one\n",
+        },
+        parent_files={
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": USES_THE_FACTORY.format(more=""),
+            "things/one.yaml": "id: one\n",
+        },
+    )
+
+    for ref, suffix in [(first, ""), (second, "2"), (first, "")]:
+        assert [
+            (lm.qualname, lm.label)
+            for lm in load_manifests(repo, ref)
+        ] == [
+            ("shared.Parts", f"Part{suffix}"),
+            ("things.Things", f"Thing{suffix}"),
+            ("things.Tools", f"Tool{suffix}"),
+        ]
+        assert materialize(repo, ref).nodes["things/one.yaml"].labels == {f"Thing{suffix}"}
+
+
+@pytest.mark.parametrize("more", ["", A_MANIFEST_OF_ITS_OWN], ids=["alone", "beside a manifest"])
+@pytest.mark.parametrize("made", ["folder", "by_a_call"])
+def test_a_class_that_an_earlier_manifest_module_makes_is_not_bound_as_a_manifest(
+    tmp_path,
+    shared_rules,
+    made,
+    more,
+):
+    """The class belongs to the module that made it, where no name leads to
+    it. Dropped without a word, its label would be missing from the graph."""
+    lost = f'\nLost = {made}("Lost", "lost/")\n'
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": USES_THE_FACTORY.format(more=more + lost),
+        },
+    )
+
+    for _ in range(2):
+        with pytest.raises(ManifestLoadError) as refused:
+            load_manifests(repo, head)
+
+        assert str(refused.value) == (
+            "manifests/things.py: Lost is a class that manifests/shared.py made, and it belongs "
+            "to that module; to make a manifest of it here, subclass it (`class Lost(...): "
+            "pass`), and `del Lost` removes a name that is not meant as a manifest"
+        )
+
+
+def test_what_an_earlier_manifest_module_makes_needs_no_name(
+    tmp_path,
+    shared_rules,
+):
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": USES_THE_FACTORY.format(more='\nfolder("Lost", "lost/")\n'),
+        },
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["shared.Parts", "things.Things", "things.Tools"]
+
+
+def test_a_name_for_one_of_two_manifests_of_an_earlier_module_is_left_alone(
+    tmp_path,
+    shared_rules,
+):
+    """`Spares` is `Parts` of the earlier module, which has `Bolts` too."""
+    shares = SHARES_A_FACTORY.format(register=EACH_TIME, suffix="")
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": shares + 'Bolts = folder("Bolt", "bolts/")\n',
+            "manifests/things.py": USES_THE_FACTORY.format(more=""),
+        },
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["shared.Parts", "shared.Bolts", "things.Things", "things.Tools"]
+
+
+KEEPS_A_BASE_OF_A_BASE = '''\
+KEPT = [folder("Bolt", "bolts/")]
+Bolts = type("Bolts", (type("Between", (KEPT[0],), {}),), {})
+'''
+NAMES_THE_KEPT_CLASS = '''\
+import shared_rules
+from graphstage import NodeManifest
+
+Folder = shared_rules.KEPT[0]
+''' + A_MANIFEST_OF_ITS_OWN
+
+
+def test_a_name_for_a_base_of_a_base_of_an_earlier_manifest_is_left_alone(
+    tmp_path,
+    shared_rules,
+):
+    """`Bolts` of the earlier module has the label and the `matches` of the
+    class that the later module names, through a class between the two."""
+    shares = SHARES_A_FACTORY.format(register=EACH_TIME, suffix="")
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": shares + KEEPS_A_BASE_OF_A_BASE,
+            "manifests/things.py": NAMES_THE_KEPT_CLASS,
+        },
+    )
+
+    assert [
+        (lm.qualname, lm.label)
+        for lm in load_manifests(repo, head)
+    ] == [("shared.Parts", "Part"), ("shared.Bolts", "Bolt"), ("things.Boxes", "Box")]
+
+
+@pytest.mark.parametrize("other", ["boxes", "sizes"], ids=["before both", "between the two"])
+def test_the_module_that_made_a_class_is_found_among_several(
+    tmp_path,
+    shared_rules,
+    other,
+):
+    """A manifest module runs before the one that shares its function, or
+    between that one and the module that uses the function."""
+    another = "from graphstage import NodeManifest\n" + A_MANIFEST_OF_ITS_OWN
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            f"manifests/{other}.py": another,
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": 'from shared_rules import folder\n\nLost = folder("L", "l/")\n',
+        },
+    )
+
+    with pytest.raises(ManifestLoadError, match="Lost is a class that manifests/shared.py made"):
+        load_manifests(repo, head)
+
+
+SUBCLASSES_A_NAMED_BASE = '''\
+from shared_rules import folder
+
+Base = folder("Thing", "things/")
+
+
+class Things(Base):
+    on_delete = "cascade"
+'''
+SUBCLASSES_IN_A_LOOP = '''\
+from shared_rules import folder
+
+for base in (folder("Thing", "things/"), folder("Tool", "tools/")):
+    class Made(base):
+        on_delete = "cascade"
+
+    globals()[base.label + "s"] = Made
+
+del Made
+'''
+SUBCLASSES_WITH_RULES_OF_ITS_OWN = '''\
+from graphstage import EdgeRule, FieldIdentity
+from shared_rules import folder
+
+Base = folder("Thing", "things/")
+
+
+class Things(Base):
+    identity = FieldIdentity("id")
+    edges = [EdgeRule(field="part", type="HAS", target="shared")]
+'''
+SUBCLASSES_BEFORE_ANOTHER_MANIFEST = (
+    "from graphstage import NodeManifest\n" + SUBCLASSES_A_NAMED_BASE + A_MANIFEST_OF_ITS_OWN
+)
+
+
+@pytest.mark.parametrize(
+    "uses, manifests",
+    [
+        (SUBCLASSES_A_NAMED_BASE, {"things.Things": "Thing"}),
+        (SUBCLASSES_IN_A_LOOP, {"things.Things": "Thing", "things.Tools": "Tool"}),
+        (SUBCLASSES_WITH_RULES_OF_ITS_OWN, {"things.Things": "Thing"}),
+        (SUBCLASSES_BEFORE_ANOTHER_MANIFEST, {"things.Things": "Thing", "things.Boxes": "Box"}),
+    ],
+    ids=[
+        "a base with a name",
+        "a loop variable",
+        "an identity and edges of its own",
+        "the first of two manifests",
+    ],
+)
+def test_a_name_for_a_class_that_a_manifest_extends_is_left_alone(
+    tmp_path,
+    shared_rules,
+    uses,
+    manifests,
+):
+    """The module has a name for the class that the earlier module made, and
+    a subclass of it."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": uses,
+        },
+    )
+
+    for _ in range(2):
+        assert {
+            lm.qualname: lm.label
+            for lm in load_manifests(repo, head)
+        } == {"shared.Parts": "Part", **manifests}
+
+
+EXTENDS_A_NAMED_BASE = '''\
+import sys
+
+from factory import folder
+
+sys.modules["shared_rules"] = sys.modules[__name__]
+
+Base = folder("Thing", "things/")
+
+
+class Things(Base):
+    pass
+'''
+IMPORTS_EVERY_NAME = '''\
+from graphstage import NodeManifest
+from shared_rules import *
+''' + A_MANIFEST_OF_ITS_OWN
+SUBCLASSES_THE_IMPORTED_BASE = '''\
+from shared_rules import Base
+
+
+class Special(Base):
+    label = "Special"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/special/")
+'''
+
+
+@pytest.fixture
+def factory():
+    """The second name of the module with the function leaves `sys.modules`
+    with the test."""
+    yield
+
+    sys.modules.pop("factory", None)
+
+
+@pytest.mark.parametrize(
+    "imports, manifest, labels",
+    [
+        (IMPORTS_EVERY_NAME, ("d_tools.Boxes", "Box"), {"Thing"}),
+        (SUBCLASSES_THE_IMPORTED_BASE, ("d_tools.Special", "Special"), {"Thing", "Special"}),
+    ],
+    ids=["a star import", "a subclass with another label"],
+)
+def test_a_name_for_a_class_that_a_manifest_of_an_earlier_module_extends_is_left_alone(
+    tmp_path,
+    shared_rules,
+    factory,
+    imports,
+    manifest,
+    labels,
+):
+    """`Things` of the second module extends `Base`, which the first
+    module made, so the name `Base` in the last module drops no label."""
+    registers = 'sys.modules["factory"] = sys.modules[__name__]'
+    another = "from graphstage import NodeManifest\n" + A_MANIFEST_OF_ITS_OWN
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/a_factory.py": SHARES_A_FACTORY.format(register=registers, suffix=""),
+            "manifests/b_shared.py": EXTENDS_A_NAMED_BASE,
+            "manifests/c_boxes.py": another,
+            "manifests/d_tools.py": imports,
+            "things/special/one.yaml": "id: one\n",
+        },
+    )
+
+    assert [
+        (lm.qualname, lm.label)
+        for lm in load_manifests(repo, head)
+    ] == [
+        ("a_factory.Parts", "Part"),
+        ("b_shared.Things", "Thing"),
+        ("c_boxes.Boxes", "Box"),
+        manifest,
+    ]
+    assert materialize(repo, head).nodes["things/special/one.yaml"].labels == labels
+
+
+EXTENDED = '''
+Base = folder("Thing", "things/")
+
+
+class Things(Base):
+    pass
+'''
+NOT_EXTENDED = '''
+Lost = folder("Lost", "lost/")
+'''
+
+
+@pytest.mark.parametrize("names", [EXTENDED + NOT_EXTENDED, NOT_EXTENDED + EXTENDED])
+def test_each_name_for_a_class_of_an_earlier_module_is_checked(
+    tmp_path,
+    shared_rules,
+    names,
+):
+    """A manifest of the module extends one of the two classes."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=EACH_TIME, suffix=""),
+            "manifests/things.py": "from shared_rules import folder\n" + names,
+        },
+    )
+
+    with pytest.raises(ManifestLoadError, match="Lost is a class that manifests/shared.py made"):
+        load_manifests(repo, head)
+
+
+SHARES_A_BASE = '''\
+import sys
+
+from graphstage import NodeManifest
+
+sys.modules["shared_rules"] = sys.modules[__name__]
+
+
+class Folder(NodeManifest):
+    def matches(self, ctx):
+        return ctx.path.startswith(self.label.lower() + "s/")
+
+
+class Parts(Folder):
+    label = "Part"
+
+
+KEPT = [Folder]
+del Folder
+'''
+NAMES_THE_BASE = '''\
+import shared_rules
+
+Folder = shared_rules.KEPT[0]
+
+
+class Things(Folder):
+    label = "Thing"
+
+
+class Tools(Folder):
+    label = "Tool"
+'''
+
+
+def test_a_base_of_a_manifest_of_another_module_is_no_manifest_of_this_one(
+    tmp_path,
+    shared_rules,
+):
+    """`Folder` is a base of `shared.Parts` and has no name in its own
+    module. The name that the later module gives it makes no manifest."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/shared.py": SHARES_A_BASE, "manifests/things.py": NAMES_THE_BASE},
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["shared.Parts", "things.Things", "things.Tools"]
+
+
+MAKES_A_BASE = '''\
+import sys
+
+from graphstage import NodeManifest
+
+sys.modules["shared_rules"] = sys.modules[__name__]
+
+
+def in_folder():
+    class InFolder(NodeManifest):
+        def matches(self, ctx):
+            return ctx.path.startswith(self.label.lower() + "s/")
+
+    return InFolder
+
+
+def labelled(label):
+    class Labelled(NodeManifest):
+        def __init__(self):
+            self.label = label
+
+        def matches(self, ctx):
+            return ctx.path.startswith(label.lower() + "s/")
+
+    return Labelled
+
+
+def raising(label):
+    class Raising(NodeManifest):
+        def __init__(self):
+            raise ValueError(label)
+
+    Raising.label = label
+
+    return Raising
+
+
+class Parts(in_folder()):
+    label = "Part"
+'''
+NAMES_WHAT_IT_MAKES = '''\
+from graphstage import NodeManifest
+from shared_rules import in_folder
+
+Folder = in_folder()
+{subclasses}'''
+SETS_THE_LABELS = '''
+
+class Things(Folder):
+    label = "Thing"
+
+
+class Tools(Folder):
+    label = "Tool"
+'''
+
+
+@pytest.mark.parametrize(
+    "subclasses, manifests",
+    [
+        (SETS_THE_LABELS, {"things.Things": "Thing", "things.Tools": "Tool"}),
+        (A_MANIFEST_OF_ITS_OWN, {"things.Boxes": "Box"}),
+    ],
+    ids=["a base of two manifests", "a base of none"],
+)
+def test_a_name_for_a_class_without_a_label_is_left_alone(
+    tmp_path,
+    shared_rules,
+    subclasses,
+    manifests,
+):
+    """`in_folder` of the earlier module makes `Folder`, which has no label
+    and so puts none on a node."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": MAKES_A_BASE,
+            "manifests/things.py": NAMES_WHAT_IT_MAKES.format(subclasses=subclasses),
+        },
+    )
+
+    for _ in range(2):
+        assert {
+            lm.qualname: lm.label
+            for lm in load_manifests(repo, head)
+        } == {"shared.Parts": "Part", **manifests}
+
+
+@pytest.mark.parametrize("made", ["labelled", "raising"])
+def test_a_name_for_a_class_whose_label_is_not_in_its_body_is_refused(
+    tmp_path,
+    shared_rules,
+    made,
+):
+    """`labelled` of the earlier module makes a class that sets the label in
+    `__init__`, as a manifest can, and `raising` one with a label whose
+    `__init__` fails."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": MAKES_A_BASE,
+            "manifests/things.py": f'from shared_rules import {made}\n\nLost = {made}("Lost")\n',
+        },
+    )
+
+    with pytest.raises(ManifestLoadError, match="Lost is a class that manifests/shared.py made"):
+        load_manifests(repo, head)
+
+
+def test_a_second_compile_under_a_kept_name_gives_the_same_manifests(
+    tmp_path,
+    shared_rules,
+):
+    """`setdefault` keeps the module of the first compile under the name, and
+    `Spares` of the second compile is a manifest of that module."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": SHARES_A_FACTORY.format(register=ONCE, suffix=""),
+            "manifests/things.py": USES_THE_FACTORY.format(more=""),
+        },
+    )
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["shared.Parts", "things.Things", "things.Tools"]
+
+
 MADE_BY_A_CALL = '''\
 import dataclasses
 

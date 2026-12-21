@@ -113,6 +113,8 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
             "regular files, and links and submodules are not followed",
         )
 
+    loading = _Loading()
+
     for path, source in tree.manifest_sources():
         if not is_unicode(path):
             raise ManifestLoadError(printable(path), "the file's name is not valid UTF-8")
@@ -134,7 +136,8 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
         except RAISED_BY_RULES as exc:
             raise ManifestLoadError(path, failure(exc)) from exc
 
-        classes = _manifest_classes(path, run)
+        classes = _manifest_classes(path, run, loading)
+        loading.manifests[path] = run, classes
 
         if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
@@ -217,6 +220,33 @@ class _ModuleRun:
             found.update(map(id, _top_level(value)))
 
         return found
+
+
+@dataclass
+class _Loading:
+    """One call of `load_manifests`: the modules that have run, by their
+    paths, each with its manifest classes by name."""
+
+    manifests: dict[str, tuple[_ModuleRun, dict[str, type]]] = field(default_factory=dict)
+
+    def home_of(self, cls: type) -> str | None:
+        """The path of the earlier manifest module that made a class, which
+        carries the name of that run as its `__module__`."""
+        made_in = getattr(cls, "__module__", None)
+
+        for path, (run, _) in self.manifests.items():
+            if made_in is run.name:
+                return path
+
+        return None
+
+    def classes(self) -> list[type]:
+        """The manifest classes of the modules that have run."""
+        return [
+            cls
+            for _, classes in self.manifests.values()
+            for cls in classes.values()
+        ]
 
 
 def _read_by_import(
@@ -314,9 +344,20 @@ def _is_own(run: _ModuleRun, cls: type) -> bool:
         return True  # No such module or name, or a module whose `__getattr__` fails.
 
 
+def _has_a_label(cls: type) -> bool:
+    """Whether a class gives its instances a `label`, read from an instance
+    as a manifest's is. A class that fails when it is asked counts as one
+    with a label."""
+    try:
+        return getattr(cls(), "label", None) is not None
+    except RAISED_BY_RULES:
+        return True
+
+
 def _manifest_classes(
     path: str,
     run: _ModuleRun,
+    loading: _Loading,
 ) -> dict[str, type[NodeManifest]]:
     """The manifest classes a module defines, by the module-level name each
     is bound to, in definition order.
@@ -332,9 +373,14 @@ def _manifest_classes(
     its place, as `@dataclass(slots=True)` does.
 
     A class that a call made from a class of another compile of the module
-    is an error too: dropped, it would take its label out of the graph.
+    is an error too: dropped, it would take its label out of the graph. So is
+    a class with a label that a function of an earlier manifest module of the
+    commit made for this one, which belongs to the module that made it. The
+    name is left alone when a manifest of this module, or of a module before
+    it, is the class or a subclass of it.
     """
     named: dict[type, str] = {}
+    made_elsewhere: dict[str, tuple[type, str]] = {}
 
     for name, value in run.namespace.items():
         if not _is_manifest_class(value):
@@ -351,6 +397,29 @@ def _manifest_classes(
 
         if _is_own(run, value):
             named.setdefault(value, name)
+
+            continue
+
+        home = loading.home_of(value)
+
+        if home is not None and _has_a_label(value):
+            made_elsewhere[name] = value, home
+
+    manifests = [*named, *loading.classes()]
+
+    for name, (cls, home) in made_elsewhere.items():
+        extended = any(
+            cls in manifest.__mro__
+            for manifest in manifests
+        )
+
+        if not extended:
+            raise ManifestLoadError(
+                path,
+                f"{name} is a class that {home} made, and it belongs to that module; to "
+                f"make a manifest of it here, subclass it (`class {name}(...): pass`), and "
+                f"`del {name}` removes a name that is not meant as a manifest",
+            )
 
     in_use = {
         base
