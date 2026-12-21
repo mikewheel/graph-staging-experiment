@@ -374,6 +374,7 @@ Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `1
 gse plan <from_ref> <to_ref> [--repo PATH] [--out FILE]
 gse apply <plan.json>
 gse apply --init <ref> [--repo PATH]
+gse --version
 ```
 
 | Command | Does |
@@ -381,6 +382,7 @@ gse apply --init <ref> [--repo PATH]
 | `gse plan` | Compiles the range, writes the plan to `--out` (default `plan.json`), then prints it. A ref is anything git resolves to a commit |
 | `gse apply <plan.json>` | Applies a plan file (§7) and prints `applied: ledger moved <from> -> <to>` |
 | `gse apply --init <ref>` | Compiles the whole tree at `ref` and cold-starts the database from it |
+| `gse --version` | Prints `graphstage <version>`, the version of the installed package |
 
 `--repo` defaults to the current folder. The repository can be bare.
 

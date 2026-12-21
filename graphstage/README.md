@@ -9,6 +9,7 @@ The package. It compiles the difference between two commits of a data repository
 | `gse plan <from> <to>` | `__main__.main` → `_cmd_plan` → `plan.build_plan` | Compiles the range, prints the plan, writes `plan.json`. Exit status 2 when the plan holds an error. |
 | `gse apply plan.json` | `__main__.main` → `_cmd_apply` → `db.apply_plan` | Runs the plan in one transaction, after checking the ledger. |
 | `gse apply --init <ref>` | `__main__.main` → `_cmd_apply` → `plan.build_init_plan` → `db.cold_start` | Compiles the whole tree at one commit and writes it to an empty database. |
+| `gse --version` | `__main__.main` | Prints the version of the installed package. |
 | `python -m graphstage` | `__main__.py` | The same command as `gse`. |
 | `import graphstage` | `__init__.py` | The library: `materialize`, `compile_delta`, `apply_changeset`, `build_plan`, the manifest classes and the ops. |
 

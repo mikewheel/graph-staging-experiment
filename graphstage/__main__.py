@@ -5,6 +5,7 @@
     gse apply plan.json             apply a plan in one transaction (SPEC §7)
     gse apply --init <ref>          load the whole graph of a commit into an
                                     empty database
+    gse --version                   print the version of the package
 
 `python -m graphstage ...` runs the same command. It needs no install inside
 the dev container, whose PYTHONPATH holds the repo.
@@ -20,6 +21,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import __version__
 from .errors import ApplyError, ApplyInterrupted, CompileFailed, GraphStageError
 from .ops import compile_errors
 from .plan import (
@@ -44,6 +46,12 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gse",
         description="Compile the git history of data files into plans for a graph database.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"graphstage {__version__}",
+        help="print the version of the package",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
