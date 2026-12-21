@@ -63,7 +63,7 @@ For a database you were given, write its address, user and password into `.env` 
 | Point | Detail |
 |---|---|
 | Port 7687 is taken | Another database is listening there. Publish another host port, such as `-p 127.0.0.1:7688:7687`, and put that port in the URI |
-| Scheme | Use `bolt://` for a single server. With `neo4j://` the driver asks the server for its address and connects to that, which is the wrong one behind a remapped port |
+| Scheme | `bolt://` and `neo4j://` both work for a single server |
 | Where the settings are read | `gse apply` and the check script read `.env` in the current folder. Environment variables of the same names win over the file |
 | Inside a container | A `localhost` or `127.0.0.1` address is replaced with `host.docker.internal` |
 | Other data in the database | graphstage touches only nodes labelled `_Staged`, the relationships between them, and its ledger node, `_StagingMeta`. A relationship that something else wrote between two of those nodes is deleted with the graph's own edge of that type and direction |
@@ -75,7 +75,7 @@ Save this as `check_graph.py` in the repository root.
 
 | Command | Does |
 |---|---|
-| `.venv/bin/python check_graph.py` | Compares the database with the graph of the commit its ledger records. Exit status 0 means the two are equal and the ledger is at `HEAD` |
+| `.venv/bin/python check_graph.py` | Compares the managed nodes of the database, and the relationships between them, with the graph of the commit its ledger records. Exit status 0 means the two are equal and the ledger is at `HEAD` |
 | `.venv/bin/python check_graph.py --ledger` | Prints the commit the database is at |
 | `.venv/bin/python check_graph.py --reset` | Deletes the graph and its ledger, and leaves other data alone |
 
@@ -481,6 +481,7 @@ Rebuild when a plan is refused with `REIDENTIFICATION_UNSUPPORTED`, when `check_
 | An id of `007` gives the key `7` | Unquoted YAML | Quote ids that are digits |
 | An edit is missing from the plan | It was not committed | `git status` before planning |
 | The database differs from the commit | Someone changed it by hand | `check_graph.py`, then step 11 |
+| A relationship joins a managed node to one without `_Staged` | Something else wrote it. `check_graph.py` does not read it, and it stops a later delete of the managed node | `MATCH (a:_Staged)-[r]-(b) WHERE NOT b:_Staged RETURN a._key, type(r), labels(b)` |
 | An edge nobody declared | A string field holds the path of a data file | Expected for path references |
 
 ## Errors

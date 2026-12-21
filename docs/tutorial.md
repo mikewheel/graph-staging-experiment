@@ -85,6 +85,8 @@ Phase 1 — create nodes:
 Pending obligations (visible, not applied):
   ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
 Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 Bob's node is created and the edge waits. With the default, `on_missing="fail"`, the plan would hold a `DANGLING_REF` error.
@@ -99,6 +101,8 @@ Phase 1 — create nodes:
 Phase 3 — create edges:
   + (bob)-[MEMBER_OF]->(mna)
 Summary: 2 op(s), 0 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 Bob's edge is created although bob's file is not in the diff: every compile resolves the references of every file.
@@ -112,6 +116,8 @@ $ gse plan 747d650 a556a6c
 Plan: 747d650 -> a556a6c
   (no state changes)
 Summary: 0 op(s), 0 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 People are keyed by their `id` field, so the node is the same node at any path. In the second demo repository, `fixtures/people-and-teams-path-identity`, people are keyed by path and the same rename deletes one node and creates another.
@@ -134,6 +140,8 @@ Phase 5 — delete nodes:
 Warnings:
   ! REIDENTIFICATION people/alice.yaml: identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created
 Summary: 4 op(s), 0 pending, 1 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 A changed key is a different node. The plan deletes one and creates the other, and warns, because anything else in the database that hangs off the old node stays behind.
@@ -173,6 +181,14 @@ Plan the next commit and apply it:
 
 ```
 $ gse plan 6ca9758 773115c --out plan-a2.json
+Plan: 6ca9758 -> 773115c
+Phase 1 — create nodes:
+  + (bob :Person) props: email, id, name, team
+Pending obligations (visible, not applied):
+  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
+Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+
+wrote plan-a2.json
 $ gse apply plan-a2.json
 applied: ledger moved 6ca9758 -> 773115c
 ```

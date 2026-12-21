@@ -45,18 +45,13 @@ include_patterns = [
     "tools/README.md",
     "scripts/README.md",
     "notebooks/README.md",
+    "plans/**",
     "docs/**",
 ]
 exclude_patterns = ["docs/_build", "docs/diagrams/icons"]
 
 myst_enable_extensions = ["colon_fence", "deflist"]
 myst_heading_anchors = 3
-
-"""
-The markdown links to a few folders and gitignored paths, such as fixtures/
-and the launch configs. Those links work on GitHub and lead nowhere here.
-"""
-suppress_warnings = ["myst.xref_missing"]
 
 autodoc_member_order = "bysource"
 autodoc_default_options = {
