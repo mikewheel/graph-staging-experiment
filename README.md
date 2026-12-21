@@ -63,7 +63,7 @@ The image holds Python 3.14 and the packages in `requirements.txt`. The reposito
 
 `gse plan` needs no database. `gse apply` and the database tests need Neo4j 5.
 
-The database tests delete every node and relationship in the database they connect to, so point them at one that holds nothing else.
+The database tests delete every node and relationship in the database that `LOCAL_NEO4J_URI` names, so point them at one that holds nothing else.
 
 | Database | Start | Values for `.env` |
 |---|---|---|
@@ -86,9 +86,9 @@ just test-compiler       # the compiler, the planner and the command line
 just test-neo4j          # the tests that need a database
 ```
 
-The database tests are skipped when no database answers. Two tests are expected failures: they describe the graph that a change of identity rule should produce, which the compiler refuses to plan.
+The database tests are skipped when `LOCAL_NEO4J_URI` is not set, and when no database answers. Two tests are expected failures: they describe the graph that a change of identity rule should produce, which the compiler refuses to plan.
 
-`just test` and `just test-compiler` include database tests, so they also wipe a database that `.env` makes reachable.
+`just test` and `just test-compiler` include database tests, so they also wipe the database that `.env` names.
 
 ### 4. Plan and apply on the demo repository
 
@@ -118,7 +118,7 @@ gse plan <from> <to> --repo path/to/data-repository
 
 [AGENTS.md](AGENTS.md) is the whole procedure for building a graph from a new repository, written for a coding agent to follow unattended.
 
-The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
+The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. With no address given it connects to `neo4j://127.0.0.1:7687`. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
 
 ### Recipes
 
@@ -151,7 +151,7 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | Symptom | Cause and fix |
 |---|---|
 | `just check-neo4j` fails | The database is stopped, or `.env` names another address, user or password. A shell opened with `just shell` before `.env` was edited keeps the old values. |
-| The database tests are skipped | No database answered at the address in `.env`. `just neo4j` starts the bundled one. |
+| The database tests are skipped | `.env` names no database, or none answered at its address. `just neo4j` starts the bundled one. |
 | `gse apply` reports that the ledger is at another commit | The plan was compiled from a commit the database has moved past. Plan again from the commit the message names. |
 | Files under `fixtures/` cannot be edited or removed | On Linux the container writes them as root. `just fixture` deletes and rebuilds them. |
 

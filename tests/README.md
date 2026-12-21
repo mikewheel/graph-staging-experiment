@@ -16,7 +16,7 @@ The test suite, the demo repository most of it runs on, and the golden plan file
 
 Arguments after the recipe name go to pytest, as in `just test -k rekey -x`.
 
-The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when that database does not answer.
+The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer.
 
 Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
 
@@ -52,7 +52,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
 | `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
 | `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start, apply, the ledger, rollback, other data in the database, Ctrl-C |
-| `test_neo4j_connectivity.py` | `neo4j` | One round trip to the database |
+| `test_neo4j_connectivity.py` | `neo4j` for the round trip | One round trip to the database, and the skip when `LOCAL_NEO4J_URI` is not set |
 | `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
 | `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |
 | `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1` |
