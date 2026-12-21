@@ -104,6 +104,8 @@ def test_plan_json_round_trips(fixture_repo):
         ('{"graphstage_plan": 1, "ops": [{"op": "Frobnicate"}]}', "malformed plan"),
         ('{"graphstage_plan": 1, "ops": "none"}', "malformed plan"),
         pytest.param("[" * 200_000 + "]" * 200_000, "nested too deeply", id="deeply-nested"),
+        pytest.param('{"graphstage_plan": ' + "1" * 5000 + "}", "number too long to read", id="long-integer"),
+        pytest.param('{"key": "é"}'.encode("latin-1"), "not UTF-8 text", id="latin-1"),
     ],
 )
 def test_text_that_is_not_a_plan_is_refused_as_such(text, problem):
@@ -415,10 +417,13 @@ def test_cli_apply_reports_a_plan_file_it_cannot_use(tmp_path):
     not_json.write_text("ops: []\n")
     not_a_plan = tmp_path / "not-a-plan.json"
     not_a_plan.write_text('{"format": "something-else"}\n')
+    long_number = tmp_path / "long-number.json"
+    long_number.write_text(plan_text().replace('"ops": []', '"ops": [' + "9" * 5000 + "]"))
 
     assert_plain_failure(run_gse("apply", str(missing), env=NO_DATABASE), f"cannot read {missing}")
     assert_plain_failure(run_gse("apply", str(not_json), env=NO_DATABASE), "not JSON")
     assert_plain_failure(run_gse("apply", str(not_a_plan), env=NO_DATABASE), "not a graphstage plan")
+    assert_plain_failure(run_gse("apply", str(long_number), env=NO_DATABASE), "a number too long to read")
 
 
 def test_cli_apply_refuses_a_plan_that_would_blank_the_ledger(tmp_path):

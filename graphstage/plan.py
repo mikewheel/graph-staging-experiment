@@ -122,6 +122,11 @@ def plan_from_json(text: str) -> Plan:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
         raise PlanFormatError(f"not JSON: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise PlanFormatError(f"not UTF-8 text: {exc}") from exc
+    except ValueError as exc:
+        # Python refuses to read an integer of more than 4,300 digits.
+        raise PlanFormatError("not a graphstage plan: it holds a number too long to read") from exc
     except RecursionError as exc:
         raise PlanFormatError("not a graphstage plan: its JSON is nested too deeply to read") from exc
 
