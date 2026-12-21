@@ -9,6 +9,8 @@ quoting."""
 
 from __future__ import annotations
 
+import enum
+
 import pytest
 
 from graphstage import (
@@ -114,6 +116,30 @@ def test_labels_and_types_that_are_not_identifiers_are_quoted():
 
     (stmt,) = emit_op(CreateEdge("a", "1ST_CHOICE", "b"))
     assert "MERGE (a)-[:`1ST_CHOICE`]->(b)" in stmt.cypher
+
+
+class Plain(str, enum.Enum):
+    BOSS = "REPORTS_TO"
+
+
+class Named(str, enum.Enum):
+    BOSS = "REPORTS_TO"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+@pytest.mark.parametrize("kind", [Plain, Named])
+def test_a_name_from_a_string_enum_is_written_by_its_value(kind):
+    """A plan file holds the value, and so does the line `gse plan` prints."""
+    for of in (
+        lambda name: CreateNode("k", frozenset({name}), {}),
+        lambda name: AddLabel("k", name),
+        lambda name: RemoveLabel("k", name),
+        lambda name: CreateEdge("a", name, "b"),
+        lambda name: DeleteEdge("a", name, "b"),
+    ):
+        assert emit_op(of(kind.BOSS)) == emit_op(of("REPORTS_TO"))
 
 
 @pytest.mark.parametrize(

@@ -49,6 +49,8 @@ def _safe(name: str, kind: str) -> str:
     A name that could end its own quoting is refused. The compiler produces
     none: labels and declared types are identifiers, and `canon()` yields
     letters, digits and underscores."""
+    name = str.__str__(name)  # An f-string shows a `(str, Enum)` member by its name.
+
     if IDENTIFIER_RE.fullmatch(name):
         return name
 
