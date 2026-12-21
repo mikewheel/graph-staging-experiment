@@ -14,7 +14,10 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import threading
+import types
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pygit2
@@ -1667,3 +1670,133 @@ def test_a_failed_compile_does_not_keep_the_manifests_of_an_earlier_one(
 
     assert "RuntimeError" in str(failed.value)
     assert earlier() is None
+
+
+IN_STEP = '''\
+import sys
+
+from graphstage import NodeManifest
+from meeting import everyone
+
+everyone.wait(timeout=10)
+
+if vars(sys.modules[__name__]) is not globals():
+    raise RuntimeError("another module is here under this name")
+
+
+class Kind:
+    pass
+
+
+class Things(NodeManifest):
+    label = {label}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "label, outcome",
+    [
+        ('__name__.removeprefix("graphstage_manifests.")', "things"),
+        ("Kind", "got <class 'graphstage_manifests.things.Kind'> ("),
+    ],
+    ids=["a label from the module's name", "an error that names the module"],
+)
+def test_threads_that_run_the_same_module_at_once_do_not_disturb_each_other(
+    tmp_path,
+    monkeypatch,
+    label,
+    outcome,
+):
+    """A module is in `sys.modules` while it runs, and `dataclasses` looks
+    there for the module of a class. With the module of another thread in its
+    place, a valid manifest was refused."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": IN_STEP.format(label=label)})
+    meeting = types.ModuleType("meeting")
+    meeting.everyone = threading.Barrier(4)
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+
+    def load(path: str) -> str:
+        try:
+            (things,) = load_manifests(pygit2.Repository(path), head)
+        except ManifestLoadError as error:
+            return str(error)
+
+        return things.label
+
+    with ThreadPoolExecutor(4) as threads:
+        (result,) = set(threads.map(load, [repo.path] * 4))
+
+    assert outcome in result
+    assert not any(
+        name.startswith("graphstage_manifests")
+        for name in sys.modules
+    )
+
+
+WITH_A_THREAD_OF_ITS_OWN = '''\
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from graphstage import NodeManifest
+
+
+def settings():
+    @dataclass
+    class Settings:
+        label: str = "Thing"
+
+    return Settings()
+
+
+with ThreadPoolExecutor(1) as threads:
+    label_of_things = threads.submit(settings).result().label
+
+
+class Things(NodeManifest):
+    label = label_of_things
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_thread_that_a_manifest_starts_finds_the_module(tmp_path):
+    """`dataclasses` looks for it under the class's `__module__`."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": WITH_A_THREAD_OF_ITS_OWN})
+    (things,) = load_manifests(repo, head)
+
+    assert things.label == "Thing"
+
+
+def test_a_module_that_stayed_behind_is_in_the_way_of_no_later_compile(
+    tmp_path,
+    monkeypatch,
+):
+    """A time limit can end a compile before it has removed its module, and a
+    copy of `sys.modules` can bring one back."""
+    copied = "\nimport sys\n\nimport meeting\n\nmeeting.loaded = dict(sys.modules)\n"
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": WITH_A_THREAD_OF_ITS_OWN + copied})
+    meeting = types.ModuleType("meeting")
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+    load_manifests(repo, head)
+    (left,) = set(meeting.loaded) - set(sys.modules)
+    monkeypatch.setitem(sys.modules, left, meeting.loaded[left])
+    (things,) = load_manifests(repo, head)
+
+    assert things.label == "Thing"
+
+
+def test_a_copy_of_the_loaded_modules_keeps_those_of_every_thread():
+    name = loader._RunName("graphstage_manifests.things")
+    here = loader._ThreadKey(name)
+
+    with ThreadPoolExecutor(1) as threads:
+        there = threads.submit(loader._ThreadKey, name).result()
+
+    assert len({here, there}) == 2
+    assert len({there, here}) == 2

@@ -30,6 +30,7 @@ from functools import cache, cached_property, lru_cache
 from itertools import count
 from operator import attrgetter
 from pathlib import Path
+from threading import get_ident
 
 import pygit2
 
@@ -153,6 +154,27 @@ class _RunName(str):
 
     def __reduce__(self):
         return str, (str(self),)
+
+
+class _ThreadKey(str):
+    """The key of a running manifest module in `sys.modules`, where several
+    threads can each have a module of the same name.
+
+    The text of the name leads to the module only in the thread that runs it.
+    The module's own `__name__`, which its classes carry, leads there in every
+    thread, such as one that the manifest starts."""
+
+    def __init__(self, name: _RunName):
+        self.name = name
+        self.thread = get_ident()
+
+    def __eq__(self, other):
+        if isinstance(other, _ThreadKey):
+            return self.thread == other.thread and str.__eq__(self, other)
+
+        return other is self.name or (self.thread == get_ident() and str.__eq__(self, other))
+
+    __hash__ = str.__hash__
 
 
 @dataclass
@@ -382,16 +404,22 @@ def _run_module(
     run = _ModuleRun(module, module.__name__, module.__dict__, [], {})
     module.__dict__["__builtins__"] = _module_builtins(checkout, run)
 
-    displaced = sys.modules.get(module_name)
-    sys.modules[module_name] = module
+    key = _ThreadKey(run.name)
+    displaced = sys.modules.get(key)
+    sys.modules[key] = module
 
     try:
         exec(code, module.__dict__)  # noqa: S102 — the whole design executes rules
     finally:
         if displaced is None:
-            sys.modules.pop(module_name, None)
+            """
+            A time limit can end the compile here, and a copy of `sys.modules`
+            can bring the key back. It then belongs to no thread.
+            """
+            key.thread = None
+            sys.modules.pop(key, None)
         else:
-            sys.modules[module_name] = displaced
+            sys.modules[key] = displaced
 
     return run
 
