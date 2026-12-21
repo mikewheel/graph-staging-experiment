@@ -33,15 +33,19 @@ from graphstage import (
     CompileFailed,
     CreateNode,
     DeleteNode,
+    EmitError,
     LedgerError,
     Plan,
     PlanUnappliable,
+    RemoveLabel,
+    SetProps,
     Snapshot,
     StalePlanError,
     build_plan,
     emit,
     materialize,
     order_state_ops,
+    plan_from_json,
     plan_to_json,
 )
 from graphstage.__main__ import main
@@ -527,6 +531,47 @@ def test_a_type_change_reaches_the_database(db, tmp_path):
         row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
 
     assert type(row["flag"]) is int and type(row["count"]) is float
+
+
+@pytest.mark.parametrize(
+    "value",
+    [["x", "y"], [1, 2], [0.5, -0.0], [True, False], [], 2**63 - 1, -0.0, "", "a\x00b"],
+    ids=repr,
+)
+def test_a_value_that_a_plan_may_hold_is_stored_as_it_is(db, value):
+    """Through a plan file, into a created node and into an updated one."""
+    thing = frozenset({"Thing"})
+    plans = [
+        Plan(None, "1" * 40, [CreateNode("a", thing, {"v": value}), CreateNode("b", thing, {"v": 0})]),
+        Plan("1" * 40, "2" * 40, [SetProps("b", {"v": value}, ())]),
+    ]
+    start, update = (
+        plan_from_json(plan_to_json(plan))
+        for plan in plans
+    )
+
+    cold_start(db, start)
+    apply_plan(db, update)
+
+    with db.session() as session:
+        stored = session.run("MATCH (n:_Staged) RETURN collect(n.v) AS stored").single()["stored"]
+
+    assert list(map(repr, stored)) == [repr(value)] * 2
+
+
+@pytest.mark.parametrize(
+    "op",
+    [SetProps("a", {}, ("_key",)), SetProps("a", {"_key": "b"}, ()), RemoveLabel("a", "_Staged")],
+    ids=repr,
+)
+def test_an_op_that_would_unmanage_a_node_stops_the_apply(db, op):
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": 1})]))
+    before = snapshot(db)
+
+    with pytest.raises(EmitError, match="is reserved for graphstage"):
+        apply_plan(db, Plan("1" * 40, "2" * 40, [CreateNode("c", frozenset(), {}), op]))
+
+    assert snapshot(db) == before
 
 
 @pytest.mark.parametrize(

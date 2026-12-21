@@ -6,15 +6,15 @@
 | [Unquoted YAML values](#unquoted-yaml-values) | Refuse an unquoted key or reference that does not read back as written | S |
 | [References from a list](#references-from-a-list) | Each element of a list is one reference | S, after list values |
 | [Edge properties](#edge-properties) | A node per relationship now, properties on the edge when one-hop queries need them | S now, M to L later |
-| [Smaller gaps](#smaller-gaps) | Six fixes | S each |
+| [Smaller gaps](#smaller-gaps) | Five fixes | S each |
 
 ## List values
 
 ### Today
 
-- A value is a string, a 64-bit integer, a finite float or a boolean. A list, a mapping, a null and an unquoted date are each a `PARSE_ERROR`.
+- A value in a data file is a string, a 64-bit integer, a finite float or a boolean. A list, a mapping, a null and an unquoted date are each a `PARSE_ERROR`.
 - Values are compared by type and text, so `1`, `1.0` and `true` are three values.
-- The plan reader accepts the same four types and refuses a list in a plan file.
+- Snapshots, ops and plan files can hold a flat list whose elements share one type (`SPEC.md` §4), so a caller that builds its own snapshots can use lists.
 - Neo4j 5.26 stores a list whose elements share one scalar type, and the empty list. It refuses a list of mixed types, a list that holds a null, a nested list and a map. It stores `[1, 2.0]` as two floats without an error.
 - A field with several values is written as one string with a separator, or as one node per value.
 
@@ -35,12 +35,10 @@ A, with a null still an error. It accepts what Neo4j stores unchanged, and no fi
 
 ### Steps
 
-1. `model.py`: a value is a scalar or a tuple of scalars. `NodeRecord` and the ops turn a list into a tuple when built, so that a record read from a plan equals the one written.
-2. `manifest.py`, `file_props`: accept a list whose elements all have one of the four types, with the existing checks on each element. `[1, 2.0]` and `[true, 1]` stay errors, and so does a list in an identity field.
-3. `FileContext.data()`: return a deep copy, so that a predicate cannot change a list.
-4. `ops.py`: the plan reader's type table accepts a list under the same rules.
-5. Tests: accepted and refused lists in `test_input_discipline.py`; `[1]` to `[1.0]` and a reorder as property updates in `test_scalar_types.py`; the plan round trip in `test_ir_and_ordering.py`; a list in `test_apply_neo4j.py`.
-6. `SPEC.md` §1, and the value rules of `AGENTS.md`.
+1. `manifest.py`, `file_props`: accept a list under the rules that `ops.py` has for a property value. `[1, 2.0]` and `[true, 1]` stay errors, and so does a list in an identity field.
+2. `FileContext.data()`: return a deep copy, so that a predicate cannot change a list.
+3. Tests: accepted and refused lists in `test_input_discipline.py`, and a changed list in a data file in `test_scalar_types.py`.
+4. `SPEC.md` §1, and the value rules of `AGENTS.md`.
 
 ### Decide
 
@@ -178,7 +176,6 @@ Write speed is a weak reason to build B. Sent one statement at a time, a link as
 
 | Gap | Today | Change |
 |---|---|---|
-| Values in a plan file | The plan reader accepts `NaN`, `Infinity` and integers beyond 64 bits, which the file reader refuses | Apply the file reader's checks to plan values |
 | Unknown field in an op | Ignored, so a plan written by a later version loses data without a message | Refuse it |
 | Edge type from a field name | A field that holds a path gives a type from its ASCII letters and digits: `größe` gives `GR_E`, and `導師` gives no edge and no message | Refuse a path reference in a field whose name has other characters, and say to declare an `EdgeRule` |
 | A path that names no file | `friend: people/alicia.yaml` stays a property with no report when the file is absent | A warning for a value shaped like a data-file path that names none |

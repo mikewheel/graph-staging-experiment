@@ -524,6 +524,7 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
     instead of shrugging."""
     from .order import order_state_ops  # local: order.py is a leaf over ops only
 
+    cs = list(cs)  # it is read twice
     errors = tuple(
         op
         for op in cs

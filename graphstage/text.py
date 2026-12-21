@@ -57,6 +57,19 @@ def is_unicode(text: str) -> bool:
     return True
 
 
+def is_name(text: str) -> bool:
+    """Whether the database takes `text` as the name of a property, a label or
+    a relationship type."""
+    return text != "" and "\x00" not in text and is_unicode(text)
+
+
+def is_quotable(text: str) -> bool:
+    """Whether a name can stand between backticks in a Cypher query. Neo4j
+    replaces `\\uXXXX` escapes in the query text before it parses the query, so
+    a name that holds `\\u0060` ends its own quoting, as a backtick does."""
+    return is_name(text) and "`" not in text and "\\" not in text
+
+
 def printable(text: str) -> str:
     """`text` with each unpaired surrogate spelled as a backslash escape."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")

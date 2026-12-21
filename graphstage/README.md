@@ -103,4 +103,5 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 - Manifest code is a pure function of its `FileContext`: it reads the commit's tree and nothing else.
 - Serialized output is deterministic. Every collection is sorted before it is written, and two compiles of one range give the same bytes.
 - Compile errors are values. `compile_delta` returns them inside the changeset; `materialize`, which has no changeset to return, raises `CompileFailed` with the same errors.
-- Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text after `emit._safe` has checked them.
+- Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text.
+- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader and `emit_op` call it before they use an op.

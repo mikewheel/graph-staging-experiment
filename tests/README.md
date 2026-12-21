@@ -44,11 +44,12 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_error_sets.py` | `compiler` | `compile_delta` and `materialize` report the same errors for a broken commit |
 | `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
 | `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
-| `test_scalar_types.py` | `compiler` | Property values compared with their types |
+| `test_scalar_types.py` | `compiler` | Property values compared with their types, lists included |
 | `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module and what a manifest may import |
 | `test_tree_entries.py` | `compiler` | Symbolic links, submodules, objects missing from the repository |
 | `test_ir_and_ordering.py` | `compiler` | The five phases, one node op per key, determinism of the order |
 | `test_emit.py` | `compiler` | The Cypher text and parameters of every op |
+| `test_op_rules.py` | `compiler` | What an op may hold, refused alike by the plan writer, the plan reader and `emit_op` |
 | `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
 | `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
 | `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start, apply, the ledger, rollback, other data in the database, Ctrl-C |

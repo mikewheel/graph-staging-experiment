@@ -27,7 +27,7 @@ import yaml
 
 from .errors import DataFileError, MissingIdentityFieldError
 from .model import Scalar
-from .text import is_unicode, printable, shown
+from .text import is_name, is_unicode, printable, shown
 
 # One exists()/children() call a rule made, with the answer it got.
 TreeQuery = tuple[str, str, object]
@@ -414,6 +414,21 @@ def _parse(path: str, text: str) -> _Parsed:
     return _Parsed(dict(raw), None, tuple(repeated))
 
 
+def scalar_problem(value: Scalar) -> str | None:
+    """Why a scalar cannot be a property value, or None (SPEC §1.3)."""
+    if isinstance(value, str) and not is_unicode(value):
+        return f"{value!r} holds an unpaired surrogate, which is not valid Unicode"
+
+    if isinstance(value, float) and not math.isfinite(value):
+        # JSON has no form for one, and a plan file is JSON.
+        return "a float must be finite (no nan or inf)"
+
+    if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
+        return f"integer {shown(value)} does not fit in 64 bits"
+
+    return None
+
+
 def file_props(ctx: FileContext) -> dict[str, Scalar]:
     """The properties of a file some manifest claims: a flat mapping of
     str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
@@ -446,7 +461,7 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
         if not isinstance(field, str):
             raise DataFileError(ctx.path, f"field names must be strings, got {shown(field)}")
 
-        if field == "" or "\x00" in field or not is_unicode(field):
+        if not is_name(field):
             raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
 
         if field == RESERVED_PROP:
@@ -458,22 +473,10 @@ def file_props(ctx: FileContext) -> dict[str, Scalar]:
                 f"field {field!r}: scalars only (str/int/float/bool), got {type(value).__name__}",
             )
 
-        if isinstance(value, str) and not is_unicode(value):
-            raise DataFileError(
-                ctx.path,
-                f"field {field!r}: {value!r} holds an unpaired surrogate, which is not valid Unicode",
-            )
+        problem = scalar_problem(value)
 
-        if isinstance(value, float) and not math.isfinite(value):
-            # NaN breaks value equality — and Snapshot equality IS the oracle.
-            raise DataFileError(
-                ctx.path, f"field {field!r}: a float must be finite (no nan or inf)"
-            )
-
-        if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
-            raise DataFileError(
-                ctx.path, f"field {field!r}: integer {shown(value)} does not fit in 64 bits"
-            )
+        if problem is not None:
+            raise DataFileError(ctx.path, f"field {field!r}: {problem}")
 
         props[field] = value
 

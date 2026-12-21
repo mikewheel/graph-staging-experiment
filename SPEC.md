@@ -6,13 +6,14 @@ What the compiler reads, what it produces and what it refuses. Section numbers a
 
 ```python
 Scalar = str | int | float | bool
+Value = Scalar | list[Scalar]        # data files give scalars only (§1.3, §4)
 Key = str
 Edge = tuple[Key, str, Key]          # (source key, relationship type, target key)
 
 @dataclass(frozen=True)
 class NodeRecord:
     labels: frozenset[str]
-    props: dict[str, Scalar]
+    props: dict[str, Value]
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -29,7 +30,7 @@ A `Snapshot` is the graph one commit implies.
 | Labels | The `label` of every manifest that matches the file, computed again on every compile |
 | Properties | Every top-level field of the file, including the fields that hold references |
 | Edge | Derived from a property: a declared rule or a path reference (§1.1). Edges carry no properties, and two nodes have at most one edge of a type in each direction |
-| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0` |
+| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0`. Lists are equal when their elements are, in order |
 
 ### 1.1 Reference resolution
 
@@ -239,7 +240,18 @@ CompileWarning(code, subject, detail)
 CompileError(code, subject, detail)        # a plan with one cannot be applied
 ```
 
-A changeset holds, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`.
+The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`. A changeset that a caller builds is not checked for this. The ops run in the order of §5, so the joined changesets of two ranges can give a wrong graph. Compile the whole range instead.
+
+Each state op is held to the rules below, whether the compiler, a caller or a plan file gives it:
+
+| Part of an op | Rule |
+|---|---|
+| Key | A string of valid Unicode |
+| Label, relationship type | A string that is not empty and holds no NUL, backtick or backslash. The labels `_Staged` and `_StagingMeta` are reserved |
+| Property name | A string that is not empty and holds no NUL. `_key` is reserved |
+| Property value | A string of valid Unicode, an integer that fits 64 bits, a finite float or a boolean, or a flat list of such values of one type. The list can be empty |
+
+`plan_to_json` and `plan_from_json` raise `PlanFormatError` for an op that breaks one, and for an annotation with a field that is no string. `emit_op` raises `EmitError`. The message names the property and the type of its value.
 
 | Error | Raised when | Fix |
 |---|---|---|
@@ -291,7 +303,7 @@ DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
 ```
 
 - Keys, property names and values are parameters. A removed property is a `null` in `$set`.
-- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, and one that holds a backtick or a backslash is refused with `EmitError`.
+- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, which is why one that holds a backtick or a backslash is refused (§4).
 - `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
 
 The statements are openCypher and are tested against Neo4j 5.
@@ -309,7 +321,8 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | Situation | Result |
 |---|---|
 | The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| The plan's `to_ref` is not a full commit id | `LedgerError`, before any connection |
+| An op breaks the rules of §4 | `EmitError`, before any connection |
+| A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
@@ -394,11 +407,13 @@ Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
 | `pending`, `warnings`, `errors` | The annotations |
 | `statements` | The Cypher text and parameters of each op, for review. `gse apply` generates them again from `ops` |
 
+Other top-level keys are ignored, so a tool can add its own. An op has the fields of §4 only.
+
 ## 11. Limits
 
 | Area | Limit |
 |---|---|
-| Property values | Strings, numbers and booleans. Lists, nested mappings, nulls and dates are refused |
+| Property values | Strings, numbers and booleans. Nested mappings, nulls and dates are refused, and so is a list in a data file |
 | Edges | No properties, one edge per field and rule, and no two edges of one type between the same two nodes |
 | Identity changes | A rules change that re-keys unchanged files is refused. To change a dataset's identity, start a new database with `gse apply --init` |
 | Renames under `PathIdentity` | A rename deletes the node and creates another, and path references to the old path stop resolving |

@@ -36,9 +36,16 @@ from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .errors import ApplyError, ApplyInterrupted, LedgerError, PlanUnappliable, StalePlanError
-from .ops import DeleteNode, compile_errors
-from .plan import Plan, build_init_plan, describe_op, is_commit_id
+from .errors import (
+    ApplyError,
+    ApplyInterrupted,
+    EmitError,
+    LedgerError,
+    PlanUnappliable,
+    StalePlanError,
+)
+from .ops import DeleteNode, compile_errors, op_problem, state_ops
+from .plan import Plan, build_init_plan, describe_op, is_commit_id, shown_ref
 from .text import shown, visible
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
@@ -235,18 +242,28 @@ def _stuck_ledger(applied_ref) -> LedgerError:
 
 
 def _refuse_unfit(plan: Plan) -> None:
-    """Raise for a plan that no database may take: one that holds an error, or
-    one whose `to_ref` is no full commit id. The ledger records that ref, and
-    every plan that `gse` makes starts from a full id."""
+    """Raise for a plan that no database may take: one that holds an error, an
+    op that breaks the rules of SPEC §4, or a ref that is no full commit id.
+    The ledger records the `to_ref`, and every plan that `gse` makes starts
+    from a full id."""
     errors = tuple(compile_errors(plan.changeset))
 
     if errors:
         raise PlanUnappliable(errors)
 
-    if not is_commit_id(plan.to_ref):
-        raise LedgerError(
-            f"the ledger holds a full commit id, and the plan's to_ref is {shown(plan.to_ref)}"
-        )
+    problem = next(filter(None, map(op_problem, state_ops(plan.changeset))), None)
+
+    if problem is not None:
+        raise EmitError(problem)
+
+    for name, value in (("from_ref", plan.from_ref), ("to_ref", plan.to_ref)):
+        if name == "from_ref" and value is None:
+            continue
+
+        if not is_commit_id(value):
+            raise LedgerError(
+                f"the ledger holds a full commit id, and the plan's {name} is {shown_ref(value)}"
+            )
 
 
 def init_ledger(
@@ -354,8 +371,9 @@ def apply_plan(
     2. Execute the plan's statements in phase order.
     3. Commit — graph and ledger move together, or neither moves.
 
-    Refuses a plan that holds CompileError ops (PlanUnappliable), or whose
-    to_ref is no full commit id (LedgerError), before opening a session.
+    Refuses a plan that holds CompileError ops (PlanUnappliable), an op that
+    breaks the rules of SPEC §4 (EmitError) or a ref that is no full commit id
+    (LedgerError), before opening a session.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""

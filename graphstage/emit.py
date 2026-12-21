@@ -29,7 +29,9 @@ from .ops import (
     RemoveLabel,
     SetProps,
     StateOp,
+    op_problem,
 )
+from .text import is_quotable
 
 
 @dataclass(frozen=True)
@@ -44,23 +46,32 @@ def _safe(name: str, kind: str) -> str:
     """A label or relationship type written into Cypher text: bare when it is
     a plain identifier, backtick-quoted otherwise.
 
-    Neo4j replaces `\\uXXXX` escapes in the query text before it parses the
-    query, so a quoted name that holds `\\u0060` ends its own quoting. A name
-    with a backslash or a backtick is refused, and so is an empty one. The
-    compiler produces neither: labels and declared types are identifiers,
-    and `canon()` yields letters, digits and underscores."""
+    A name that could end its own quoting is refused. The compiler produces
+    none: labels and declared types are identifiers, and `canon()` yields
+    letters, digits and underscores."""
     if IDENTIFIER_RE.fullmatch(name):
         return name
 
-    if not name or "`" in name or "\\" in name:
+    if not is_quotable(name):
         raise EmitError(f"cannot write the {kind} {name!r} into Cypher text")
 
     return f"`{name}`"
 
 
 def emit_op(op: StateOp) -> list[Statement]:
-    """The statement(s) for one state op, per the SPEC §6 templates.
-    Annotations are not accepted here: they emit nothing by definition."""
+    """The statement(s) for one state op, per the SPEC §6 templates. Raises
+    EmitError for an op that a plan cannot hold (SPEC §4). Annotations are not
+    accepted here: they emit nothing by definition."""
+    problem = op_problem(op)
+
+    if problem is not None:
+        raise EmitError(problem)
+
+    return statements_of(op)
+
+
+def statements_of(op: StateOp) -> list[Statement]:
+    """`emit_op` without the check, for an op that has passed it."""
     match op:
         case CreateNode(key=key, labels=labels, props=props):
             text = "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key"

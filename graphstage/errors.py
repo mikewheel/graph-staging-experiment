@@ -15,10 +15,11 @@ problem from the code that finds it to the code that can name the file and
 build the CompileError op.
 
 A call that breaks a function's own contract raises ValueError or TypeError:
-`apply_changeset` for an op that does not fit the snapshot, `EdgeRule` and
-`FieldIdentity` for an argument they cannot use, `resolve_settings` for an
-address that is no Bolt URI, and `phase_of` and `emit_op` for a value that is
-no state op.
+`apply_changeset` for an op that does not fit the snapshot, `EdgeRule`,
+`FieldIdentity`, `NodeRecord`, `CreateNode` and `SetProps` for an argument they
+cannot use, `resolve_settings` for an address that is no Bolt URI, `phase_of`
+and `emit_op` for a value that is no state op, and the functions that order,
+write or apply a changeset for an item that is no op.
 """
 
 from __future__ import annotations
@@ -96,9 +97,9 @@ class PlanUnappliable(GraphStageError):
 
 
 class EmitError(GraphStageError):
-    """A label or relationship type cannot be written safely into Cypher
-    text. The compiler produces no such name, so this is raised for ops built
-    by hand."""
+    """An op breaks the rules of SPEC §4, as with a label that cannot be
+    written safely into Cypher text or a dict as a property value. The compiler
+    produces no such op, so this is raised for ops built by hand."""
 
 
 class StalePlanError(GraphStageError):
@@ -108,8 +109,8 @@ class StalePlanError(GraphStageError):
 
 class LedgerError(GraphStageError):
     """The ledger node is missing or duplicated or at no full commit id,
-    `apply --init` found a database that already has one, or a plan has a
-    `to_ref` that is no full commit id."""
+    `apply --init` found a database that already has one, or a plan has a ref
+    that is no full commit id."""
 
 
 class UnknownRefError(GraphStageError):
@@ -123,7 +124,8 @@ class MissingObjectError(GraphStageError):
 
 
 class PlanFormatError(GraphStageError, ValueError):
-    """A plan file is not JSON, or is not a plan this version can read."""
+    """A plan file is not JSON, or is not a plan this version can read. Also
+    raised for a plan that could not be read back once written."""
 
 
 class ApplyError(GraphStageError):

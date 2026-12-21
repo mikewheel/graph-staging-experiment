@@ -110,7 +110,7 @@ A, B and C.
 
 ### Steps
 
-1. `plan.py`: the round-trip check in `plan_from_json`, with an error that says the file was changed after `gse plan` wrote it.
+1. `plan.py`: the round-trip check in `plan_from_json`, with an error that says the file was changed after `gse plan` wrote it. A top-level key the reader does not know is allowed (`SPEC.md` §10), so the check writes it back as it was read.
 2. `db.py`: the ledger write also sets the hash, the previous commit, the time and the version. The comparison helpers of the tests ignore the new properties.
 3. `__main__.py`: `gse plan` prints the hash, and `gse apply` passes the hash of the bytes it read.
 4. Tests: an edited value, an appended op and a reformatted file are refused, and the ledger holds the four properties after an apply.

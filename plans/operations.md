@@ -153,7 +153,7 @@ A, B and C.
 ### Today
 
 - `.github/workflows/docs.yml` is the only workflow. It builds the docs site on a push to `main` and deploys it to GitHub Pages. No workflow runs the tests.
-- The suite holds 744 tests, and 51 of them need a database. They skip when none answers, so a run that cannot reach its database passes. They wipe the database they are pointed at.
+- Some of the tests need a database. They skip when `LOCAL_NEO4J_URI` is not set or nothing answers there, so a run that cannot reach its database passes. They wipe the database they are pointed at.
 - `pytest` comes from `requirements.txt`, which the dev image installs. `pyproject.toml` has the extras `apply` and `docs`, and none for the tests.
 - The package asks for Python 3.12 or newer. The suite passes on 3.12, 3.14 and 3.15 on Linux, with a database.
 - `docs.yml` pins `actions/checkout@v4`, `actions/setup-python@v5`, `actions/upload-pages-artifact@v3` and `actions/deploy-pages@v4`. The current majors are v7, v7, v5 and v5.

@@ -153,11 +153,16 @@ def plan_text(**changes) -> str:
         ({"ops": [{"op": "DeleteNode", "key": 5}]}, "DeleteNode.key must be a string, not 5"),
         (
             {"ops": [{"op": "CreateNode", "key": "k", "labels": [], "props": {"a": None}}]},
-            "CreateNode.props must be an object of strings, numbers and booleans",
+            "CreateNode.props['a'] is of type NoneType; a value must be a string, a number, "
+            "a boolean or a list of one of these (key 'k')",
         ),
         (
-            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": [1]}, "unset": []}]},
-            "SetProps.set must be an object of strings, numbers and booleans",
+            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": [1, "b"]}, "unset": []}]},
+            "SetProps.set['a'] is a list of int and str values",
+        ),
+        (
+            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": float("nan")}, "unset": []}]},
+            "SetProps.set['a']: a float must be finite (no nan or inf) (key 'k')",
         ),
         (
             {"ops": [{"op": "SetProps", "key": "k", "set": {}, "unset": "a"}]},
@@ -179,6 +184,48 @@ def test_a_plan_with_a_field_of_the_wrong_type_is_refused(changes, problem):
 
     assert str(refused.value).startswith("malformed plan: ")
     assert problem in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [("main", "2" * 40), ("1" * 40, "2" * 7), ("1" * 40, None), ("1" * 40, 10**5000)],
+    ids=["a branch", "an abbreviation", "None", "a number too long to print"],
+)
+def test_the_writer_refuses_the_refs_that_the_reader_refuses(refs):
+    with pytest.raises(PlanFormatError, match="must be a full commit id"):
+        plan_to_json(Plan(*refs, []))
+
+
+@pytest.mark.parametrize("field", ["from_ref", "to_ref"])
+def test_the_writer_names_the_type_of_a_ref_that_is_no_string(field):
+    """An Oid prints as the commit id that the message asks for."""
+    refs = {"from_ref": "1" * 40, "to_ref": "2" * 40, field: pygit2.Oid(hex="3" * 40)}
+
+    with pytest.raises(PlanFormatError, match=f"'{field}' must be .*, not {'3' * 40} of type Oid$"):
+        plan_to_json(Plan(**refs, changeset=[]))
+
+
+def test_a_plan_keeps_the_ops_of_an_iterator():
+    """Read once, a generator would leave the writer and the apply an empty
+    plan."""
+    ops = [DeleteNode("a"), CompileError("BLOCKED_DELETE", "a", "held")]
+    plan = Plan("1" * 40, "2" * 40, iter(ops))
+
+    assert plan_from_json(plan_to_json(plan)).changeset == ops == plan.changeset
+
+
+def test_a_plan_has_the_ops_added_to_its_list_later():
+    ops = []
+    plan = Plan("1" * 40, "2" * 40, ops)
+    ops.append(DeleteNode("a"))
+
+    assert plan_from_json(plan_to_json(plan)).changeset == [DeleteNode("a")]
+
+
+def test_a_top_level_key_of_another_tool_is_ignored():
+    plan = plan_from_json(plan_text(reviewed_by={"name": "Ada"}))
+
+    assert plan == Plan("1" * 40, "2" * 40, [])
 
 
 def test_a_well_formed_plan_text_is_read(tmp_path):
