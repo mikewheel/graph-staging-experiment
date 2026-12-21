@@ -24,8 +24,11 @@ import sys
 import sysconfig
 import types
 from collections import Counter
-from dataclasses import dataclass
-from functools import cache
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from functools import cache, cached_property, lru_cache
+from itertools import count
+from operator import attrgetter
 from pathlib import Path
 
 import pygit2
@@ -51,6 +54,13 @@ What manifest code can raise that the compiler reports as MANIFEST_LOAD_ERROR.
 `sys.exit()` in a manifest would otherwise end the compile with its status.
 """
 RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
+
+"""
+The attribute with which the loader marks a class that a `class` statement of
+a manifest module built: the module's name and the number of its run. A copy
+of the class has it too.
+"""
+_BUILT_IN = "__graphstage_run__"
 
 
 @dataclass(frozen=True)
@@ -136,24 +146,150 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     return tuple(loaded)
 
 
+class _RunName(str):
+    """The `__name__` of a manifest module, which the classes made in it carry
+    as their `__module__`. Each run of the module has an object of its own. A
+    copy, as in a pickled log record, is a plain string."""
+
+    def __reduce__(self):
+        return str, (str(self),)
+
+
 @dataclass
 class _ModuleRun:
-    """What running one manifest module left behind."""
+    """One run of a manifest module, and what it left behind."""
 
+    module: types.ModuleType
+    name: _RunName
     namespace: dict
     built: list[type]  # made by the module's `class` statements, in order
-    foreign: set[type]  # NodeManifest subclasses from before the run or from its imports
+    imports: dict[tuple, object]  # what `__import__` returned, by the name and `from` list
+    number: int = field(default_factory=count().__next__)
+
+    @cached_property
+    def from_packages(self) -> set[int]:
+        """The `id` of each object that the module imported, and of each one
+        at the top level of an imported module.
+
+        To be read after the run. A package can make a value when it is asked
+        for one, or fail, and the `import` statement has to ask first."""
+        imported: list[object] = []
+
+        for (name, fromlist), module in self.imports.items():
+            try:
+                for value in _read_by_import(module, name, fromlist):
+                    imported.append(value)
+            except RAISED_BY_RULES:
+                continue  # The statement stopped here too, and bound no later name.
+
+        # A module that `importlib` gave is in the namespace only.
+        loaded = set(map(id, list(sys.modules.values())))
+        imported.extend(
+            value
+            for value in self.namespace.values()
+            if id(value) in loaded and value is not self.module
+        )
+        found = set(map(id, imported))
+
+        for value in imported:
+            found.update(map(id, _top_level(value)))
+
+        return found
 
 
-def _subclasses(cls: type) -> list[type]:
-    """Every subclass of `cls` alive in this process, at any depth."""
-    found: list[type] = []
+def _read_by_import(
+    module: object,
+    name: str,
+    fromlist: tuple,
+) -> Iterator[object]:
+    """What an import statement reads, beginning with what `__import__`
+    returned: every package of `import a.b.c`, and `a`, `b` and `c` of
+    `from a import b, c`. For `from a import *` the names are in `__all__`."""
+    yield module
 
-    for sub in cls.__subclasses__():
-        found.append(sub)
-        found.extend(_subclasses(sub))
+    if fromlist:
+        names = getattr(module, "__all__", ()) if "*" in fromlist else fromlist
 
-    return found
+        for item in names:
+            yield getattr(module, item, None)
+
+        return
+
+    for part in name.split(".")[1:]:
+        module = getattr(module, part, None)
+
+        yield module
+
+
+def _top_level(value: object) -> list[object]:
+    """What a module has at its top level, and nothing for any other value. A
+    lazy object can fail when it is asked what it is."""
+    try:
+        return list(vars(value).values()) if isinstance(value, types.ModuleType) else []
+    except RAISED_BY_RULES:
+        return []
+
+
+def _is_manifest_class(value: object) -> bool:
+    """Whether a value is a subclass of NodeManifest. A lazy object that fails
+    when it is asked is none."""
+    try:
+        return (
+            isinstance(value, type)
+            and issubclass(value, NodeManifest)
+            and value is not NodeManifest
+        )
+    except RAISED_BY_RULES:
+        return False
+
+
+def _on_a_class_of_another_run(run: _ModuleRun, cls: type) -> bool:
+    """Whether a call, and no `class` statement, made a class from one that
+    another run of this module built. It holds the rules of that commit, and
+    nothing tells whether it was made in this run."""
+    if _BUILT_IN in vars(cls):
+        return False
+
+    for base in cls.__mro__:
+        module, number = vars(base).get(_BUILT_IN, (None, None))
+
+        if module == run.name:
+            return number != run.number
+
+    return False
+
+
+def _is_own(run: _ModuleRun, cls: type) -> bool:
+    """Whether a class that a manifest module binds is its own and not a
+    package's.
+
+    The module's are the classes that its `class` statements built, and the
+    copies and subclasses of these that a decorator returns.
+
+    The package's are the classes that the module imports by name, those at
+    the top level of a module it imports, and those that are found where
+    their `__module__` and `__qualname__` say. Any other is the manifest
+    module's, such as one that a function of the package made. The time when
+    it was made does not tell the two apart: a process imports a package
+    once, and the function can return the same class each time."""
+    for base in cls.__mro__:
+        module, number = vars(base).get(_BUILT_IN, (None, None))
+
+        if module == run.name:
+            return number == run.number  # Python or a package can hand back a class of another run.
+
+    made_in = getattr(cls, "__module__", None)
+
+    if isinstance(made_in, _RunName):
+        return made_in == run.name  # A package can have it from another manifest module.
+
+    if id(cls) in run.from_packages:
+        return False
+
+    try:
+        return attrgetter(cls.__qualname__)(sys.modules[made_in]) is not cls
+    except RAISED_BY_RULES:
+        return True  # No such module or name, or a module whose `__getattr__` fails.
 
 
 def _manifest_classes(
@@ -163,28 +299,35 @@ def _manifest_classes(
     """The manifest classes a module defines, by the module-level name each
     is bound to, in definition order.
 
-    A manifest is a NodeManifest subclass that the module made and bound to
-    a module-level name. A class made by a factory in an installed package
-    counts. One the module imported does not. A class bound to two names is
-    one manifest, under the first.
+    A manifest is a NodeManifest subclass that is bound to a module-level
+    name and belongs to no package. A class bound to two names is one
+    manifest, under the first.
 
     A manifest class that a `class` statement built and that no name leads
     to is an error: a `class` statement in a loop rebinds one name, and
     every class but the last would be dropped. Two kinds are left alone: a
     base of a named manifest, and a class whose decorator bound a copy in
     its place, as `@dataclass(slots=True)` does.
+
+    A class that a call made from a class of another compile of the module
+    is an error too: dropped, it would take its label out of the graph.
     """
     named: dict[type, str] = {}
 
     for name, value in run.namespace.items():
-        is_ours = (
-            isinstance(value, type)
-            and issubclass(value, NodeManifest)
-            and value is not NodeManifest
-            and value not in run.foreign
-        )
+        if not _is_manifest_class(value):
+            continue
 
-        if is_ours:
+        if _on_a_class_of_another_run(run, value):
+            raise ManifestLoadError(
+                path,
+                f"{name} extends a class that another compile of this module built, and "
+                "holds the rules of that commit; a package may keep no manifest class "
+                f"between compiles (SPEC §2.4), and `del {name}` removes a name that a "
+                "loop left behind",
+            )
+
+        if _is_own(run, value):
             named.setdefault(value, name)
 
     in_use = {
@@ -200,7 +343,7 @@ def _manifest_classes(
     left = Counter(
         cls.__qualname__
         for cls in run.built
-        if isinstance(cls, type) and issubclass(cls, NodeManifest) and cls not in in_use
+        if _is_manifest_class(cls) and cls not in in_use
     )
     unnamed = [
         f"{count - copies[name]} NodeManifest subclass(es) named {name}"
@@ -234,9 +377,9 @@ def _run_module(
     itself. The module sits in `sys.modules` while it runs, because
     `dataclasses` looks a class's module up there. `checkout` is the
     repository's working directory, which the module may not import from."""
-    module = types.ModuleType(module_name)
+    module = types.ModuleType(_RunName(module_name))
     code = compile(source, filename, "exec", dont_inherit=True)
-    run = _ModuleRun(module.__dict__, [], set(_subclasses(NodeManifest)))
+    run = _ModuleRun(module, module.__name__, module.__dict__, [], {})
     module.__dict__["__builtins__"] = _module_builtins(checkout, run)
 
     displaced = sys.modules.get(module_name)
@@ -257,20 +400,23 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
     """The builtins a manifest module runs with.
 
     Their `__build_class__`, which every `class` statement calls, adds the
-    new class to `run.built`. The loader holds the classes there, so what it
-    finds does not depend on when the garbage collector runs.
+    new class to `run.built`, and marks a manifest class with the run. The
+    loader holds the classes there, so what it finds does not depend on when
+    the garbage collector runs.
 
-    Their `import` adds the NodeManifest subclasses an import brings in to
-    `run.foreign`, and refuses a relative import and a module that Python
-    found in the repository's working directory. Python resolves an import through
-    `sys.path`, which holds the current directory when the compiler runs
-    inside the data repository. A helper module found there holds whatever
-    is checked out, so the same commit would compile to different graphs on
-    different days."""
+    Their `import` notes each import in `run.imports`, and refuses a relative
+    import and a module that Python found in the repository's working
+    directory. Python resolves an import through `sys.path`, which holds the
+    current directory when the compiler runs inside the data repository. A
+    helper module found there holds whatever is checked out, so the same
+    commit would compile to different graphs on different days."""
 
     def recording_build_class(*args, **kwargs):
         cls = builtins.__build_class__(*args, **kwargs)
         run.built.append(cls)
+
+        if _is_manifest_class(cls):
+            type.__setattr__(cls, _BUILT_IN, (run.name, run.number))
 
         return cls
 
@@ -281,12 +427,8 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
                 "is run on its own, so shared code belongs in an installed package"
             )
 
-        before = set(_subclasses(NodeManifest))
-
-        try:
-            module = builtins.__import__(name, globals, locals, fromlist, level)
-        finally:
-            run.foreign.update(set(_subclasses(NodeManifest)) - before)
+        module = builtins.__import__(name, globals, locals, fromlist, level)
+        run.imports[name, tuple(fromlist or ())] = module
 
         if checkout is None:
             return module
@@ -326,6 +468,7 @@ def _modules_reached(
         named = (
             getattr(module, item, None)
             for item in fromlist
+            if item != "*"
         )
         reached.extend(
             item
@@ -363,7 +506,7 @@ def _place_in_the_checkout(
     return None
 
 
-@cache
+@lru_cache(maxsize=1024)
 def _under_the_checkout(place: str, checkout: Path) -> str | None:
     resolved = Path(place).resolve()
     installed = any(

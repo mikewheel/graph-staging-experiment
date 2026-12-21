@@ -153,7 +153,7 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Rule | Detail |
 |---|---|
 | Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
-| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. Classes it imports belong to the package they came from |
+| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. A class that a call makes from a class of another compile of the module, which a package has kept, is a `MANIFEST_LOAD_ERROR`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
 | Imports | The standard library, graphstage and installed packages. A relative import, and a module Python would read from the repository's working directory, are refused |
 | Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
