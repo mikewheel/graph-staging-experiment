@@ -94,7 +94,7 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 | Ledger | One node, `(:_StagingMeta {singleton: true, applied_ref})`, holds the commit the graph reflects. `apply_plan` write-locks it, compares `applied_ref` with the plan's `from_ref` and sets it to `to_ref`. A mismatch raises `StalePlanError` and nothing is written |
 | Statements | `order_state_ops` sorts the ops into five phases (create nodes, set properties and labels, create edges, delete edges, delete nodes) and `emit_op` turns each into one statement. The statements are generated again from the plan's ops; the `statements` in `plan.json` are for review |
 | Addressing | Every managed node carries the label `_Staged` and its key in the property `_key` |
-| Other data | A property graphstage did not write survives updates. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError` |
+| Other data | A property graphstage did not write survives updates. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError`. Between two managed nodes, one with the type and direction of an edge in the plan is taken for that edge: creating the edge keeps it, and deleting the edge deletes it |
 | Failure | A refused statement, a failed commit or a stop request rolls the transaction back, leaving the graph and the ledger as they were |
 | Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction |
 

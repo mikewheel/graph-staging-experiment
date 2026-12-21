@@ -321,6 +321,7 @@ Data of other origin in the same database:
 |---|---|
 | A property graphstage did not write, on a managed node | Kept through every update |
 | A relationship graphstage did not write, on a managed node | Stops the delete of that node, and the apply fails |
+| A relationship between two managed nodes with the type and direction of an edge in the plan | Taken for that edge, whoever wrote it. `CreateEdge` leaves it in place with its properties, and `DeleteEdge` deletes every one of them |
 | A node without the `_Staged` label | Left alone |
 
 Settings come from the environment, and from `.env` in the current folder for variables the environment lacks:

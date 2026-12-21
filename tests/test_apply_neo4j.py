@@ -6,7 +6,8 @@ loaded from one commit must equal a database brought there plan by plan,
 compared with tests/support/graph_snapshot.snapshot(). The other tests cover
 the ledger (a stale plan is refused, a plan with an error is refused before
 anything is written), Ctrl-C, and data of other origin (a foreign property
-survives, a foreign relationship stops the delete of its node).
+survives, a foreign relationship stops the delete of its node, and one like a
+planned edge is taken for it).
 
 WARNING: these tests WIPE the configured database. Point .env at an empty
 instance kept for them, such as the one the compose file provides.
@@ -371,6 +372,30 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     assert "`- (analytics)` still has ANNOTATES" in str(refused.value)
     assert "rolled back" in str(refused.value)
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
+
+
+def test_a_foreign_edge_like_a_planned_one_is_taken_for_it(db, fixture_repo):
+    """Managed edges carry no mark. C4 points carol's `mentor` at bob and away
+    from alicia. CreateEdge keeps the relationship another writer had made to
+    bob, with its property, and DeleteEdge deletes both relationships to
+    alicia."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "C3"))
+
+    with db.session() as session:
+        session.run(
+            "MATCH (c:_Staged {_key: 'carol'}), (m:_Staged) WHERE m._key IN ['alicia', 'bob'] "
+            "CREATE (c)-[:MENTOR {by: 'annotator'}]->(m)"
+        ).consume()
+
+    apply_plan(db, build_plan(repo, sha(fixture_repo, "C3"), sha(fixture_repo, "C4")))
+
+    with db.session() as session:
+        mentors = session.run(
+            "MATCH (:_Staged {_key: 'carol'})-[r:MENTOR]->(m) RETURN m._key AS key, r.by AS by"
+        ).values()
+
+    assert mentors == [["bob", "annotator"]]
 
 
 def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):

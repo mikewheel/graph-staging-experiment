@@ -151,6 +151,24 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
     assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
 
 
+def test_a_manifest_in_a_subfolder_is_a_target_under_its_path(tmp_path):
+    things = THINGS.format(label="Thing", edge_type="PART_OF")
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/stock/things.py": things.replace('target="things"', 'target="stock/things"'),
+            "things/a.yaml": "id: a\npart_of: b\n",
+            "things/b.yaml": "id: b\n",
+        },
+    )
+
+    assert [
+        manifest.dataset
+        for manifest in load_manifests(repo, head)
+    ] == ["stock/things"]
+    assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
 PREDICATE = '''\
 from graphstage import NodeManifest
 

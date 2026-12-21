@@ -132,8 +132,8 @@ class TreeView:
         return str(self.commit.id)
 
     def manifest_sources(self) -> list[tuple[str, str]]:
-        """[(path, source)] for every ``manifests/*.py``, in sorted-path
-        (discovery) order."""
+        """[(path, source)] for every ``.py`` file under ``manifests/``, at any
+        depth, in sorted-path (discovery) order."""
         return [
             (path, self.read(path))
             for path in self._paths()

@@ -18,7 +18,9 @@ Ctrl-C.
 Data of other origin in the same database: a property the compiler did not
 write survives every update, because SetProps is `SET n += $set`. A
 relationship the compiler did not write stops the delete of its node, because
-DeleteNode is a plain DELETE.
+DeleteNode is a plain DELETE. Managed edges carry no mark, so a relationship
+between two managed nodes with the type and direction of a planned edge is
+taken for that edge: CreateEdge finds it, and DeleteEdge deletes it.
 
 Settings come from the environment and `.env` (LOCAL_NEO4J_URI, _USER,
 _PASSWORD). Inside a container "localhost" is the container itself, so a

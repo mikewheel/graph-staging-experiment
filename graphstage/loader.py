@@ -56,9 +56,10 @@ RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 class LoadedManifest:
     """One manifest class, instantiated, plus where it came from.
 
-    `dataset` is the module stem (manifests/<dataset>.py) — the name EdgeRule
-    targets refer to. `qualname` ("<dataset>.<name>") names the manifest in
-    error messages, by the module-level name the class is bound to."""
+    `dataset` is the module's path below `manifests/` without `.py`, and the
+    name an EdgeRule's `target` uses: `sub/team` for `manifests/sub/team.py`.
+    `qualname` ("<dataset>.<name>") names the manifest in error messages, by
+    the module-level name the class is bound to."""
 
     dataset: str
     qualname: str
@@ -66,8 +67,9 @@ class LoadedManifest:
 
 
 def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
-    """Every manifest declared in ``manifests/*.py`` at `ref`, in discovery
-    order (sorted module paths, then definition order within a module).
+    """Every manifest declared in a ``.py`` file under ``manifests/`` at `ref`,
+    at any depth, in discovery order (sorted module paths, then definition
+    order within a module).
 
     Raises ManifestLoadError on the first module that fails to exec or
     declares something invalid — callers turn that into CompileError

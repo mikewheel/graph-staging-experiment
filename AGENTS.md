@@ -66,7 +66,7 @@ For a database you were given, write its address, user and password into `.env` 
 | Scheme | Use `bolt://` for a single server. With `neo4j://` the driver asks the server for its address and connects to that, which is the wrong one behind a remapped port |
 | Where the settings are read | `gse apply` and the check script read `.env` in the current folder. Environment variables of the same names win over the file |
 | Inside a container | A `localhost` or `127.0.0.1` address is replaced with `host.docker.internal` |
-| Other data in the database | graphstage touches only nodes labelled `_Staged` and its ledger node, `_StagingMeta` |
+| Other data in the database | graphstage touches only nodes labelled `_Staged`, the relationships between them, and its ledger node, `_StagingMeta`. A relationship that something else wrote between two of those nodes is deleted with the graph's own edge of that type and direction |
 | Starting the container again from nothing | `docker rm -f my-graph-neo4j` and `docker volume rm my-graph-neo4j`. The volume holds the password the database was created with |
 
 ### 3. Add the check script
