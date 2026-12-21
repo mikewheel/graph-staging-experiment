@@ -21,6 +21,7 @@ from .ops import (
     CreateEdge,
     CreateNode,
     PendingEdge,
+    changeset_problem,
     compile_errors,
     compile_warnings,
     op_from_dict,
@@ -103,9 +104,10 @@ def plan_to_json(plan: Plan) -> str:
     `plan_from_json` would refuse."""
     from .emit import statements_of
 
-    problem = _ref_problem(plan.from_ref, plan.to_ref) or next(
-        filter(None, map(op_problem, plan.changeset)),
-        None,
+    problem = (
+        _ref_problem(plan.from_ref, plan.to_ref)
+        or next(filter(None, map(op_problem, plan.changeset)), None)
+        or changeset_problem(plan.changeset)
     )
 
     if problem is not None:
@@ -134,7 +136,8 @@ def plan_from_json(text: str) -> Plan:
     """Rebuild a Plan from its wire form. The statements are not read back:
     an apply makes them again from the ops, and the ones in the file are for
     review. Raises PlanFormatError for text that is not a plan, including a
-    plan with a field of the wrong type."""
+    plan with a field of the wrong type or with two ops that do not go
+    together (SPEC §4)."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -168,7 +171,7 @@ def plan_from_json(text: str) -> Plan:
     except ValueError as exc:
         raise PlanFormatError(f"malformed plan: {exc}") from exc
 
-    problem = _ref_problem(from_ref, to_ref)
+    problem = _ref_problem(from_ref, to_ref) or changeset_problem(changeset)
 
     if problem is not None:
         raise PlanFormatError(f"malformed plan: {problem}")

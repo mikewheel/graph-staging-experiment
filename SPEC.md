@@ -241,7 +241,24 @@ CompileWarning(code, subject, detail)
 CompileError(code, subject, detail)        # a plan with one cannot be applied
 ```
 
-The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`. A changeset that a caller builds is not checked for this. The ops run in the order of §5, so the joined changesets of two ranges can give a wrong graph. Compile the whole range instead.
+The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or one `SetProps` and any number of `AddLabel` and `RemoveLabel`. Per edge it gives a `CreateEdge` or a `DeleteEdge`. The ops run in the order of §5, whatever order the list has, so a changeset with two ops that this order would run wrongly is refused:
+
+| Refused in one changeset | In the order of §5 it would |
+|---|---|
+| A `CreateNode` and a `DeleteNode` of one key | Create the node and then delete it |
+| An `AddLabel` and a `RemoveLabel` of one label on one key | Add the label and then remove it |
+| A `CreateEdge` and a `DeleteEdge` of one edge | Create the edge and then delete it |
+| Two `CreateNode` of one key | Give the node the labels of both and the properties of the one that runs later in the phase |
+| Two `SetProps` of one key that name the same property | Let the one that runs later in the phase decide the property |
+| Two `DeleteNode` of one key, two `AddLabel` or two `RemoveLabel` of one label on one key, two `CreateEdge` or two `DeleteEdge` of one edge | Make one change twice |
+| A `CreateEdge` from or to a node that a `DeleteNode` deletes | Leave the node with a relationship, which stops its delete |
+| A `DeleteEdge` from or to a node that a `CreateNode` creates | Delete an edge of a node that did not exist |
+
+A `CreateNode` or a `DeleteNode` passes beside a `SetProps`, an `AddLabel` or a `RemoveLabel` of its key: the phases update a node after they create it and before they delete it. Two `SetProps` of one key pass when no property is named in both.
+
+`plan_to_json` and `plan_from_json` raise `PlanFormatError` for a refused changeset, and `apply_plan` and `cold_start` raise `EmitError`. The message names the key, the property, the label or the edge, and the two ops. `apply_changeset` and `order_state_ops` take a changeset without this check.
+
+The joined changesets of two ranges can hold such a pair. Compile the whole range instead.
 
 Each state op is held to the rules below, whether the compiler, a caller or a plan file gives it:
 
@@ -323,7 +340,7 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | Situation | Result |
 |---|---|
 | The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| An op breaks the rules of §4 | `EmitError`, before any connection |
+| An op breaks the rules of §4, or two ops do not go together (§4) | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either, and the next apply tries again |

@@ -15,7 +15,9 @@ such as an id the database generates, would need that here too.
 The compiler leaves nothing for the order to get wrong: a reference to a node
 that is never created is refused or deferred before ordering, and no edge
 leads to a node deleted in the same changeset, because edges derive from the
-files of the new commit.
+files of the new commit. `ops.changeset_problem` refuses a caller's changeset
+with two ops that the phases would run wrongly, such as a CreateNode and a
+DeleteNode of one key. The plan writer, the plan reader and the apply ask it.
 """
 
 from __future__ import annotations

@@ -105,7 +105,8 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 - Serialized output is deterministic. Every collection is sorted before it is written, and two compiles of one range give the same bytes.
 - Compile errors are values. `compile_delta` returns them inside the changeset; `materialize`, which has no changeset to return, raises `CompileFailed` with them.
 - Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text.
-- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader and `emit_op` call it before they use an op.
+- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader, `emit_op` and the apply call it before they use an op.
+- `ops.changeset_problem` holds the rules for which ops a changeset may hold together for one key or one edge. The plan writer, the plan reader and the apply call it on the whole changeset.
 
 ## Releases
 

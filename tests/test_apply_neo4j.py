@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from graphstage import (
+    AddLabel,
     ApplyError,
     ApplyInterrupted,
     CompileError,
@@ -43,6 +44,7 @@ from graphstage import (
     SetProps,
     Snapshot,
     StalePlanError,
+    apply_changeset,
     build_plan,
     emit,
     materialize,
@@ -968,6 +970,63 @@ def test_an_op_that_would_unmanage_a_node_stops_the_apply(db, op):
         apply_plan(db, Plan("1" * 40, "2" * 40, [CreateNode("c", frozenset(), {}), op]))
 
     assert snapshot(db) == before
+
+
+def test_a_node_deleted_and_created_again_in_one_changeset_stops_the_apply(db):
+    """The phases would write the new node over the old one and then delete
+    it."""
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": 1})]))
+    before = snapshot(db)
+    joined = [DeleteNode("a"), CreateNode("a", frozenset({"Thing"}), {"v": 2})]
+
+    with pytest.raises(EmitError, match="holds CreateNode and DeleteNode for the key 'a'"):
+        apply_plan(db, Plan("1" * 40, "2" * 40, joined))
+
+    assert snapshot(db) == before
+
+
+def test_a_node_is_updated_after_its_create_and_before_its_delete(db):
+    """The joined changesets of two ranges can create a node and update it,
+    or update a node and delete it. The phases run them in that order,
+    whatever order the list has."""
+    created = [
+        CreateNode("a", frozenset({"Thing", "Old"}), {"v": 1}),
+        SetProps("a", {"v": 2}, ()),
+        AddLabel("a", "New"),
+        RemoveLabel("a", "Old"),
+    ]
+    deleted = [SetProps("a", {}, ("v",)), AddLabel("a", "Old"), DeleteNode("a")]
+
+    cold_start(db, Plan(None, "1" * 40, created[::-1]))
+
+    assert snapshot(db) == expected_db(apply_changeset(Snapshot.empty(), created), "1" * 40)
+
+    apply_plan(db, Plan("1" * 40, "2" * 40, deleted[::-1]))
+
+    assert snapshot(db) == expected_db(Snapshot.empty(), "2" * 40)
+
+
+def test_two_updates_of_one_node_that_share_no_property_both_land(db):
+    """The two updates of `a` are listed in one order and those of `b` in the
+    other."""
+    start = [
+        CreateNode(key, frozenset({"Thing"}), {"v": 1, "w": 1, "x": 0.0, "y": 1, "z": 1})
+        for key in ("a", "b")
+    ]
+    updates = [
+        SetProps("a", {"v": 0.0}, ("w",)),
+        SetProps("a", {"x": -0.0}, ("y",)),
+        SetProps("b", {"x": -0.0}, ("y",)),
+        SetProps("b", {"v": 0.0}, ("w",)),
+    ]
+
+    cold_start(db, Plan(None, "1" * 40, start))
+    apply_plan(db, Plan("1" * 40, "2" * 40, updates))
+
+    after = apply_changeset(apply_changeset(Snapshot.empty(), start), updates)
+
+    assert after.nodes["a"].props == after.nodes["b"].props == {"v": 0.0, "x": -0.0, "z": 1}
+    assert snapshot(db) == expected_db(after, "2" * 40)
 
 
 @pytest.mark.parametrize(

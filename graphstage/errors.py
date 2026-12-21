@@ -102,8 +102,10 @@ class PlanUnappliable(GraphStageError):
 
 class EmitError(GraphStageError):
     """An op breaks the rules of SPEC §4, as with a label that cannot be
-    written safely into Cypher text or a dict as a property value. The compiler
-    produces no such op, so this is raised for ops built by hand."""
+    written safely into Cypher text or a dict as a property value, or two ops
+    of a changeset do not go together, as a CreateNode and a DeleteNode of one
+    key. The compiler produces no such op, so this is raised for ops built by
+    hand."""
 
 
 class StalePlanError(GraphStageError):

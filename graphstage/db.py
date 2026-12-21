@@ -48,7 +48,14 @@ from .errors import (
     PlanUnappliable,
     StalePlanError,
 )
-from .ops import DeleteEdge, DeleteNode, compile_errors, op_problem, state_ops
+from .ops import (
+    DeleteEdge,
+    DeleteNode,
+    changeset_problem,
+    compile_errors,
+    op_problem,
+    state_ops,
+)
 from .plan import Plan, build_init_plan, describe_op, is_commit_id, shown_ref
 from .text import shown, visible
 
@@ -478,7 +485,8 @@ def _commits_of(recorded: list) -> str:
 
 def _refuse_unfit(plan: Plan) -> None:
     """Raise for a plan that no database may take: one that holds an error, an
-    op that breaks the rules of SPEC §4, or a ref that is no full commit id.
+    op that breaks the rules of SPEC §4, two ops that do not go together under
+    them, or a ref that is no full commit id.
     The ledger records the `to_ref`, and every plan that `gse` makes starts
     from a full id."""
     errors = tuple(compile_errors(plan.changeset))
@@ -486,7 +494,8 @@ def _refuse_unfit(plan: Plan) -> None:
     if errors:
         raise PlanUnappliable(errors)
 
-    problem = next(filter(None, map(op_problem, state_ops(plan.changeset))), None)
+    ops = state_ops(plan.changeset)
+    problem = next(filter(None, map(op_problem, ops)), None) or changeset_problem(ops)
 
     if problem is not None:
         raise EmitError(problem)
@@ -615,8 +624,9 @@ def apply_plan(
     3. Commit — graph and ledger move together, or neither moves.
 
     Refuses a plan that holds CompileError ops (PlanUnappliable), an op that
-    breaks the rules of SPEC §4 (EmitError) or a ref that is no full commit id
-    (LedgerError), before opening a session.
+    breaks the rules of SPEC §4 or two ops that do not go together under them
+    (EmitError), or a ref that is no full commit id (LedgerError), before
+    opening a session.
 
     A connection lost during the commit raises the driver's IncompleteCommit,
     since the plan may or may not have been applied. Applying it again is
