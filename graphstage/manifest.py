@@ -49,17 +49,17 @@ RESERVED_PROP = "_key"
 RESERVED_LABELS = ("_Staged", "_StagingMeta")
 
 """
-A Cypher-safe unquoted identifier. Labels and declared edge types must match
-it in full: `$` also matches before a trailing newline, so use `fullmatch`.
+A Cypher-safe unquoted identifier, which labels and declared edge types must
+be. `\\Z` is the end of the text; `$` also matches before a trailing newline.
 """
-IDENTIFIER_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+IDENTIFIER_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_]*\Z")
 
 """
 Path references (SPEC §1.1): a string shaped like the path
 of a data file in a git tree. The lookup against the tree decides whether it
 is a reference, so this only spares the lookup for strings no tree can hold.
 """
-PATH_REF_RE = re.compile(r"(?:[^/\x00]+/)*[^/\x00]*\.(?:ya?ml|json)")
+PATH_REF_RE = re.compile(r"\A(?:[^/\x00]+/)*[^/\x00]*\.(?:ya?ml|json)\Z")
 
 
 def is_path_reference(value: str) -> bool:

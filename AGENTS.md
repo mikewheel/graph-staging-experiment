@@ -29,7 +29,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
 .venv/bin/gse --help
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
@@ -491,7 +491,7 @@ Rebuild when:
 
 - a plan is refused with `REIDENTIFICATION_UNSUPPORTED`;
 - `check_graph.py` reports a difference between the database and the commit, or the database was edited by hand;
-- the database is at a commit that the repository no longer has.
+- the database is at a commit that the repository no longer has, or that does not compile after an upgrade of graphstage.
 
 ```bash
 .venv/bin/gse plan HEAD HEAD > plan.txt && .venv/bin/python check_graph.py --reset
@@ -511,7 +511,7 @@ The plan of `HEAD` with itself fails if the commit does not compile, and the gra
 | An id of `007` gives the key `7` | Unquoted YAML | Quote ids that are digits |
 | The character U+0085 arrives as a space | `yaml.safe_dump` writes it as a line break | Write a file with such a value as JSON |
 | An edit is missing from the plan | It was not committed | `git status` before planning |
-| The database differs from the commit | Someone changed it by hand | `check_graph.py`, then step 11 |
+| The database differs from the commit | Someone changed it by hand, or an earlier release of graphstage loaded it | `check_graph.py`, then step 11 |
 | A relationship joins a managed node to one without `_Staged` | Something else wrote it. `check_graph.py` does not read it, and it stops a later delete of the managed node | `MATCH (a:_Staged)-[r]-(b) WHERE NOT b:_Staged RETURN a._key, type(r), labels(b)` |
 | An edge nobody declared | A string field holds the path of a data file | Expected for path references |
 
@@ -534,7 +534,7 @@ A compile error names its file or manifest, and the fix is a new commit.
 |---|---|---|
 | `'x' does not name a commit in this repository` | An unknown ref, an empty one when `check_graph.py --ledger` failed, or a database at a commit that this clone lacks | Run the check script on its own and read its message. Fetch a commit that the clone lacks with `git fetch`, or `git fetch --unshallow` in a shallow clone. If it is still missing, ask the operator whether it was rewritten, which step 11 is for, or has yet to be pushed |
 | `cannot open a git repository at ...` | The folder is in no repository, or its files belong to another user, as with a folder mounted into a container | Name the repository with `--repo`, or allow it with `git config --global --add safe.directory <path>` |
-| `<ref> does not compile, so there is no state to plan from` | The starting commit has errors | Plan from the commit the database is at |
+| `<ref> does not compile, so there is no state to plan from` | The starting commit has errors | Plan from the commit the database is at. If that is the one with errors, an earlier release loaded it: correct the files, commit and go to step 11 |
 | `... a manifest gave two answers for one file ...` | The manifest the message names keeps state between calls, or reads a clock, the network or randomness | Make `matches` depend on `ctx` alone, commit, and go to step 11, because the loaded graph can differ from what the manifest gives now |
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |

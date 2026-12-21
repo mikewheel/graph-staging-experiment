@@ -112,9 +112,11 @@ The demo repository has the same commit ids on every machine. The [tutorial](doc
 ### 5. Use it on another repository
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
 gse plan <from> <to> --repo path/to/data-repository
 ```
+
+The line installs the newest release, and the [release notes](graphstage/README.md#releases) list what each one changes.
 
 [AGENTS.md](AGENTS.md) is the whole procedure for building a graph from a new repository, written for a coding agent to follow unattended.
 
