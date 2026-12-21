@@ -18,7 +18,7 @@ from pathlib import Path
 import pygit2
 import pytest
 
-from graphstage import build_plan, render_plan
+from graphstage import build_plan, materialize, render_plan
 from graphstage.__main__ import _parser
 from graphstage.db import init_ledger
 from tests.support.compiler_harness import mini_repo
@@ -105,6 +105,23 @@ def test_the_example_compiles_to_the_plan_the_guide_quotes(tmp_path):
         "teams/analytics.yaml",
     ]
     assert render_plan(plan).splitlines()[1:] == block_starting("Phase 1").splitlines()
+
+
+def test_the_two_models_compile_as_written(tmp_path):
+    """The numbered authors of a paper, and the label that two types share."""
+    files = {
+        **SETUP_FILES,
+        **example_files(),
+        "manifests/papers.py": block_starting("# manifests/papers.py"),
+        "manifests/entities.py": block_starting("# manifests/entities.py"),
+        "papers/first.yaml": "id: paper-first\nauthor_1: person-alice\n",
+    }
+    repo, _, head = mini_repo(tmp_path / "graph", files, parent_files=SETUP_FILES)
+
+    graph = materialize(repo, head)
+
+    assert ("paper-first", "WRITTEN_BY", "person-alice") in graph.edges
+    assert graph.nodes["person-alice"].labels == {"Entity", "Person"}
 
 
 def test_every_gse_command_in_the_guide_parses():
@@ -248,6 +265,159 @@ def test_the_check_reports_what_was_changed_by_hand(loaded, db):
 
 
 @pytest.mark.neo4j
+def test_the_check_counts_a_relationship_that_is_there_twice(loaded, db):
+    folder, _ = loaded
+    db.execute_query(
+        "MATCH (a:_Staged {_key: 'person-alice'}), (b:_Staged {_key: 'team-analytics'}) "
+        "CREATE (a)-[:MEMBER_OF]->(b)"
+    )
+
+    result = run_check(folder)
+
+    assert result.returncode == 1
+    assert "edges   2 in the database, 1 in the commit" in result.stdout
+    assert (
+        "FAIL: edge ('person-alice', 'MEMBER_OF', 'team-analytics') is in the database 2 times"
+        in result.stdout
+    )
+
+
+@pytest.mark.neo4j
+def test_the_check_counts_a_node_key_that_is_there_twice(loaded, db):
+    """The constraint of a first load rules it out, until someone drops it."""
+    folder, _ = loaded
+    db.execute_query("DROP CONSTRAINT graphstage_staged_key")
+    db.execute_query("MATCH (n:_Staged {_key: 'person-alice'}) CREATE (twin:_Staged:Person) SET twin = n")
+
+    result = run_check(folder)
+
+    assert result.returncode == 1
+    assert "nodes   3 in the database, 2 in the commit" in result.stdout
+    assert "FAIL: node 'person-alice' is in the database 2 times" in result.stdout
+
+
+@pytest.mark.neo4j
+def test_the_check_reports_what_no_file_gives(loaded, db):
+    """One node has no key, and a label was added to a node of the graph."""
+    folder, _ = loaded
+    db.execute_query(
+        "CREATE (:_Staged {id: 'x'})-[:KNOWS]->(:_Staged {_key: 'b'})-[:KNOWS]->(:_Staged {_key: 'c'})"
+    )
+    db.execute_query("MATCH (n:_Staged {_key: 'person-alice'}) SET n:Boss")
+    db.execute_query("MATCH (n:_Staged {_key: 'team-analytics'}) DETACH DELETE n")
+
+    result = run_check(folder)
+
+    assert result.returncode == 1, result.stderr
+    assert result.stdout.splitlines()[4:] == [
+        "FAIL: node 'team-analytics' is missing from the database",
+        "FAIL: node None is in the database and not in the commit",
+        "FAIL: node 'b' is in the database and not in the commit",
+        "FAIL: node 'c' is in the database and not in the commit",
+        "FAIL: node 'person-alice': labels are ['Boss', 'Person'], the commit gives ['Person']",
+        "FAIL: edge ('person-alice', 'MEMBER_OF', 'team-analytics') is missing from the database",
+        "FAIL: edge ('b', 'KNOWS', 'c') is in the database and not in the commit",
+        "FAIL: edge (None, 'KNOWS', 'b') is in the database and not in the commit",
+    ]
+
+
+@pytest.mark.neo4j
+@pytest.mark.parametrize("arguments", [[], ["--ledger"]])
+@pytest.mark.parametrize(
+    "by_hand, found",
+    [
+        ("MATCH (m:_StagingMeta) REMOVE m.applied_ref", "1: [None]"),
+        ("MATCH (m:_StagingMeta) SET m.applied_ref = ''", "1: ['']"),
+        ("CREATE (:_StagingMeta)", "2: ["),
+    ],
+    ids=["no commit", "an empty commit", "a second node"],
+)
+def test_the_check_refuses_a_ledger_that_no_plan_can_start_from(
+    loaded,
+    db,
+    by_hand,
+    found,
+    arguments,
+):
+    folder, _ = loaded
+    db.execute_query(by_hand)
+
+    result = run_check(folder, *arguments)
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert f"one ledger node with a commit, and this database has {found}" in result.stderr
+
+
+@pytest.mark.neo4j
+@pytest.mark.parametrize(
+    "in_the_clone, problem",
+    [
+        (False, "does not name a commit in this repository"),
+        (True, "compile failed: PARSE_ERROR(people/bob.yaml)"),
+    ],
+)
+def test_the_check_says_why_it_cannot_build_the_graph(
+    db,
+    tmp_path,
+    in_the_clone,
+    problem,
+):
+    """The clone lacks the commit, or an earlier release loaded one that this
+    release refuses."""
+    folder = tmp_path / "graph"
+    files = {**SETUP_FILES, **example_files()}
+    broken = {**files, "people/bob.yaml": "id: person-bob\nid: person-bob\n"}
+    repo, old, new = mini_repo(folder, broken, parent_files=files)
+    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
+    init_ledger(db, repo, old)
+    db.execute_query(
+        "MATCH (m:_StagingMeta) SET m.applied_ref = $ref",
+        ref=str(new) if in_the_clone else "1" * 40,
+    )
+
+    result = run_check(folder)
+    (line,) = result.stderr.splitlines()
+
+    assert (result.returncode, result.stdout) == (1, "")
+    assert line.startswith("FAIL: cannot build the graph of the commit the database is at: ")
+    assert line.endswith(problem)
+
+
+@pytest.mark.neo4j
+@pytest.mark.parametrize("compiles", [True, False])
+def test_a_rebuild_deletes_nothing_unless_head_compiles(
+    db,
+    tmp_path,
+    compiles,
+):
+    """Step 11, run as it stands in the guide."""
+    folder = tmp_path / "graph"
+    files = {**SETUP_FILES, **example_files()}
+    bob = "id: person-bob\n" if compiles else "id: person-bob\nid: person-bob\n"
+    repo, old, new = mini_repo(folder, {**files, "people/bob.yaml": bob}, parent_files=files)
+    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
+    init_ledger(db, repo, old)
+    python = shlex.quote(sys.executable)
+    commands = block_starting(".venv/bin/gse plan HEAD HEAD")
+    commands = commands.replace(".venv/bin/gse", f"{python} -m graphstage")
+    commands = commands.replace(".venv/bin/python", python)
+
+    result = subprocess.run(
+        ["sh", "-c", commands],
+        capture_output=True,
+        text=True,
+        cwd=folder,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+    )
+    left = db.execute_query("MATCH (n:_Staged) RETURN count(n) AS nodes").records[0]["nodes"]
+
+    assert run_check(folder, "--ledger").stdout == f"{new if compiles else old}\n"
+    assert left == (3 if compiles else 2)
+    assert ("deleted the graph" in result.stdout) is compiles
+    assert ("exit status 0" in result.stdout) is compiles
+
+
+@pytest.mark.neo4j
 def test_the_check_tells_an_integer_from_a_float(db, tmp_path):
     folder = tmp_path / "graph"
     files = {
@@ -316,7 +486,7 @@ def test_a_reset_removes_the_graph_and_leaves_other_data(loaded, db):
 
     assert unloaded.returncode == 1
     assert unloaded.stdout == ""
-    assert "FAIL: the database has 0 ledger nodes" in unloaded.stderr
+    assert "and this database has 0: []" in unloaded.stderr
 
     init_ledger(db, pygit2.Repository(str(folder)), head)
 
