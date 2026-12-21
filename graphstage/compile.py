@@ -86,9 +86,9 @@ class FileFacts:
         """How this file got its key, for error messages."""
         described = sorted(
             {
-                lm.manifest.identity.describe()
+                lm.identified_by
                 for lm in self.matched
-                if lm.manifest.identity is not None
+                if lm.identity is not None
             }
         )
 
@@ -178,19 +178,17 @@ def _facts_for(
     proposals: list[tuple[LoadedManifest, str]] = []
 
     for lm in matched:
-        strategy = lm.manifest.identity
-
-        if strategy is None:
+        if lm.identity is None:
             continue
 
         try:
-            key = strategy.key(ctx)
+            key = lm.identity.key(ctx)
         except MissingIdentityFieldError as exc:
             raise _FactProblem(
                 CompileError(
                     "MISSING_IDENTITY_FIELD",
                     ctx.path,
-                    f"{lm.qualname} proposes {strategy.describe()}, "
+                    f"{lm.qualname} proposes {lm.identified_by}, "
                     f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
@@ -211,7 +209,7 @@ def _facts_for(
 
     if len(keys) > 1:
         detail = "; ".join(
-            f"{lm.qualname} proposes {lm.manifest.identity.describe()} -> {key!r}"
+            f"{lm.qualname} proposes {lm.identified_by} -> {key!r}"
             for lm, key in proposals  # discovery order: deterministic
         )
 
@@ -220,7 +218,7 @@ def _facts_for(
         )
 
     key = keys.pop() if keys else DEFAULT_IDENTITY.key(ctx)
-    labels = frozenset(lm.manifest.label for lm in matched)
+    labels = frozenset(lm.label for lm in matched)
 
     return FileFacts(path=ctx.path, key=key, labels=labels, props=props, matched=matched)
 
@@ -249,7 +247,7 @@ class _EdgeResolver:
 
         for lm in manifests:
             self.dataset_labels.setdefault(lm.dataset, frozenset())
-            self.dataset_labels[lm.dataset] |= {lm.manifest.label}
+            self.dataset_labels[lm.dataset] |= {lm.label}
 
         self._cache: dict[str, _Evaluated] = {}
 
@@ -284,7 +282,7 @@ class _EdgeResolver:
         errors = []
 
         for lm in self.manifests:
-            for rule in lm.manifest.edges:
+            for rule in lm.edges:
                 if rule.target not in self.dataset_labels:
                     errors.append(
                         CompileError(
@@ -324,7 +322,7 @@ def _resolve_edges(
     declared_fields: set[str] = set()
 
     for lm in facts.matched:
-        for rule in lm.manifest.edges:
+        for rule in lm.edges:
             declared_fields.add(rule.field)
 
             if rule.field not in facts.props:
@@ -685,7 +683,7 @@ def _delete_policy(governing: tuple[LoadedManifest, ...]) -> str:
         return "block"
 
     blocks = any(
-        lm.manifest.on_delete == "block"
+        lm.on_delete == "block"
         for lm in governing
     )
 
@@ -1051,13 +1049,11 @@ def _key_by_strategies(
     keys = set()
 
     for lm in matched:
-        strategy = lm.manifest.identity
-
-        if strategy is None:
+        if lm.identity is None:
             continue
 
         try:
-            keys.add(strategy.key(ctx))
+            keys.add(lm.identity.key(ctx))
         except RAISED_BY_RULES:
             return None
 
@@ -1188,7 +1184,7 @@ def _blocked_deletes_after_refresh(
         claimed = _claiming(new.manifests, was.path, old_tree)
 
         if claimed:
-            labels = frozenset(lm.manifest.label for lm in claimed)
+            labels = frozenset(lm.label for lm in claimed)
         else:
             labels = record.labels.union(
                 *(

@@ -36,10 +36,11 @@ from .manifest import (
     IDENTIFIER_RE,
     EdgeRule,
     FieldIdentity,
+    IdentityStrategy,
     NodeManifest,
     PathIdentity,
 )
-from .text import failure, is_unicode, printable, shown
+from .text import failure, is_unicode, printable, shown, stable
 
 
 # How error messages name what a tree holds at a path.
@@ -54,16 +55,26 @@ RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 
 @dataclass(frozen=True)
 class LoadedManifest:
-    """One manifest class, instantiated, plus where it came from.
+    """One manifest class, instantiated, plus where it came from and what it
+    declares.
 
     `dataset` is the module's path below `manifests/` without `.py`, and the
     name an EdgeRule's `target` uses: `sub/team` for `manifests/sub/team.py`.
     `qualname` ("<dataset>.<name>") names the manifest in error messages, by
-    the module-level name the class is bound to."""
+    the module-level name the class is bound to.
+
+    The compiler reads the declarations here and not from `manifest`, where
+    one can be a property that answers differently each time.
+    `identified_by` names the identity in error messages."""
 
     dataset: str
     qualname: str
     manifest: NodeManifest
+    label: str
+    identity: IdentityStrategy | None
+    identified_by: str
+    edges: tuple[EdgeRule, ...]
+    on_delete: str
 
 
 def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
@@ -117,14 +128,10 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
         if not classes and not path.endswith("/__init__.py"):
             raise ManifestLoadError(path, "defines no NodeManifest subclass")
 
-        for name, cls in classes.items():
-            loaded.append(
-                LoadedManifest(
-                    dataset=stem,
-                    qualname=f"{stem}.{name}",
-                    manifest=_validated(path, name, cls),
-                )
-            )
+        loaded.extend(
+            _validated(path, stem, name, cls)
+            for name, cls in classes.items()
+        )
 
     return tuple(loaded)
 
@@ -391,8 +398,13 @@ def _installed_folders() -> tuple[Path, ...]:
     return tuple(sorted(folders))
 
 
-def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
-    """An instance of `cls` whose declarations the compiler can use.
+def _validated(
+    path: str,
+    dataset: str,
+    name: str,
+    cls: type[NodeManifest],
+) -> LoadedManifest:
+    """An instance of `cls` with declarations that the compiler can use.
 
     The instance is checked, so a value set in `__init__` or returned by a
     property is held to the same rules as a class attribute."""
@@ -446,4 +458,24 @@ def _validated(path: str, name: str, cls: type[NodeManifest]) -> NodeManifest:
             f"{name}.edges must be a list or tuple of EdgeRule instances, got {shown(edges)}",
         )
 
-    return manifest
+    return LoadedManifest(
+        dataset=dataset,
+        qualname=f"{dataset}.{name}",
+        manifest=manifest,
+        label=label,
+        identity=identity,
+        identified_by=_described(identity),
+        edges=tuple(edges),
+        on_delete=on_delete,
+    )
+
+
+def _described(identity: IdentityStrategy | None) -> str:
+    """What an identity says of itself, or the name of its class if it cannot."""
+    if identity is None:
+        return ""
+
+    try:
+        return stable(str(identity.describe()))
+    except RAISED_BY_RULES:
+        return type(identity).__name__

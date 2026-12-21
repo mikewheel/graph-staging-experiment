@@ -169,6 +169,83 @@ def test_a_manifest_in_a_subfolder_is_a_target_under_its_path(tmp_path):
     assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
 
 
+ANSWERS_ONCE = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+def once(value):
+    answers = [value]
+
+    return property(lambda self: answers.pop())
+
+
+class Things(NodeManifest):
+    label = once("Thing")
+    identity = once(FieldIdentity("id"))
+    edges = once([EdgeRule(field="part_of", type="PART_OF", target="things")])
+    on_delete = once("cascade")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_declaration_is_read_once(tmp_path):
+    """A second read of a property can raise, or answer with something that
+    was never checked."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": ANSWERS_ONCE,
+            "things/a.yaml": "id: a\npart_of: b\n",
+            "things/b.yaml": "id: b\n",
+        },
+    )
+
+    assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+SLUG = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Slug(FieldIdentity):
+    def __init__(self):
+        pass
+
+    def key(self, ctx):
+        return ctx.data()["id"].lower()
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Slug()
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_an_identity_that_cannot_describe_itself_goes_by_its_class(tmp_path):
+    """`FieldIdentity.describe()` names the field, which `Slug` never sets."""
+    one = {"manifests/things.py": SLUG, "things/a.yaml": "id: A\n"}
+    repo, base, head = mini_repo(
+        tmp_path,
+        {**one, "things/b.yaml": "id: a\n"},
+        parent_files=one,
+    )
+
+    assert set(materialize(repo, base).nodes) == {"a"}
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert error.code == "DUPLICATE_KEY"
+    assert "things/a.yaml (via Slug)" in error.detail
+
+
 PREDICATE = '''\
 from graphstage import NodeManifest
 

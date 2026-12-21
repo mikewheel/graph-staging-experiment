@@ -155,7 +155,7 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. Classes it imports belong to the package they came from |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
 | Imports | The standard library, graphstage and installed packages. A relative import, and a module Python would read from the repository's working directory, are refused |
-| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR` |
+| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
 Manifest code must be a pure function of the `FileContext` members in §2.1: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. A manifest that answers differently on a second run gives a wrong plan, or a `StateMismatchError` where the two answers contradict each other. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
