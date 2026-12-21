@@ -985,6 +985,26 @@ def test_an_unmanaged_relationship_out_of_a_deleted_node_is_named_too(
     assert snapshot(db) == before
 
 
+def test_a_relationship_like_a_planned_edge_is_named_if_the_plan_leaves_it(
+    db,
+    fixture_repo,
+):
+    """The plan deletes the MEMBER_OF from `alicia` to the team. Someone has
+    deleted that edge and given the team one from a node of their own, which
+    has the same key."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+
+    with db.session() as session:
+        session.run(f"{TEAM}<-[edge:MEMBER_OF]-() DELETE edge").consume()
+        session.run(f"{TEAM} CREATE (:Foreign {{_key: 'alicia'}})-[:MEMBER_OF]->(team)").consume()
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1")))
+
+    assert "`- (analytics)` still has MEMBER_OF" in str(refused.value)
+
+
 def test_unmanaged_relationships_are_looked_for_before_any_node_is_deleted(
     db,
     fixture_repo,
@@ -1012,6 +1032,105 @@ def test_unmanaged_relationships_are_looked_for_before_any_node_is_deleted(
 
     assert "`- (n00000)` still has ANNOTATES" in str(refused.value)
     assert snapshot(db) == before
+
+
+def write_just_before_the_last_statement(db, plan: Plan, cypher: str):
+    """A `stopped` function that never stops the apply. Another session writes
+    when it is asked ahead of the plan's last statement."""
+    asked = []
+    last = len(emit(order_state_ops(plan.changeset))) + 1  # one more for the look
+
+    def stopped() -> bool:
+        asked.append(None)
+
+        if len(asked) == last:
+            with db.session() as other:
+                other.run(cypher).consume()
+
+        return False
+
+    return stopped
+
+
+TEAM = "MATCH (team:_Staged {_key: 'analytics'})"
+
+
+@pytest.mark.parametrize(
+    "cypher, named",
+    [
+        (f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)", "ANNOTATES"),
+        (f"{TEAM} MATCH (a:_Staged {{_key: 'alicia'}}) CREATE (a)-[:MEMBER_OF]->(team)", "MEMBER_OF"),
+    ],
+)
+def test_a_relationship_written_after_the_look_is_named_too(
+    db,
+    fixture_repo,
+    cypher,
+    named,
+):
+    """The plan deletes a team and alicia's MEMBER_OF. The database refuses
+    the commit, and names the node by an internal id."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert f": `- (analytics)` still has {named}; the transaction was rolled" in str(refused.value)
+    assert ledger_ref(db) == plan.from_ref
+
+
+def test_a_doubled_edge_that_the_plan_deletes_is_not_blamed(db, fixture_repo):
+    """The plan would delete both copies of alicia's MEMBER_OF. The rollback
+    restores them, and only ANNOTATES was in the way."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+
+    with db.session() as session:
+        session.run(
+            f"{TEAM} MATCH (a:_Staged {{_key: 'alicia'}}) CREATE (a)-[:MEMBER_OF]->(team)"
+        ).consume()
+
+    cypher = f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)"
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert ": `- (analytics)` still has ANNOTATES; the transaction was rolled" in str(refused.value)
+
+
+@pytest.mark.parametrize("failure", ["ServiceUnavailable", "TransientError"])
+def test_a_failed_second_look_leaves_the_reason_of_the_refusal(
+    db,
+    fixture_repo,
+    monkeypatch,
+    failure,
+):
+    """After the refused commit the connection is lost, or the database
+    refuses the query."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+    looks = []
+
+    def look(runner, plan, rolled_back=False) -> None:
+        looks.append(runner)
+
+        if len(looks) > 1:
+            raise getattr(neo4j.exceptions, failure)("gone")
+
+    monkeypatch.setattr("graphstage.db._refuse_unmanaged_relationships", look)
+    cypher = f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)"
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert len(looks) == 2
+    assert "the database refused the plan at commit: Cannot delete node" in str(refused.value)
 
 
 def test_more_than_five_held_nodes_are_counted_not_listed(db, fixture_repo):

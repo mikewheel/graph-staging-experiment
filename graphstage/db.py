@@ -30,6 +30,7 @@ local host in the URI is replaced with Docker's alias for the host machine.
 from __future__ import annotations
 
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -44,7 +45,7 @@ from .errors import (
     PlanUnappliable,
     StalePlanError,
 )
-from .ops import DeleteNode, compile_errors, op_problem, state_ops
+from .ops import DeleteEdge, DeleteNode, compile_errors, op_problem, state_ops
 from .plan import Plan, build_init_plan, describe_op, is_commit_id, shown_ref
 from .text import shown, visible
 
@@ -120,7 +121,7 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
     for op in ordered:
         if deletes and op is deletes[0]:
             _stop_if_asked(stopped)
-            _refuse_unmanaged_relationships(tx, deletes)
+            _refuse_unmanaged_relationships(tx, plan)
 
         for statement in emit_op(op):
             _stop_if_asked(stopped)
@@ -148,26 +149,51 @@ def _stop_if_asked(stopped) -> None:
         raise ApplyInterrupted(f"interrupted before the commit; {ROLLED_BACK}")
 
 
-def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
-    """Raise ApplyError if a node the plan is about to delete still has a
-    relationship.
+def _refuse_unmanaged_relationships(
+    runner,
+    plan: Plan,
+    rolled_back: bool = False,
+) -> None:
+    """Raise ApplyError if a node the plan deletes has a relationship the plan
+    does not delete. Neo4j would refuse the delete at commit and name the node
+    by an internal id; this names it by key.
 
-    Node deletes are the last phase, so the plan's own edges on these nodes
-    are gone and anything left was written by someone else. Neo4j would
-    refuse the delete at commit and name the node by an internal id; this
-    names it by key."""
-    rows = tx.run(
-        "UNWIND $keys AS key MATCH (n:_Staged {_key: key})-[r]-() "
-        "RETURN key, collect(DISTINCT type(r)) AS types ORDER BY key",
-        {"keys": [op.key for op in deletes]},
+    `runner` is the open transaction, just before its node deletes, when the
+    plan's own edges are gone. With `rolled_back` it is the session after a
+    refused commit. Those edges are back then, and are left out."""
+    keys = [
+        op.key
+        for op in plan.changeset
+        if isinstance(op, DeleteNode)
+    ]
+    restored = {
+        (op.src_key, op.type, op.dst_key)
+        for op in plan.changeset
+        if rolled_back and isinstance(op, DeleteEdge)
+    }
+    rows = runner.run(
+        "UNWIND $keys AS key MATCH (n:_Staged {_key: key})-[r]-() WITH DISTINCT key, r "
+        "RETURN key, startNode(r)._key AS src, type(r) AS type, endNode(r)._key AS dst, "
+        "count(*) AS found ORDER BY key",
+        {"keys": keys},
     )
+    unmanaged: dict[str, set[str]] = {}
+    doubled: dict[str, set[str]] = {}
+
+    for row in rows:
+        if (row["src"], row["type"], row["dst"]) not in restored:
+            unmanaged.setdefault(row["key"], set()).add(row["type"])
+        elif row["found"] > 1:
+            doubled.setdefault(row["key"], set()).add(row["type"])
+
+    # DeleteEdge deletes every copy it finds, so a copy is in the way only if it came later.
     held = [
-        f"`{describe_op(DeleteNode(row['key']))}` still has "
+        f"`{describe_op(DeleteNode(key))}` still has "
         + ", ".join(
             visible(name)
-            for name in sorted(row["types"])
+            for name in sorted(names)
         )
-        for row in rows
+        for key, names in (unmanaged or doubled).items()
     ]
 
     if not held:
@@ -181,14 +207,22 @@ def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
     )
 
 
-def _commit(tx) -> None:
+def _commit(tx, session, plan: Plan) -> None:
     """Commit, turning a refusal at commit time into ApplyError. Neo4j checks
-    some constraints only then."""
-    from neo4j.exceptions import Neo4jError
+    some constraints only then.
+
+    One of them is that a deleted node has no relationships. Another writer
+    can add one after `_refuse_unmanaged_relationships` has looked, so a
+    refused commit looks again."""
+    from neo4j.exceptions import ConstraintError, DriverError, Neo4jError
 
     try:
         tx.commit()
     except Neo4jError as exc:
+        if isinstance(exc, ConstraintError):
+            with suppress(Neo4jError, DriverError):
+                _refuse_unmanaged_relationships(session, plan, rolled_back=True)
+
         raise ApplyError(
             f"the database refused the plan at commit: {exc.message or exc}; {ROLLED_BACK}"
         ) from exc
@@ -352,7 +386,7 @@ def cold_start(
                 ) from exc
 
             _run_statements(tx, plan, stopped)
-            _commit(tx)
+            _commit(tx, session, plan)
 
 
 def apply_plan(
@@ -413,4 +447,4 @@ def apply_plan(
                 {"to_ref": plan.to_ref},
             ).consume()
             _run_statements(tx, plan, stopped)
-            _commit(tx)
+            _commit(tx, session, plan)
