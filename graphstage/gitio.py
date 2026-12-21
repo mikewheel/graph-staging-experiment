@@ -15,7 +15,7 @@ from typing import Literal
 
 import pygit2
 
-from .errors import MissingObjectError, UnknownRefError
+from .errors import DeltaError, MissingObjectError, UnknownRefError
 
 DATA_SUFFIXES = (".yaml", ".yml", ".json")
 MANIFEST_DIR = "manifests/"
@@ -223,9 +223,9 @@ def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
         elif status == "D":
             out.append(("D", delta.old_file.path))
         else:
-            raise ValueError(
+            raise DeltaError(
                 f"unexpected git delta status {status!r} for "
-                f"{delta.old_file.path} -> {delta.new_file.path}; "
+                f"{delta.old_file.path!r} -> {delta.new_file.path!r}; "
                 "the compiler only speaks raw A/M/D"
             )
 

@@ -99,6 +99,10 @@ class LedgerError(GraphStageError):
     database that already has one."""
 
 
+class DeltaError(GraphStageError, ValueError):
+    """A Git delta cannot be reconciled with the trees or the previous graph."""
+
+
 class UnknownRefError(GraphStageError):
     """A git ref given to the compiler names no commit in the repository."""
 

@@ -32,6 +32,7 @@ import pygit2
 from .errors import (
     CompileFailed,
     DataFileError,
+    DeltaError,
     ManifestLoadError,
     MissingIdentityFieldError,
     PlanUnappliable,
@@ -1253,6 +1254,11 @@ def _moved_by_the_tree(
     return moved
 
 
+_PURITY_HINT = (
+    "; check that manifests give the same answer for the same FileContext (SPEC.md §2.4)"
+)
+
+
 def _compile_incremental(
     prev: Snapshot,
     repo,
@@ -1301,7 +1307,7 @@ def _compile_incremental(
             old_text = old_tree.read(path)
 
             if old_text is None:
-                raise ValueError(f"delta lists {status} {path!r} but old tree has no such file")
+                raise DeltaError(f"delta lists {status} {path!r} but old tree has no such file")
 
             try:
                 old_facts = _facts_for(manifests, FileContext(path, old_text, tree=old_tree))
@@ -1310,9 +1316,9 @@ def _compile_incremental(
 
             if old_facts is not None:
                 if old_facts.key not in prev.nodes:
-                    raise ValueError(
-                        f"ledger drift: old content of {path!r} resolves to key "
-                        f"{old_facts.key!r}, which is absent from the previous state"
+                    raise DeltaError(
+                        f"old content of {path!r} resolves to key "
+                        f"{old_facts.key!r}, which is absent from the previous state" + _PURITY_HINT
                     )
 
                 old_side[old_facts.key] = old_facts
@@ -1344,9 +1350,9 @@ def _compile_incremental(
             claimants = _claimants(resolver, data_paths, key)
 
             if len(claimants) < 2:
-                raise ValueError(
-                    f"ledger drift: the previous state holds a node keyed {key!r} "
-                    "that no file of the old tree produces"
+                raise DeltaError(
+                    f"{candidates[0].path!r} claims key {key!r}, but the manifest "
+                    "results disagree about which files claim it" + _PURITY_HINT
                 )
 
             errors.append(_duplicate_key(key, claimants))
@@ -1456,9 +1462,9 @@ def _compile_incremental(
             continue  # reconciled above (or being vacated)
 
         if src_key not in prev.nodes:
-            raise ValueError(
-                f"ledger drift: untouched file {path!r} resolves to key {src_key!r}, "
-                "which is absent from the previous state"
+            raise DeltaError(
+                f"untouched file {path!r} resolves to key {src_key!r}, "
+                "which is absent from the previous state" + _PURITY_HINT
             )
 
         if src_key in points_at_deleted:

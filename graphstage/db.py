@@ -89,6 +89,10 @@ def resolve_settings(
     return Neo4jSettings(uri=uri, user=user, password=password, rewritten=rewritten)
 
 
+_MISSING_REF = (
+    "the ledger records no commit; set applied_ref to the commit the graph matches "
+    "or rebuild the graph"
+)
 ROLLED_BACK = "the transaction was rolled back, so the graph and the ledger are unchanged"
 
 
@@ -267,7 +271,14 @@ def cold_start(
             session.run(constraint).consume()
 
         with session.begin_transaction() as tx:
-            if tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]:
+            ledger = tx.run(
+                "MATCH (m:_StagingMeta) RETURN count(m) AS n, count(m.applied_ref) AS refs"
+            ).single()
+
+            if ledger["n"] == 1 and not ledger["refs"]:
+                raise LedgerError(_MISSING_REF)
+
+            if ledger["n"]:
                 raise LedgerError(
                     "a (:_StagingMeta) ledger already exists; refusing to re-init "
                     "(wipe the database first if a cold start is really what you want)"
@@ -312,8 +323,9 @@ def apply_plan(
     """One transaction, per SPEC §7:
 
     1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref. A
-       ledger at another ref is StalePlanError; no ledger, or more than
-       one, is LedgerError. Nothing is written in either case.
+       ledger at another ref is StalePlanError; a missing ledger, a missing
+       applied_ref or multiple ledgers raise LedgerError.
+       Neither failure advances the ledger.
     2. Execute the plan's statements in phase order.
     3. Commit — graph and ledger move together, or neither moves.
 
@@ -348,6 +360,9 @@ def apply_plan(
                     f"{', '.join(sorted(str(ref)[:7] for ref in recorded))}; "
                     "delete all but the one the graph matches, then apply again"
                 )
+
+            if recorded[0] is None:
+                raise LedgerError(_MISSING_REF)
 
             if recorded[0] != plan.from_ref:
                 raise StalePlanError(
