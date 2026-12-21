@@ -289,6 +289,14 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         return 0
     except CompileFailed as exc:
         raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
+    except neo4j.exceptions.IncompleteCommit as exc:
+        target = (whole_graph if plan is None else plan).to_ref
+
+        raise _Failure(
+            f"database at {settings.uri} (user {settings.user!r}): the connection was lost during "
+            "the commit, so the plan may or may not have been applied; run the same command "
+            f"again, and if it is refused with the ledger at {target[:7]}, the plan was applied"
+        ) from exc
     except (*database_errors, UnicodeError) as exc:
         # UnicodeError: a host name the resolver cannot encode.
         reason = " ".join(str(exc).split())

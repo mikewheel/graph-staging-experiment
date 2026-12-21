@@ -10,6 +10,9 @@ raise instead:
 - `apply_changeset` and the database apply raise `PlanUnappliable` for a
   plan that holds an error.
 
+A failure of the connection to the database is raised as the driver gives it
+(SPEC §7).
+
 `DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
 problem from the code that finds it to the code that can name the file and
 build the CompileError op.

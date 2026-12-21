@@ -1278,7 +1278,9 @@ def test_a_second_cold_start_is_told_that_a_ledger_exists(
     with pytest.raises(LedgerError) as refused:
         init_ledger(db, fixture_repo.repo, sha(fixture_repo, label))
 
-    assert "a (:_StagingMeta) ledger already exists; refusing to re-init" in str(refused.value)
+    at = sha(fixture_repo, label)[:7]
+
+    assert f"a (:_StagingMeta) ledger already exists, at {at}; refusing to re-init" in str(refused.value)
     assert "DETACH DELETE" not in str(refused.value)
     assert snapshot(db) == before
 
@@ -1628,6 +1630,58 @@ def test_cli_apply_reports_a_refused_plan_on_one_line(
     ]
     assert result.stdout == ""
     assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("init", [False, True])
+def test_cli_apply_says_when_the_commit_got_no_answer(
+    db,
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    init,
+    committed,
+):
+    """The connection is lost after COMMIT was sent, and the database has
+    carried it out or has not. Running the command again settles it."""
+    import neo4j
+
+    target = sha(fixture_repo, "A0" if init else "A1")
+
+    if init:
+        command = ["apply", "--init", target, "--repo", str(fixture_repo.path)]
+    else:
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+        command = ["apply", str(plan_file_for(fixture_repo, tmp_path, "A0", "A1"))]
+
+    commit = neo4j.Transaction.commit
+
+    def commit_without_an_answer(tx):
+        if committed:
+            commit(tx)
+
+        raise neo4j.exceptions.IncompleteCommit("the connection is gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neo4j.Transaction, "commit", commit_without_an_answer)
+        status = main(command)
+
+    (line,) = capsys.readouterr().err.splitlines()
+
+    assert status == 2
+    assert line.endswith(
+        ": the connection was lost during the commit, so the plan may or may not have been "
+        f"applied; run the same command again, and if it is refused with the ledger at {target[:7]}, "
+        "the plan was applied"
+    )
+
+    again = main(command)
+    printed = capsys.readouterr()
+
+    assert again == (2 if committed else 0)
+    assert (f"at {target[:7]}" in printed.err) is committed
+    assert snapshot(db) == expected_db(materialize(fixture_repo.repo, target), target)
 
 
 def test_cli_apply_reports_a_password_the_database_refuses(

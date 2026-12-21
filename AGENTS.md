@@ -510,9 +510,10 @@ A compile error names its file or manifest, and the fix is a new commit.
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
 | `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |
 | `the ledger is at ... and this plan starts from ...` | The plan was compiled from another commit than the database is at | Plan again from the commit the message names |
+| `... the connection was lost during the commit ...` | The plan may or may not have been applied | Run the same command again. If it is refused with the ledger at the plan's target commit, the plan was applied. With the ledger at another commit, plan again from there |
 | `the plan deletes a node that has relationships the plan does not manage` | Someone added a relationship to a managed node | Delete that relationship, or rebuild |
 
-An apply that fails or is interrupted rolls back and leaves the database as it was, so it can be run again.
+An apply that fails or is interrupted rolls back and leaves the database as it was, unless its message says that the commit may have gone through. Running it again is safe either way, because the ledger refuses a plan that was applied.
 
 ## Limits
 

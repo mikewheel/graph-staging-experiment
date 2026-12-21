@@ -357,6 +357,16 @@ def _stuck_ledger(applied_ref) -> LedgerError:
     )
 
 
+def _commits_of(recorded: list) -> str:
+    """The commits that the ledger nodes are at, as a message names them."""
+    return ", ".join(
+        sorted(
+            str(ref)[:7]
+            for ref in recorded
+        )
+    )
+
+
 def _refuse_unfit(plan: Plan) -> None:
     """Raise for a plan that no database may take: one that holds an error, an
     op that breaks the rules of SPEC §4, or a ref that is no full commit id.
@@ -414,7 +424,7 @@ def cold_start(
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The
-    constraints stay."""
+    constraints stay. The driver's exceptions are raised as in `apply_plan`."""
     from neo4j.exceptions import ConstraintError
 
     _refuse_unfit(plan)
@@ -442,8 +452,9 @@ def cold_start(
 
             if recorded:
                 raise LedgerError(
-                    "a (:_StagingMeta) ledger already exists; refusing to re-init "
-                    "(wipe the database first if a cold start is really what you want)"
+                    f"a (:_StagingMeta) ledger already exists, at {_commits_of(recorded)}; "
+                    "refusing to re-init (wipe the database first if a cold start is really "
+                    "what you want)"
                 )
 
             if managed:
@@ -493,6 +504,13 @@ def apply_plan(
     breaks the rules of SPEC §4 (EmitError) or a ref that is no full commit id
     (LedgerError), before opening a session.
 
+    A connection lost during the commit raises the driver's IncompleteCommit,
+    since the plan may or may not have been applied. Applying it again is
+    safe: the ledger refuses a plan that was applied. A connection that cannot
+    be made, or is lost earlier, raises the driver's DriverError or
+    Neo4jError, or a ValueError for an address that it cannot resolve. The
+    graph and the ledger are unchanged then.
+
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""
     _refuse_unfit(plan)
@@ -514,7 +532,7 @@ def apply_plan(
             if len(recorded) > 1:
                 raise LedgerError(
                     f"this database has {len(recorded)} (:_StagingMeta) ledger nodes, at "
-                    f"{', '.join(sorted(str(ref)[:7] for ref in recorded))}; "
+                    f"{_commits_of(recorded)}; "
                     "delete all but the one the graph matches, then apply again"
                 )
 

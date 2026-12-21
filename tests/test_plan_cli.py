@@ -45,7 +45,7 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage import __main__ as cli
-from graphstage.db import in_container
+from graphstage.db import apply_plan, cold_start, in_container
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
 
@@ -500,6 +500,21 @@ def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):
     result = run_gse("apply", str(out), env=NO_DATABASE)
 
     assert_plain_failure(result, "database at ", "ServiceUnavailable")
+
+
+@pytest.mark.parametrize("run, from_ref", [(cold_start, None), (apply_plan, "1" * 40)])
+def test_a_library_caller_gets_the_drivers_error_for_an_unreachable_database(
+    run,
+    from_ref,
+):
+    neo4j = pytest.importorskip("neo4j")
+    address = NO_DATABASE["LOCAL_NEO4J_URI"]
+
+    with (
+        neo4j.GraphDatabase.driver(address, auth=("neo4j", "none")) as driver,
+        pytest.raises(neo4j.exceptions.DriverError),
+    ):
+        run(driver, Plan(from_ref, "2" * 40, []))
 
 
 @pytest.fixture()

@@ -326,7 +326,9 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
+| The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
+| The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
+| The connection cannot be made, or is lost before the commit | The driver's `DriverError` or `Neo4jError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
 
