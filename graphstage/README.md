@@ -117,6 +117,21 @@ To make a release:
 1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and list the changes here under the new version.
 2. Merge, then push the tag on the merge commit.
 
+### 0.2.1
+
+| Change | 0.2.0 | 0.2.1 |
+|---|---|---|
+| A changeset with two ops that the phases run wrongly, such as a `CreateNode` and a `DeleteNode` of one key, two `SetProps` of one property, or one op listed twice (SPEC §4) | Written, read and applied in phase order | `plan_to_json` and `plan_from_json` raise `PlanFormatError`, and `apply_plan` and `cold_start` raise `EmitError` |
+| An index of the database's own that has the name `graphstage_staged_key` or `graphstage_one_ledger` | Dropped by a first load, and by an apply to a database that 0.1.0 loaded | Kept, unless it has the form of the index that an interrupted first load leaves (SPEC §7). The first load ends with the driver's `ClientError`, and the apply goes on without the constraint |
+| The index that an interrupted first load leaves, in a database that does not show its indexes to the user | Replaced | Kept, and the first load ends with the driver's `ClientError` |
+| A statement that the database refuses while other threads use the same driver, with version 6.4 of the neo4j driver | A thread can wait for good | Every call returns |
+| A top-level name of a manifest module for a class with a `label` that a function of an earlier manifest module of the commit made, and that no manifest extends | The class is dropped, or the module has a `MANIFEST_LOAD_ERROR` for defining no manifest if it has no other | A `MANIFEST_LOAD_ERROR` that names the module that made the class. A subclass of the class is a manifest, as before (SPEC §2.4) |
+| `gse --version` | An error | Prints `graphstage` and the version |
+
+New in `graphstage.ops`: `changeset_problem`.
+
+New in `graphstage.db`: `UNIQUE`, the label and the property of each constraint. The clause of `graphstage_one_ledger` in `CONSTRAINTS` calls its node `n`, where it was `m`.
+
 ### 0.2.0
 
 Every earlier commit has the version 0.1.0. The tables compare with 28eb41f, of 3 August 2026.

@@ -112,7 +112,7 @@ The demo repository has the same commit ids on every machine. The [tutorial](doc
 ### 5. Use it on another repository
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
 gse plan <from> <to> --repo path/to/data-repository
 ```
 

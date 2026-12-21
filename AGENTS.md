@@ -29,7 +29,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
 .venv/bin/gse --help
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
