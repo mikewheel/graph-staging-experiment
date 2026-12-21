@@ -596,10 +596,10 @@ class NodeManifest:
                    (the unanimity rule) — conflict fails the compile; zero
                    proposals fall to the repo default, PathIdentity.
         edges      Declared EdgeRules over this manifest's files.
-        on_delete  "block" (framework default — deleting a node with
-                   dependent incoming edges fails the compile with
-                   BLOCKED_DELETE) or "cascade" (dependent edges are deleted
-                   with the node, explicitly, in the plan).
+        on_delete  "block" (framework default — deleting a node that files
+                   still refer to fails the compile with BLOCKED_DELETE) or
+                   "cascade" (the delete is allowed, and a reference that
+                   remains is handled like any other unresolved one).
     """
 
     label: ClassVar[str]

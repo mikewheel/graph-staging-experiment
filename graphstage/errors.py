@@ -5,8 +5,9 @@ inside the changeset (SPEC §4). The callers that cannot return a changeset
 raise instead:
 
 - `materialize` returns a Snapshot, so a commit that does not compile raises
-  `CompileFailed`, which carries the CompileError ops `compile_delta` would
-  have returned.
+  `CompileFailed`, which carries the CompileError ops. `compile_delta` gives
+  the same ones for the commit, and two more kinds that depend on the graph
+  before it: `BLOCKED_DELETE` and `REIDENTIFICATION_UNSUPPORTED`.
 - `apply_changeset` and the database apply raise `PlanUnappliable` for a
   plan that holds an error.
 
@@ -68,8 +69,8 @@ class ManifestLoadError(GraphStageError):
 
 
 class CompileFailed(GraphStageError):
-    """Raised by `materialize` for a commit that does not compile. Carries
-    the CompileError ops `compile_delta` returns for the same commit."""
+    """Raised by `materialize` for a commit that does not compile. `errors`
+    holds the CompileError ops."""
 
     def __init__(self, errors: tuple["CompileError", ...]):
         detail = "; ".join(
@@ -111,9 +112,10 @@ class StalePlanError(GraphStageError):
 
 
 class LedgerError(GraphStageError):
-    """The ledger node is missing or duplicated or at no full commit id,
-    `apply --init` found a database that already has one, or a plan has a ref
-    that is no full commit id."""
+    """The ledger node is missing or duplicated or at no full commit id, a cold
+    start found a ledger or managed nodes in the database, or a plan has refs
+    that do not suit the call: one for `cold_start` given to `apply_plan`, the
+    other way round, or a ref that is no full commit id."""
 
 
 class UnknownRefError(GraphStageError):
@@ -132,7 +134,7 @@ class PlanFormatError(GraphStageError, ValueError):
 
 
 class ApplyError(GraphStageError):
-    """The database refused a statement while a plan was being applied. The
+    """The database refused a statement of a plan, or its commit. The
     transaction rolled back, so the graph and the ledger are unchanged."""
 
 

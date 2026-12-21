@@ -137,7 +137,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     """
     The plan file is UTF-8 whatever the locale. Its bytes are complete
     before the file is opened, and it is written before anything is printed,
-    so a failed write or a closed terminal leaves no partial plan behind.
+    so a closed terminal leaves no partial plan behind. A disk that fills up
+    can, and `gse apply` refuses a file that is cut off.
     """
     data = plan_to_json(plan).encode("utf-8", "backslashreplace")
 
@@ -210,8 +211,8 @@ def _held_interrupt():
 
     An apply that is waiting on the server, behind another apply's ledger
     lock or in its commit, reaches no statement boundary. A second Ctrl-C
-    ends the process there, and the server rolls back a transaction whose
-    connection has closed."""
+    ends the process there. The server then rolls the transaction back,
+    unless its commit has begun."""
     asked = []
 
     def on_interrupt(signum, frame):

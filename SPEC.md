@@ -51,13 +51,13 @@ Open obligations and unresolved path references are computed from the properties
 
 - an edge is created in the commit that adds its target, even when the source file is unchanged;
 - an edge is deleted in the commit that removes its target, re-keys it or takes away the label a rule requires;
-- every plan lists every obligation that is open at its target commit.
+- every plan without an error lists every obligation that is open at its target commit.
 
 ### 1.3 Input discipline
 
 A candidate data file is a path ending in `.yaml`, `.yml` or `.json` outside `manifests/`. Every other file is ignored. A candidate that no manifest matches is ignored too, whatever it holds.
 
-A file that a manifest matches must be a flat mapping of field names to scalars. Each row is a `PARSE_ERROR` naming the file:
+A file that a manifest matches must be a flat mapping of field names to scalars. One that is empty, or holds only `null`, has no fields. Each row is a `PARSE_ERROR` naming the file:
 
 | Content | Example |
 |---|---|
@@ -74,7 +74,7 @@ A `.json` file is strict JSON. A `.yaml` or `.yml` file is YAML 1.1 as PyYAML's 
 
 | Unquoted text | Read as |
 |---|---|
-| `yes`, `no`, `on`, `off`, `true`, `false` in any case | A boolean |
+| `yes`, `no`, `on`, `off`, `true`, `false`, also capitalized or in upper case | A boolean |
 | `0123`, `0x1F`, `1_000` | The integers 83, 31 and 1000 |
 | `12:30:00` | The integer 45000 |
 | `2024-01-15` | A date, which is refused |
@@ -155,7 +155,7 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
 | Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. A class that a call makes from a class of another compile of the module, which a package has kept, is a `MANIFEST_LOAD_ERROR`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
-| Imports | The standard library, graphstage and installed packages. A relative import, and a module Python would read from the repository's working directory, are refused |
+| Imports | The standard library, graphstage and installed packages. An `import` statement that is relative, or that reads a module from the repository's working directory, is refused. `importlib` is not checked |
 | Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
@@ -179,7 +179,7 @@ Compiles the change from one commit to another into a list of ops (§4). `prev` 
 | Old properties | Taken from `prev` |
 | References | Resolved for every file of the new commit (§1.2) |
 
-A modified file whose key changes is a delete and a create, with a `REIDENTIFICATION` warning.
+A modified file whose key changes gives a `REIDENTIFICATION` warning. Its old node is deleted, unless another file takes the old key, and a node is created, unless the graph already holds the new key. A file that is moved and given a new key in one commit is a delete and an add, and gives no warning.
 
 With a `prev` or a `delta` of other commits the changeset can be wrong. `StateMismatchError` is raised only where the compile meets a key or a path that does not fit.
 
@@ -190,13 +190,13 @@ With a `prev` or a `delta` of other commits the changeset can be wrong. `StateMi
 | Incremental | The diff has no path under `manifests/` | §3.2 |
 | Full refresh | The diff has a path under `manifests/`, or `old_ref` is `None` | `materialize(repo, new_ref)`, compared with `prev` by key |
 
-Full refresh applies the delete policy and gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
+Full refresh applies the delete policy, and for a commit that compiles it gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
 
 ### 3.4 Errors
 
 `compile_delta` reports errors as `CompileError` ops inside the changeset. A changeset with an error has no state ops. Errors arrive in rounds, and a round is reported once the one before it is clear:
 
-1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`.
+1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`. A manifest module that does not load, and manifest code that raises on a file, end the compile and are reported alone.
 2. Problems between nodes: `DANGLING_REF` and `BLOCKED_DELETE`. Full refresh reports `DANGLING_REF`, `REIDENTIFICATION_UNSUPPORTED` and `BLOCKED_DELETE` one kind at a time, in that order.
 
 `materialize` raises the errors of round 1, or else the `DANGLING_REF` errors.
@@ -205,14 +205,14 @@ Full refresh applies the delete policy and gives the same warnings as incrementa
 
 A node is deleted when no file of the new commit resolves to its key. Its outgoing edges are deleted with it. Edges into it are deleted because their sources no longer resolve.
 
-The policy comes from the manifests of the target commit that match the node's old file:
+The policy comes from the manifests of the target commit that match the node's old file, or from those that last matched it if none does:
 
 | `on_delete` | Effect |
 |---|---|
 | `"block"` on any of them | The delete is a `BLOCKED_DELETE` error while a surviving file still refers to the node and that reference continues an edge the node had. The error lists the edges |
-| `"cascade"` on all of them | The delete goes through |
+| `"cascade"` on all of them | The delete is allowed, and a reference that remains is an unresolved one (§1.1) |
 
-A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it.
+A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it. If the commit also deletes or re-keys another node that had an edge into the deleted one, a new reference does hold it, because it may be the old reference in a renamed file.
 
 ### 3.6 `apply_changeset(prev, changeset) -> Snapshot`
 
@@ -266,7 +266,7 @@ Each state op is held to the rules below, whether the compiler, a caller or a pl
 
 | Warning | Raised when |
 |---|---|
-| `REIDENTIFICATION` | A modified file's key changed, so its node is deleted and another created |
+| `REIDENTIFICATION` | A modified file's key changed (§3.2) |
 | `NO_MANIFESTS` | The target commit declares no manifest |
 
 ## 5. Ordering
@@ -339,7 +339,7 @@ Data of other origin in the same database:
 
 | Kind | Treatment |
 |---|---|
-| A property graphstage did not write, on a managed node | Kept through every update |
+| A property or a label graphstage did not write, on a managed node | Kept until a commit gives the node one of that name, or deletes the node |
 | A relationship graphstage did not write, on a managed node | Stops the delete of that node, and the apply fails |
 | A relationship between two managed nodes with the type and direction of an edge in the plan | Taken for that edge, whoever wrote it. `CreateEdge` leaves it in place with its properties, and `DeleteEdge` deletes every one of them |
 | A node without the `_Staged` label | Left alone |
@@ -362,7 +362,7 @@ Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `1
 | Idempotence | `diff_snapshots(s, s) == []`, and a range that changes no file compiles to no state ops |
 | Determinism | The same repository and refs give the same `plan.json`, byte for byte |
 | Squash equals fold | A plan over a range, applied to the graph at its start, gives the same graph as the plans of its commits applied in turn |
-| Same errors | `compile_delta` and `materialize` report the same errors for a commit |
+| Same errors | `compile_delta` and `materialize` report the same errors for a commit, apart from `BLOCKED_DELETE` and `REIDENTIFICATION_UNSUPPORTED`, which depend on the graph before it |
 
 ## 9. Demo repository
 
@@ -390,7 +390,7 @@ gse apply --init <ref> [--repo PATH]
 | 2 | The plan holds an error, or the command failed. A failure prints one `error:` line on stderr |
 | 130 | Interrupted. During an apply the first Ctrl-C rolls the transaction back at the next statement, and a second ends the process at once |
 
-`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors and a summary line.
+`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors, a summary line and the name of the file it wrote.
 
 ```
 Plan: 6ca9758 -> 773115c
@@ -399,6 +399,8 @@ Phase 1 — create nodes:
 Pending obligations (visible, not applied):
   ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
 Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 `plan.json` is UTF-8 JSON with sorted keys:
@@ -411,14 +413,14 @@ Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
 | `pending`, `warnings`, `errors` | The annotations |
 | `statements` | The Cypher text and parameters of each op, for review. `gse apply` generates them again from `ops` |
 
-Other top-level keys are ignored, so a tool can add its own. An op has the fields of §4 only.
+The reader ignores other top-level keys, which a tool can add, and op fields that §4 does not list. `plan_to_json` writes neither.
 
 ## 11. Limits
 
 | Area | Limit |
 |---|---|
 | Property values | Strings, numbers and booleans. Nested mappings, nulls and dates are refused, and so is a list in a data file |
-| Edges | No properties, one edge per field and rule, and no two edges of one type between the same two nodes |
+| Edges | No properties, one edge per field and rule, and one edge of a type between two nodes in each direction |
 | Identity changes | A rules change that re-keys unchanged files is refused. To change a dataset's identity, start a new database with `gse apply --init` |
 | Renames under `PathIdentity` | A rename deletes the node and creates another, and path references to the old path stop resolving |
 | Merge commits | A range is compiled from its two end commits. Whatever lies between them, including merges, plays no part |

@@ -74,7 +74,7 @@ A. `gse plan` keeps its two refs, so planning needs no credential.
 - No `gse` command compares the database with a commit.
 - An apply does not notice a database that was edited by hand: a statement that matches no node changes nothing and reports nothing.
 - `check_graph.py` in `AGENTS.md` compares every `_Staged` node, and every relationship between two of them, with the graph of the ledger's commit. It counts a property or a label the compiler did not write as a difference, which suits a database that holds nothing else.
-- An apply keeps data of other origin: a property the compiler did not write survives every update, and nodes without `_Staged` are left alone. The database does not record which properties the compiler wrote, so a property the commit does not give is either someone's addition or a leftover, and a check cannot tell which.
+- An apply keeps data of other origin: a property the compiler did not write stays until a commit gives the node one of that name, and nodes without `_Staged` are left alone. The database does not record which properties the compiler wrote, so a property the commit does not give is either someone's addition or a leftover, and a check cannot tell which.
 - A first-load plan lists every node with its labels and properties, and every edge, so it describes the whole graph of a commit in one file.
 - The cost is one compile and one read of the graph. Compiling 10,000 files takes 1.7 s, and reading 20,000 nodes back took 0.6 s.
 

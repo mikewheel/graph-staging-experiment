@@ -304,7 +304,7 @@ def _resolve_edges(
     ungated: Collection[Key] = (),
 ) -> tuple[set[Edge], list[PendingEdge], list[CompileError]]:
     """The full outgoing edge set one node's props imply, against a view of
-    the nodes that exist (prev state ∪ this changeset's creates).
+    the nodes that exist at the target commit.
 
     `vacated` maps the old paths of deleted nodes to their keys. `_dependents`
     passes it, with those nodes put back in the view, to ask which edges a
@@ -857,9 +857,8 @@ def compile_delta(
     `old_ref` too.
 
     Errors are reported as CompileError ops, and a changeset with an error
-    carries no state ops. They come in the two rounds `materialize` has:
-    problems with a file or a manifest first, then, once those are fixed,
-    references and deletes.
+    carries no state ops. They come in rounds: problems with a file or a
+    manifest first, then, once those are fixed, references and deletes.
 
     A range that changes no file still compiles: it has no state ops, and
     lists the obligations open at the target commit as any other plan does."""

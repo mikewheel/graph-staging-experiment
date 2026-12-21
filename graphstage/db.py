@@ -16,11 +16,12 @@ statements, and roll back when it returns true. The command line uses it for
 Ctrl-C.
 
 Data of other origin in the same database: a property the compiler did not
-write survives every update, because SetProps is `SET n += $set`. A
-relationship the compiler did not write stops the delete of its node, because
-DeleteNode is a plain DELETE. Managed edges carry no mark, so a relationship
-between two managed nodes with the type and direction of a planned edge is
-taken for that edge: CreateEdge finds it, and DeleteEdge deletes it.
+write survives each update that does not name it, because SetProps is
+`SET n += $set`. A relationship the compiler did not write stops the delete
+of its node, because DeleteNode is a plain DELETE. Managed edges carry no
+mark, so a relationship between two managed nodes with the type and direction
+of a planned edge is taken for that edge: CreateEdge finds it, and DeleteEdge
+deletes it.
 
 Settings come from the environment and `.env` (LOCAL_NEO4J_URI, _USER,
 _PASSWORD). Inside a container "localhost" is the container itself, so a
@@ -71,7 +72,9 @@ def resolve_settings(
     env_file: str | os.PathLike | None = None,
 ) -> Neo4jSettings:
     """Read Neo4j settings from the environment, falling back to `env_file`
-    (or ./.env). Real environment variables win over the file.
+    (or ./.env). Real environment variables win over the file. Settings read
+    from a file are put into the environment, so they win over the file of a
+    later call.
 
     Raises ValueError for an address that is no Bolt URI with a host. The
     driver would read `bolt://:7687` as the local machine, which is where a

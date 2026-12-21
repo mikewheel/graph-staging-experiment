@@ -9,9 +9,9 @@ Per key a changeset holds a CreateNode, a DeleteNode, or any of SetProps,
 AddLabel and RemoveLabel. Labels have ops of their own because Cypher sets
 and removes them with a syntax of their own.
 
-The compiler applies the delete policies: `cascade` becomes explicit
-DeleteEdge and DeleteNode ops, and `block` becomes a BLOCKED_DELETE error
-that lists the edges holding the node.
+The compiler applies the delete policies: a delete they allow becomes
+DeleteEdge and DeleteNode ops, and one that `block` refuses becomes a
+BLOCKED_DELETE error that lists the edges holding the node.
 """
 
 from __future__ import annotations
@@ -405,7 +405,8 @@ def _problem(d: dict) -> str | None:
 def op_from_dict(d: dict) -> Op:
     """The op that `op_to_dict` wrote as `d`. Raises PlanFormatError, which is
     a ValueError, for anything else: an unknown op name, a missing field, or a
-    field that `op_problem` finds fault with.
+    field that `op_problem` finds fault with. A field the op does not have is
+    ignored.
 
     A string where a list belongs would otherwise be read letter by letter,
     and a number or a list would reach the database as a key."""

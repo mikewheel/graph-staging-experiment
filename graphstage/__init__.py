@@ -7,7 +7,8 @@ two commits compiles to a list of ops, and a plan applies them to Neo4j in
 one transaction.
 
 `compile_delta` is checked against `materialize`, which builds the graph of a
-commit from nothing. For every pair of commits::
+commit from nothing. For every pair of commits whose changeset holds no
+error::
 
     apply_changeset(prev, compile_delta(prev, repo, old, new, delta)) == materialize(repo, new)
 """

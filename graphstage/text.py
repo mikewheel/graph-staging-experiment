@@ -76,10 +76,11 @@ def printable(text: str) -> str:
 
 
 def visible(text: str) -> str:
-    """`text` as one printable line: each control character, line break and
-    unpaired surrogate is spelled as a backslash escape. A key or a value
-    printed this way cannot start a new line of a rendering or move the
-    terminal's cursor."""
+    """`text` as one printable line: each character that `str.isprintable`
+    refuses, such as a control character, a line break or an unpaired
+    surrogate, is spelled as a backslash escape. A key or a value printed this
+    way cannot start a new line of a rendering or move the terminal's
+    cursor."""
     return "".join(
         char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
         for char in text

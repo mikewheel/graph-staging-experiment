@@ -131,10 +131,10 @@ def plan_to_json(plan: Plan) -> str:
 
 
 def plan_from_json(text: str) -> Plan:
-    """Rebuild a Plan from its wire form. Statements are not read back —
-    apply re-emits from the ops, and emission is deterministic, so the two
-    are the same text by construction. Raises PlanFormatError for text that
-    is not a plan, including a plan with a field of the wrong type."""
+    """Rebuild a Plan from its wire form. The statements are not read back:
+    an apply makes them again from the ops, and the ones in the file are for
+    review. Raises PlanFormatError for text that is not a plan, including a
+    plan with a field of the wrong type."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:

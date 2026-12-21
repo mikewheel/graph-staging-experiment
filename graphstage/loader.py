@@ -7,8 +7,8 @@ defines are collected. Modules load in sorted path order. A file's key does
 not depend on that order, because all its manifests must agree on it.
 
 A manifest may import the standard library, graphstage and installed
-packages. A relative import is refused, and so is a module that Python would
-read from the repository's working directory.
+packages. An `import` statement that is relative, or that reads a module from
+the repository's working directory, is refused.
 
 Manifest code runs at compile time with the privileges of the compiling
 process and no sandbox, so compile only repositories whose manifests are
