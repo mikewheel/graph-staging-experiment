@@ -6,13 +6,14 @@ What the compiler reads, what it produces and what it refuses. Section numbers a
 
 ```python
 Scalar = str | int | float | bool
+Value = Scalar | list[Scalar]        # data files give scalars only (§1.3, §4)
 Key = str
 Edge = tuple[Key, str, Key]          # (source key, relationship type, target key)
 
 @dataclass(frozen=True)
 class NodeRecord:
     labels: frozenset[str]
-    props: dict[str, Scalar]
+    props: dict[str, Value]
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -29,7 +30,7 @@ A `Snapshot` is the graph one commit implies.
 | Labels | The `label` of every manifest that matches the file, computed again on every compile |
 | Properties | Every top-level field of the file, including the fields that hold references |
 | Edge | Derived from a property: a declared rule or a path reference (§1.1). Edges carry no properties, and two nodes have at most one edge of a type in each direction |
-| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0` |
+| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0`. Lists are equal when their elements are, in order |
 
 ### 1.1 Reference resolution
 
@@ -50,13 +51,13 @@ Open obligations and unresolved path references are computed from the properties
 
 - an edge is created in the commit that adds its target, even when the source file is unchanged;
 - an edge is deleted in the commit that removes its target, re-keys it or takes away the label a rule requires;
-- every plan lists every obligation that is open at its target commit.
+- every plan without an error lists every obligation that is open at its target commit.
 
 ### 1.3 Input discipline
 
 A candidate data file is a path ending in `.yaml`, `.yml` or `.json` outside `manifests/`. Every other file is ignored. A candidate that no manifest matches is ignored too, whatever it holds.
 
-A file that a manifest matches must be a flat mapping of field names to scalars. Each row is a `PARSE_ERROR` naming the file:
+A file that a manifest matches must be a flat mapping of field names to scalars. One that is empty, or holds only `null`, has no fields. Each row is a `PARSE_ERROR` naming the file:
 
 | Content | Example |
 |---|---|
@@ -73,7 +74,7 @@ A `.json` file is strict JSON. A `.yaml` or `.yml` file is YAML 1.1 as PyYAML's 
 
 | Unquoted text | Read as |
 |---|---|
-| `yes`, `no`, `on`, `off`, `true`, `false` in any case | A boolean |
+| `yes`, `no`, `on`, `off`, `true`, `false`, also capitalized or in upper case | A boolean |
 | `0123`, `0x1F`, `1_000` | The integers 83, 31 and 1000 |
 | `12:30:00` | The integer 45000 |
 | `2024-01-15` | A date, which is refused |
@@ -152,13 +153,13 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Rule | Detail |
 |---|---|
 | Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
-| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. Classes it imports belong to the package they came from |
+| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. A class that a call makes from a class of another compile of the module, which a package has kept, is a `MANIFEST_LOAD_ERROR`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
-| Imports | The standard library, graphstage and installed packages. A relative import, and a module Python would read from the repository's working directory, are refused |
-| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR` |
+| Imports | The standard library, graphstage and installed packages. An `import` statement that is relative, or that reads a module from the repository's working directory, is refused. `importlib` is not checked |
+| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
-Manifest code must be a pure function of its `FileContext`: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
+Manifest code must be a pure function of the `FileContext` members in §2.1: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. A manifest that answers differently on a second run gives a wrong plan, or a `StateMismatchError` where the two answers contradict each other. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
 
 ## 3. Compilation
 
@@ -178,7 +179,9 @@ Compiles the change from one commit to another into a list of ops (§4). `prev` 
 | Old properties | Taken from `prev` |
 | References | Resolved for every file of the new commit (§1.2) |
 
-A modified file whose key changes is a delete and a create, with a `REIDENTIFICATION` warning.
+A modified file whose key changes gives a `REIDENTIFICATION` warning. Its old node is deleted, unless another file takes the old key, and a node is created, unless the graph already holds the new key. A file that is moved and given a new key in one commit is a delete and an add, and gives no warning.
+
+With a `prev` or a `delta` of other commits the changeset can be wrong. `StateMismatchError` is raised only where the compile meets a key or a path that does not fit.
 
 ### 3.3 Mode selection
 
@@ -187,13 +190,13 @@ A modified file whose key changes is a delete and a create, with a `REIDENTIFICA
 | Incremental | The diff has no path under `manifests/` | §3.2 |
 | Full refresh | The diff has a path under `manifests/`, or `old_ref` is `None` | `materialize(repo, new_ref)`, compared with `prev` by key |
 
-Full refresh applies the delete policy and gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
+Full refresh applies the delete policy, and for a commit that compiles it gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
 
 ### 3.4 Errors
 
 `compile_delta` reports errors as `CompileError` ops inside the changeset. A changeset with an error has no state ops. Errors arrive in rounds, and a round is reported once the one before it is clear:
 
-1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`.
+1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`. A manifest module that does not load, and manifest code that raises on a file, end the compile and are reported alone.
 2. Problems between nodes: `DANGLING_REF` and `BLOCKED_DELETE`. Full refresh reports `DANGLING_REF`, `REIDENTIFICATION_UNSUPPORTED` and `BLOCKED_DELETE` one kind at a time, in that order.
 
 `materialize` raises the errors of round 1, or else the `DANGLING_REF` errors.
@@ -202,14 +205,14 @@ Full refresh applies the delete policy and gives the same warnings as incrementa
 
 A node is deleted when no file of the new commit resolves to its key. Its outgoing edges are deleted with it. Edges into it are deleted because their sources no longer resolve.
 
-The policy comes from the manifests of the target commit that match the node's old file:
+The policy comes from the manifests of the target commit that match the node's old file, or from those that last matched it if none does:
 
 | `on_delete` | Effect |
 |---|---|
 | `"block"` on any of them | The delete is a `BLOCKED_DELETE` error while a surviving file still refers to the node and that reference continues an edge the node had. The error lists the edges |
-| `"cascade"` on all of them | The delete goes through |
+| `"cascade"` on all of them | The delete is allowed, and a reference that remains is an unresolved one (§1.1) |
 
-A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it.
+A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it. If the commit also deletes or re-keys another node that had an edge into the deleted one, a new reference does hold it, because it may be the old reference in a renamed file.
 
 ### 3.6 `apply_changeset(prev, changeset) -> Snapshot`
 
@@ -237,7 +240,18 @@ CompileWarning(code, subject, detail)
 CompileError(code, subject, detail)        # a plan with one cannot be applied
 ```
 
-A changeset holds, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`.
+The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`. A changeset that a caller builds is not checked for this. The ops run in the order of §5, so the joined changesets of two ranges can give a wrong graph. Compile the whole range instead.
+
+Each state op is held to the rules below, whether the compiler, a caller or a plan file gives it:
+
+| Part of an op | Rule |
+|---|---|
+| Key | A string of valid Unicode |
+| Label, relationship type | A string that is not empty and holds no NUL, backtick or backslash. The labels `_Staged` and `_StagingMeta` are reserved |
+| Property name | A string that is not empty and holds no NUL. `_key` is reserved |
+| Property value | A string of valid Unicode, an integer that fits 64 bits, a finite float or a boolean, or a flat list of such values of one type. The list can be empty |
+
+`plan_to_json` and `plan_from_json` raise `PlanFormatError` for an op that breaks one, and for an annotation with a field that is no string. `emit_op` raises `EmitError`. The message names the property and the type of its value.
 
 | Error | Raised when | Fix |
 |---|---|---|
@@ -252,7 +266,7 @@ A changeset holds, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`
 
 | Warning | Raised when |
 |---|---|
-| `REIDENTIFICATION` | A modified file's key changed, so its node is deleted and another created |
+| `REIDENTIFICATION` | A modified file's key changed (§3.2) |
 | `NO_MANIFESTS` | The target commit declares no manifest |
 
 ## 5. Ordering
@@ -289,7 +303,8 @@ DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
 ```
 
 - Keys, property names and values are parameters. A removed property is a `null` in `$set`.
-- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, and one that holds a backtick or a backslash is refused with `EmitError`.
+- A `SetProps` that sets a property to `0.0` or `-0.0` removes it first, in one statement: `SET n += $zeros, n += $set`. Neo4j takes the two as equal and skips a write of one over the other.
+- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, which is why one that holds a backtick or a backslash is refused (§4).
 - `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
 
 The statements are openCypher and are tested against Neo4j 5.
@@ -307,20 +322,26 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | Situation | Result |
 |---|---|
 | The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| No ledger, or more than one | `LedgerError` |
+| An op breaks the rules of §4 | `EmitError`, before any connection |
+| A ref of the plan is not a full commit id | `LedgerError`, before any connection |
+| No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement or the commit | `ApplyError` naming the op; the transaction is rolled back |
+| The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
+| The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
+| The connection cannot be made, or is lost before the commit | The driver's `DriverError` or `Neo4jError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
 
-`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
+`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan. An index of one of these names that has no constraint, as an interrupted load can leave behind, is replaced.
 
 Data of other origin in the same database:
 
 | Kind | Treatment |
 |---|---|
-| A property graphstage did not write, on a managed node | Kept through every update |
+| A property or a label graphstage did not write, on a managed node | Kept until a commit gives the node one of that name, or deletes the node |
 | A relationship graphstage did not write, on a managed node | Stops the delete of that node, and the apply fails |
+| A relationship between two managed nodes with the type and direction of an edge in the plan | Taken for that edge, whoever wrote it. `CreateEdge` leaves it in place with its properties, and `DeleteEdge` deletes every one of them |
 | A node without the `_Staged` label | Left alone |
 
 Settings come from the environment, and from `.env` in the current folder for variables the environment lacks:
@@ -341,7 +362,7 @@ Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `1
 | Idempotence | `diff_snapshots(s, s) == []`, and a range that changes no file compiles to no state ops |
 | Determinism | The same repository and refs give the same `plan.json`, byte for byte |
 | Squash equals fold | A plan over a range, applied to the graph at its start, gives the same graph as the plans of its commits applied in turn |
-| Same errors | `compile_delta` and `materialize` report the same errors for a commit |
+| Same errors | `compile_delta` and `materialize` report the same errors for a commit, apart from `BLOCKED_DELETE` and `REIDENTIFICATION_UNSUPPORTED`, which depend on the graph before it |
 
 ## 9. Demo repository
 
@@ -369,7 +390,7 @@ gse apply --init <ref> [--repo PATH]
 | 2 | The plan holds an error, or the command failed. A failure prints one `error:` line on stderr |
 | 130 | Interrupted. During an apply the first Ctrl-C rolls the transaction back at the next statement, and a second ends the process at once |
 
-`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors and a summary line.
+`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors, a summary line and the name of the file it wrote.
 
 ```
 Plan: 6ca9758 -> 773115c
@@ -378,6 +399,8 @@ Phase 1 — create nodes:
 Pending obligations (visible, not applied):
   ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
 Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+
+wrote plan.json
 ```
 
 `plan.json` is UTF-8 JSON with sorted keys:
@@ -390,12 +413,14 @@ Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
 | `pending`, `warnings`, `errors` | The annotations |
 | `statements` | The Cypher text and parameters of each op, for review. `gse apply` generates them again from `ops` |
 
+The reader ignores other top-level keys, which a tool can add, and op fields that §4 does not list. `plan_to_json` writes neither.
+
 ## 11. Limits
 
 | Area | Limit |
 |---|---|
-| Property values | Strings, numbers and booleans. Lists, nested mappings, nulls and dates are refused |
-| Edges | No properties, one edge per field and rule, and no two edges of one type between the same two nodes |
+| Property values | Strings, numbers and booleans. Nested mappings, nulls and dates are refused, and so is a list in a data file |
+| Edges | No properties, one edge per field and rule, and one edge of a type between two nodes in each direction |
 | Identity changes | A rules change that re-keys unchanged files is refused. To change a dataset's identity, start a new database with `gse apply --init` |
 | Renames under `PathIdentity` | A rename deletes the node and creates another, and path references to the old path stop resolving |
 | Merge commits | A range is compiled from its two end commits. Whatever lies between them, including merges, plays no part |

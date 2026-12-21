@@ -63,7 +63,7 @@ The image holds Python 3.14 and the packages in `requirements.txt`. The reposito
 
 `gse plan` needs no database. `gse apply` and the database tests need Neo4j 5.
 
-The database tests delete every node and relationship in the database they connect to, so point them at one that holds nothing else.
+The database tests delete every node and relationship in the database that `LOCAL_NEO4J_URI` names, so point them at one that holds nothing else.
 
 | Database | Start | Values for `.env` |
 |---|---|---|
@@ -86,9 +86,9 @@ just test-compiler       # the compiler, the planner and the command line
 just test-neo4j          # the tests that need a database
 ```
 
-The database tests are skipped when no database answers. Two tests are expected failures: they describe the graph that a change of identity rule should produce, which the compiler refuses to plan.
+The database tests are skipped when `LOCAL_NEO4J_URI` is not set, and when no database answers. Two tests are expected failures: they describe the graph that a change of identity rule should produce, which the compiler refuses to plan.
 
-`just test` and `just test-compiler` include database tests, so they also wipe a database that `.env` makes reachable.
+`just test` and `just test-compiler` include database tests, so they also wipe the database that `.env` names.
 
 ### 4. Plan and apply on the demo repository
 
@@ -112,13 +112,15 @@ The demo repository has the same commit ids on every machine. The [tutorial](doc
 ### 5. Use it on another repository
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
 gse plan <from> <to> --repo path/to/data-repository
 ```
 
+The line installs the newest release, and the [release notes](graphstage/README.md#releases) list what each one changes.
+
 [AGENTS.md](AGENTS.md) is the whole procedure for building a graph from a new repository, written for a coding agent to follow unattended.
 
-The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
+The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse apply` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, and from a `.env` file in the current folder for any that are unset. With no address given it connects to `neo4j://127.0.0.1:7687`. To work on the package itself, install a checkout with `pip install -e ".[apply,docs]"`.
 
 ### Recipes
 
@@ -151,7 +153,8 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | Symptom | Cause and fix |
 |---|---|
 | `just check-neo4j` fails | The database is stopped, or `.env` names another address, user or password. A shell opened with `just shell` before `.env` was edited keeps the old values. |
-| The database tests are skipped | No database answered at the address in `.env`. `just neo4j` starts the bundled one. |
+| On Linux, `just check-neo4j` cannot reach a Neo4j on the host | It listens on the loopback address only, which is its default. Set its `server.bolt.listen_address` to the address of Docker's bridge, usually `172.17.0.1:7687`. To use the bundled one instead, set `LOCAL_NEO4J_URI` to `neo4j://neo4j:7687`. |
+| The database tests are skipped | `.env` names no database, or the one it names did not answer or refused the password. `just neo4j` starts the bundled one. |
 | `gse apply` reports that the ledger is at another commit | The plan was compiled from a commit the database has moved past. Plan again from the commit the message names. |
 | Files under `fixtures/` cannot be edited or removed | On Linux the container writes them as root. `just fixture` deletes and rebuilds them. |
 

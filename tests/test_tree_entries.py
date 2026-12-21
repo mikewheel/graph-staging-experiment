@@ -9,6 +9,7 @@ wherever going on would change the graph.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pygit2
 import pytest
@@ -16,6 +17,7 @@ import pytest
 from graphstage import (
     CompileFailed,
     FileContext,
+    GraphStageError,
     MissingObjectError,
     TreeView,
     UnknownRefError,
@@ -483,6 +485,23 @@ class Everything(NodeManifest):
     def matches(self, ctx):
         return True
 '''
+
+
+def test_a_status_the_compiler_does_not_read_is_a_package_error(tmp_path):
+    """Git reports a changed file type as a delete and an add, unless the diff
+    asks for the status T."""
+    _, old, new = mini_repo(tmp_path, PARENT | {"things/a.yaml": "id: a\nn: 1\n"}, parent_files=PARENT)
+
+    class TypeChanges(pygit2.Repository):
+        def diff(self, *trees):
+            side = SimpleNamespace(path="things/a.yaml")
+
+            return SimpleNamespace(
+                deltas=[SimpleNamespace(status_char=lambda: "T", old_file=side, new_file=side)]
+            )
+
+    with pytest.raises(GraphStageError, match="unexpected git delta status 'T' for things/a.yaml"):
+        git_delta(TypeChanges(str(tmp_path)), old, new)
 
 
 def test_a_folder_named_like_a_data_file_is_no_data_file(tmp_path):

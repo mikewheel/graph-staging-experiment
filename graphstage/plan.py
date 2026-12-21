@@ -24,11 +24,12 @@ from .ops import (
     compile_errors,
     compile_warnings,
     op_from_dict,
+    op_problem,
     op_to_dict,
     pending_edges,
 )
 from .order import order_state_ops, phase_of
-from .text import visible, visible_block
+from .text import shown, visible, visible_block
 
 PLAN_FORMAT = 1
 
@@ -49,6 +50,11 @@ class Plan:
     from_ref: str | None
     to_ref: str
     changeset: Changeset
+
+    def __post_init__(self) -> None:
+        # Writing and applying a plan each read the ops more than once.
+        if not isinstance(self.changeset, list):
+            object.__setattr__(self, "changeset", list(self.changeset))
 
 
 def build_plan(repo, from_ref, to_ref) -> Plan:
@@ -92,8 +98,18 @@ def _sorted_dicts(ops) -> list[dict]:
 
 def plan_to_json(plan: Plan) -> str:
     """The canonical wire form. Byte-deterministic: same repo, same refs ->
-    the same file, always."""
-    from .emit import emit
+    the same file, always. It holds the ops in execution order, so two plans
+    are compared by this text. Raises PlanFormatError for a plan that
+    `plan_from_json` would refuse."""
+    from .emit import statements_of
+
+    problem = _ref_problem(plan.from_ref, plan.to_ref) or next(
+        filter(None, map(op_problem, plan.changeset)),
+        None,
+    )
+
+    if problem is not None:
+        raise PlanFormatError(f"cannot write this plan: {problem}")
 
     ordered = order_state_ops(plan.changeset)
     payload = {
@@ -106,22 +122,28 @@ def plan_to_json(plan: Plan) -> str:
         "errors": _sorted_dicts(compile_errors(plan.changeset)),
         "statements": [
             {"cypher": statement.cypher, "params": statement.params}
-            for statement in emit(ordered)
+            for op in ordered
+            for statement in statements_of(op)
         ],
     }
 
-    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 def plan_from_json(text: str) -> Plan:
-    """Rebuild a Plan from its wire form. Statements are not read back —
-    apply re-emits from the ops, and emission is deterministic, so the two
-    are the same text by construction. Raises PlanFormatError for text that
-    is not a plan, including a plan with a field of the wrong type."""
+    """Rebuild a Plan from its wire form. The statements are not read back:
+    an apply makes them again from the ops, and the ones in the file are for
+    review. Raises PlanFormatError for text that is not a plan, including a
+    plan with a field of the wrong type."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
         raise PlanFormatError(f"not JSON: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise PlanFormatError(f"not UTF-8 text: {exc}") from exc
+    except ValueError as exc:
+        # Python refuses to read an integer of more than 4,300 digits.
+        raise PlanFormatError("not a graphstage plan: it holds a number too long to read") from exc
     except RecursionError as exc:
         raise PlanFormatError("not a graphstage plan: its JSON is nested too deeply to read") from exc
 
@@ -146,22 +168,35 @@ def plan_from_json(text: str) -> Plan:
     except ValueError as exc:
         raise PlanFormatError(f"malformed plan: {exc}") from exc
 
-    """
-    Apply writes to_ref to the ledger as it stands, so a null there would
-    leave the ledger with no ref and no command able to move it.
-    """
-    if not _is_commit_id(to_ref):
-        raise PlanFormatError(f"malformed plan: 'to_ref' must be a full commit id, not {to_ref!r:.60}")
+    problem = _ref_problem(from_ref, to_ref)
 
-    if from_ref is not None and not _is_commit_id(from_ref):
-        raise PlanFormatError(
-            f"malformed plan: 'from_ref' must be a full commit id or null, not {from_ref!r:.60}"
-        )
+    if problem is not None:
+        raise PlanFormatError(f"malformed plan: {problem}")
 
     return Plan(from_ref, to_ref, changeset)
 
 
-def _is_commit_id(value) -> bool:
+def _ref_problem(from_ref, to_ref) -> str | None:
+    """What is wrong with a plan's two refs, or None."""
+    if not is_commit_id(to_ref):
+        return f"'to_ref' must be a full commit id, not {shown_ref(to_ref)}"
+
+    if from_ref is not None and not is_commit_id(from_ref):
+        return f"'from_ref' must be a full commit id or null, not {shown_ref(from_ref)}"
+
+    return None
+
+
+def shown_ref(value) -> str:
+    """A ref for an error message, with the type of one that is no string. A
+    pygit2.Oid would otherwise look like the commit id that is asked for."""
+    if value is None or isinstance(value, str):
+        return shown(value)
+
+    return f"{shown(value)} of type {type(value).__name__}"
+
+
+def is_commit_id(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
 
 

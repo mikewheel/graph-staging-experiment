@@ -7,11 +7,17 @@ the compile fails with MANIFEST_LOAD_ERROR naming the module.
 
 from __future__ import annotations
 
+import gc
 import os
+import pickle
 import shutil
 import subprocess
 import sys
 import sysconfig
+import threading
+import types
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pygit2
@@ -21,6 +27,7 @@ from graphstage import (
     CompileFailed,
     CompileWarning,
     DeleteNode,
+    ManifestLoadError,
     PendingEdge,
     build_init_plan,
     build_plan,
@@ -149,6 +156,101 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
     )
 
     assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+def test_a_manifest_in_a_subfolder_is_a_target_under_its_path(tmp_path):
+    things = THINGS.format(label="Thing", edge_type="PART_OF")
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/stock/things.py": things.replace('target="things"', 'target="stock/things"'),
+            "things/a.yaml": "id: a\npart_of: b\n",
+            "things/b.yaml": "id: b\n",
+        },
+    )
+
+    assert [
+        manifest.dataset
+        for manifest in load_manifests(repo, head)
+    ] == ["stock/things"]
+    assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+ANSWERS_ONCE = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+def once(value):
+    answers = [value]
+
+    return property(lambda self: answers.pop())
+
+
+class Things(NodeManifest):
+    label = once("Thing")
+    identity = once(FieldIdentity("id"))
+    edges = once([EdgeRule(field="part_of", type="PART_OF", target="things")])
+    on_delete = once("cascade")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_declaration_is_read_once(tmp_path):
+    """A second read of a property can raise, or answer with something that
+    was never checked."""
+    repo, _, head = mini_repo(
+        tmp_path,
+        {
+            "manifests/things.py": ANSWERS_ONCE,
+            "things/a.yaml": "id: a\npart_of: b\n",
+            "things/b.yaml": "id: b\n",
+        },
+    )
+
+    assert materialize(repo, head).edges == frozenset({("a", "PART_OF", "b")})
+
+
+SLUG = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Slug(FieldIdentity):
+    def __init__(self):
+        pass
+
+    def key(self, ctx):
+        return ctx.data()["id"].lower()
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Slug()
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_an_identity_that_cannot_describe_itself_goes_by_its_class(tmp_path):
+    """`FieldIdentity.describe()` names the field, which `Slug` never sets."""
+    one = {"manifests/things.py": SLUG, "things/a.yaml": "id: A\n"}
+    repo, base, head = mini_repo(
+        tmp_path,
+        {**one, "things/b.yaml": "id: a\n"},
+        parent_files=one,
+    )
+
+    assert set(materialize(repo, base).nodes) == {"a"}
+
+    with pytest.raises(CompileFailed) as failure:
+        materialize(repo, head)
+
+    (error,) = failure.value.errors
+
+    assert error.code == "DUPLICATE_KEY"
+    assert "things/a.yaml (via Slug)" in error.detail
 
 
 PREDICATE = '''\
@@ -380,9 +482,13 @@ def test_a_class_that_a_named_manifest_stands_for_needs_no_name(
 
 
 KIT = '''\
+import functools
 import types
 
 from graphstage import NodeManifest
+
+__all__ = ["Archive", "Drawers", "Folder", "folder", "kept_folder"]
+FIRST = {}
 
 
 class Folder(NodeManifest):
@@ -398,15 +504,86 @@ class Archive(Folder):
     label = "Archive"
     prefix = "archive/"
 
+    class Box(Folder):
+        label = "Box"
+        prefix = "boxes/"
+
 
 def folder(label, prefix):
     return types.new_class(label, (Folder,), exec_body=lambda ns: ns.update(label=label, prefix=prefix))
+
+
+def folder_by_type(label, prefix):
+    return type(label, (Folder,), {"label": label, "prefix": prefix})
+
+
+kept_folder = functools.cache(folder)
+Scans = kept_folder("Scan", "scans/")
+
+
+@functools.cache
+def rules_of(module):
+    """What the package keeps for each module that it makes rules for."""
+    return types.SimpleNamespace(module=module)
+
+
+def folder_of(module, label, prefix):
+    names = {"__module__": rules_of(module).module, "label": label, "prefix": prefix}
+
+    return type(label, (Folder,), names)
+
+
+kept_folder_of = functools.cache(folder_of)
+
+
+def first_of_its_name(cls):
+    return FIRST.setdefault(cls.__name__, cls)
+
+
+def extended(cls, label):
+    return type(label, (cls,), {"label": label})
+
+
+def first_extended(cls):
+    return first_of_its_name(type(cls.__name__, (cls,), {}))
+
+
+def __getattr__(name):
+    """Make a class when a module first asks for it."""
+    if name == "Drawers":
+        return kept_folder("Drawer", "drawers/")
+
+    raise AttributeError(name) if name.startswith("_") else SystemExit(name)
 '''
 
+READY_RULES = '''\
+from rules_kit import kept_folder
+
+Things = kept_folder("Thing", "things/")
+'''
+
+
+@pytest.fixture
+def rules_kit(tmp_path, monkeypatch):
+    """An installed package of manifest classes, under two names, and one that
+    builds on it. No compile has imported them yet."""
+    (tmp_path / "installed" / "kits").mkdir(parents=True)
+    (tmp_path / "installed" / "rules_kit.py").write_text(KIT)
+    (tmp_path / "installed" / "graphstage_manifests_kit.py").write_text(KIT)
+    (tmp_path / "installed" / "kits" / "ready.py").write_text(READY_RULES)
+    monkeypatch.syspath_prepend(str(tmp_path / "installed"))
+
+    yield
+
+    for name in ("rules_kit", "graphstage_manifests_kit", "kits", "kits.ready", "shared_rules"):
+        sys.modules.pop(name, None)
+
+
 FROM_A_KIT = '''\
-from rules_kit import Archive, Folder, folder
+from rules_kit import {names}
 
 Things = folder("Thing", "things/")
+Scans = kept_folder("Scan", "scans/")
 
 
 class Parts(Folder):
@@ -415,33 +592,35 @@ class Parts(Folder):
 '''
 
 
+@pytest.mark.parametrize("names", ["Archive, Drawers, Folder, folder, kept_folder", "*"])
 def test_a_class_made_by_an_installed_factory_is_a_manifest(
     tmp_path,
-    monkeypatch,
+    rules_kit,
+    names,
 ):
     """`Things` is made by a function of an installed package, so its
     `__module__` is not the manifest module. It is bound to a module-level
-    name there, which makes it a manifest. `Folder` and `Archive` are
-    imported, and are the package's classes: no manifests, on the first import
-    and on every later one."""
-    (tmp_path / "installed").mkdir()
-    (tmp_path / "installed" / "rules_kit.py").write_text(KIT)
-    monkeypatch.syspath_prepend(str(tmp_path / "installed"))
-    monkeypatch.delitem(sys.modules, "rules_kit", raising=False)
+    name there, which makes it a manifest. `Folder`, `Archive` and `Drawers`
+    are imported, and the package has `Scans` at its own top level. They are
+    the package's classes: no manifests, on the first import and on every
+    later one."""
     repo, _, head = mini_repo(
         tmp_path / "data",
         {
-            "manifests/things.py": FROM_A_KIT,
+            "manifests/things.py": FROM_A_KIT.format(names=names),
             "things/a.yaml": "n: 1\n",
             "parts/b.yaml": "n: 2\n",
             "archive/c.yaml": "n: 3\n",
+            "drawers/d.yaml": "n: 4\n",
+            "scans/e.yaml": "n: 5\n",
         },
     )
+    bare = pygit2.clone_repository(repo.path, str(tmp_path / "bare.git"), bare=True)
 
-    for _ in range(2):
+    for each in (repo, repo, bare):
         assert [
             lm.qualname
-            for lm in load_manifests(repo, head)
+            for lm in load_manifests(each, head)
         ] == ["things.Things", "things.Parts"]
 
     assert {
@@ -449,7 +628,479 @@ def test_a_class_made_by_an_installed_factory_is_a_manifest(
         for key, node in materialize(repo, head).nodes.items()
     } == {"things/a.yaml": ["Thing"], "parts/b.yaml": ["Part"]}
 
-    del sys.modules["rules_kit"]
+
+NAMED_BY_A_KIT = '''\
+from rules_kit import folder_of, kept_folder_of
+
+Things = folder_of(__name__, "Thing", "things/")
+Parts = kept_folder_of(__name__, "Part", "parts/")
+'''
+
+
+def test_a_class_with_the_name_of_its_manifest_module_is_a_manifest(
+    tmp_path,
+    rules_kit,
+):
+    """The package keeps the module's name from the first compile on. It writes
+    the name on `Things`, which it makes in each compile, and on `Parts`, which
+    it makes once."""
+    repo, _, head = mini_repo(tmp_path / "data", {"manifests/things.py": NAMED_BY_A_KIT})
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["things.Things", "things.Parts"]
+
+
+WITH_MODULES_OF_ITS_OWN = '''\
+import importlib
+import sys
+import types
+
+from rules_kit import folder, kept_folder
+
+this = importlib.import_module(__name__)
+sys.modules["shared_rules"] = this
+
+for label in ("Thing", "Part"):
+    setattr(this, label + "s", folder(label, label.lower() + "s/"))
+
+made = types.ModuleType("made")
+made.Tools = kept_folder("Tool", "tools/")
+Tools = made.Tools
+'''
+
+
+def test_the_classes_in_a_module_that_was_not_imported_are_manifests(
+    tmp_path,
+    rules_kit,
+):
+    """The manifest module binds itself, to name classes in a loop, and a
+    module that it made. It also gives itself a second name."""
+    repo, _, head = mini_repo(tmp_path / "data", {"manifests/things.py": WITH_MODULES_OF_ITS_OWN})
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["things.Things", "things.Parts", "things.Tools"]
+
+
+PARTLY_THERE = '''\
+from graphstage import NodeManifest
+
+__all__ = ["Folder", "Archive", "Remote"]
+
+
+class Folder(NodeManifest):
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+
+
+KEPT = {"Archive": type("Kept", (Folder,), {"label": "Archive"})}
+
+
+def __getattr__(name):
+    if name == "Remote":
+        raise ImportError("Remote needs another package")
+
+    if name in KEPT:
+        return KEPT[name]
+
+    raise AttributeError(name)
+'''
+
+WITH_WHAT_IS_THERE = '''\
+try:
+    from partly_there import {names}
+except ImportError:
+    pass
+
+
+class Things(Folder):
+    label = "Thing"
+'''
+
+
+@pytest.mark.parametrize("names", ["*", "Folder, Archive, Remote"])
+def test_an_import_binds_the_names_before_one_that_fails(
+    tmp_path,
+    monkeypatch,
+    names,
+):
+    """Python reads and binds one name after the other. The loader reads them
+    too, and does so once the module has run."""
+    (tmp_path / "installed").mkdir()
+    (tmp_path / "installed" / "partly_there.py").write_text(PARTLY_THERE)
+    monkeypatch.syspath_prepend(str(tmp_path / "installed"))
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": WITH_WHAT_IS_THERE.format(names=names)},
+    )
+    bare = pygit2.clone_repository(repo.path, str(tmp_path / "bare.git"), bare=True)
+    (things,) = load_manifests(bare, head)
+    sys.modules.pop("partly_there")
+
+    assert things.qualname == "things.Things"
+
+
+UNSETTLED = '''\
+class Settings:
+    """Reads its file when it is first asked for anything."""
+
+    def __getattribute__(self, name):
+        raise RuntimeError("no settings file")
+
+
+settings = Settings()
+'''
+
+WITH_SETTINGS = '''\
+from rules_kit import Folder
+
+try:
+    from unsettled import settings
+
+    where = settings.FOLDER
+except RuntimeError:
+    where = "things/"
+
+
+class Things(Folder):
+    label = "Thing"
+    prefix = where
+'''
+
+
+def test_a_manifest_can_import_an_object_that_fails_when_asked(
+    tmp_path,
+    rules_kit,
+    monkeypatch,
+):
+    """`isinstance` asks an object for its class. In a bare repository the
+    import succeeds, and the object stays bound in the module."""
+    (tmp_path / "installed" / "unsettled.py").write_text(UNSETTLED)
+    repo, _, head = mini_repo(tmp_path / "data", {"manifests/things.py": WITH_SETTINGS})
+    bare = pygit2.clone_repository(repo.path, str(tmp_path / "bare.git"), bare=True)
+
+    for each in (repo, bare):
+        (things,) = load_manifests(each, head)
+
+        assert things.qualname == "things.Things"
+
+    sys.modules.pop("unsettled")
+
+
+WITH_A_COPY = '''\
+import copy
+
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+
+
+Parts = type("Parts", (NodeManifest,), {**copy.deepcopy(dict(vars(Things))), "label": "Part"})
+'''
+
+
+def test_a_copy_of_the_name_of_a_manifest_module_is_a_plain_string(tmp_path):
+    """A class with a copy of the name is a manifest like any other. A log
+    server that has no graphstage can read the name of a manifest's logger."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": WITH_A_COPY})
+    things, parts = load_manifests(repo, head)
+    name = type(things.manifest).__module__
+
+    assert (things.label, parts.label) == ("Thing", "Part")
+    assert name == "graphstage_manifests.things"
+    assert type(pickle.loads(pickle.dumps(name))) is str
+    assert b"graphstage.loader" not in pickle.dumps(name)
+
+
+WITH_A_READY_CLASS = '''\
+{imports}
+from rules_kit import Folder
+
+
+class Tools(Folder):
+    label = "Tool"
+    prefix = "tools/"
+'''
+
+
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "from kits.ready import Things",
+        "from kits import ready; Things = ready.Things",
+        "import kits.ready; Things = kits.ready.Things",
+        "import kits.ready as ready; Things = ready.Things",
+    ],
+)
+def test_a_class_of_an_imported_module_is_no_manifest(
+    tmp_path,
+    rules_kit,
+    imports,
+):
+    """A function of another package made `Things`, so only the import leads to
+    the module that has it."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/tools.py": WITH_A_READY_CLASS.format(imports=imports)},
+    )
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["tools.Tools"]
+
+
+FROM_A_NAMESAKE = '''\
+from graphstage_manifests_kit import folder_by_type
+
+Things = folder_by_type("Thing", "things/")
+'''
+
+
+def test_a_package_can_have_a_name_like_that_of_a_manifest_module(
+    tmp_path,
+    rules_kit,
+):
+    """Manifests run in modules of `graphstage_manifests`. The class names the
+    module of the function as its own, and that has no `Thing`."""
+    repo, _, head = mini_repo(tmp_path / "data", {"manifests/things.py": FROM_A_NAMESAKE})
+    (things,) = load_manifests(repo, head)
+
+    assert things.label == "Thing"
+
+
+THROUGH_IMPORTLIB = '''\
+import importlib
+
+kit = importlib.import_module("rules_kit")
+Archive = kit.Archive
+Boxes = kit.Archive.Box
+Scans = kit.Scans
+Things = kit.kept_folder("Thing", "things/")
+
+
+class Parts(kit.Folder):
+    label = "Part"
+    prefix = "parts/"
+'''
+
+
+def test_the_first_compile_finds_the_manifests_that_later_ones_find(
+    tmp_path,
+    rules_kit,
+):
+    """The first compile imports the package and has it make `Things`. Later
+    ones find the class there, and in a package that another manifest module
+    imports. A plan compiles the manifests twice, so it deleted the nodes of a
+    class that counted the first time only."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/things.py": THROUGH_IMPORTLIB,
+            "manifests/tools.py": WITH_A_READY_CLASS.format(imports="from kits.ready import Things"),
+        },
+    )
+
+    for _ in range(2):
+        assert [
+            lm.qualname
+            for lm in load_manifests(repo, head)
+        ] == ["things.Things", "things.Parts", "tools.Tools"]
+
+
+KEPT_BY_A_KIT = '''\
+from graphstage import NodeManifest
+from rules_kit import {keep}
+
+
+@{keep}
+class Things(NodeManifest):
+    label = "{label}"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "keep, refused",
+    [
+        ("first_of_its_name", "named Things without a module-level name"),
+        ("first_extended", "Things extends a class that another compile"),
+    ],
+)
+def test_a_class_from_the_module_of_an_earlier_compile_is_no_manifest(
+    tmp_path,
+    rules_kit,
+    keep,
+    refused,
+):
+    """The decorator gives the class of the first commit again, or a subclass
+    of it, with the label that the second commit changes."""
+    repo, first, second = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": KEPT_BY_A_KIT.format(keep=keep, label="New")},
+        parent_files={"manifests/things.py": KEPT_BY_A_KIT.format(keep=keep, label="Old")},
+    )
+    (things,) = load_manifests(repo, first)
+
+    assert things.label == "Old"
+
+    with pytest.raises(ManifestLoadError, match=refused):
+        load_manifests(repo, second)
+
+
+ON_A_KEPT_BASE = '''\
+from graphstage import NodeManifest
+from rules_kit import extended, first_of_its_name
+
+
+class Records(NodeManifest):
+    label = "Record"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+
+
+Things = extended(first_of_its_name(Records), "Thing")
+'''
+
+
+def test_a_new_class_on_the_base_of_an_earlier_compile_is_refused(
+    tmp_path,
+    rules_kit,
+):
+    """The package keeps the first `Records` and makes `Things` from it in
+    each compile. Dropped without a word, the label would leave the graph."""
+    repo, _, head = mini_repo(tmp_path / "data", {"manifests/things.py": ON_A_KEPT_BASE})
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["things.Records", "things.Things"]
+
+    with pytest.raises(ManifestLoadError, match="Things extends a class that another compile"):
+        load_manifests(repo, head)
+
+
+LEFT_BY_A_LOOP = '''\
+from rules_kit import Folder
+
+
+class {name}(Folder):
+    label = "Thing"
+    prefix = "things/"
+
+
+for kind in sorted(Folder.__subclasses__(), key=lambda cls: cls.__name__):
+    kind.on_delete = "cascade"
+'''
+
+
+def test_a_class_of_an_earlier_compile_that_a_loop_leaves_behind_is_no_manifest(
+    tmp_path,
+    rules_kit,
+):
+    """Python lists the classes of both commits while a plan holds the first,
+    and the loop ends on the one of the first commit."""
+    repo, first, second = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": LEFT_BY_A_LOOP.format(name="Things")},
+        parent_files={"manifests/things.py": LEFT_BY_A_LOOP.format(name="Zones")},
+    )
+    held = load_manifests(repo, first)
+
+    assert [
+        lm.qualname
+        for lm in held + load_manifests(repo, second)
+    ] == ["things.Zones", "things.Things"]
+
+
+FROM_ANOTHER_MANIFEST = '''\
+from rules_kit import FIRST, extended
+
+Parts = FIRST["Things"]
+Tools = extended(Parts, "Tool")
+'''
+
+
+def test_a_class_of_another_manifest_module_is_no_manifest_of_this_one(
+    tmp_path,
+    rules_kit,
+):
+    """The package hands `Things` from one manifest module to the other, and
+    makes a subclass of it there."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/things.py": KEPT_BY_A_KIT.format(keep="first_of_its_name", label="Thing"),
+            "manifests/tools.py": FROM_ANOTHER_MANIFEST,
+        },
+    )
+
+    assert [
+        lm.qualname
+        for lm in load_manifests(repo, head)
+    ] == ["things.Things", "tools.Tools"]
+
+
+MADE_BY_A_CALL = '''\
+import dataclasses
+
+from graphstage import NodeManifest
+
+
+class Sealed(type):
+    def __setattr__(cls, name, value):
+        raise AttributeError("sealed")
+
+
+class Boxes(NodeManifest, metaclass=Sealed):
+    label = "Box"
+
+
+class Folder(NodeManifest):
+    def __init_subclass__(cls):
+        cls.label = cls.__name__.rstrip("s")
+
+    def matches(self, ctx):
+        return ctx.path.startswith(type(self).__name__.lower() + "/")
+
+
+Things = type("Things", (Folder,), {})
+Parts = dataclasses.make_dataclass("Parts", [], bases=(Folder,))
+
+# The code that makes this one is in no module, so the class names none.
+nowhere = {"NodeManifest": NodeManifest}
+exec('Tools = type("Tools", (NodeManifest,), {"label": "Tool"})', nowhere)
+Tools = nowhere["Tools"]
+del Folder
+'''
+
+
+def test_a_class_is_a_manifest_however_it_is_made(tmp_path):
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": MADE_BY_A_CALL})
+
+    assert [
+        (lm.qualname, lm.label)
+        for lm in load_manifests(repo, head)
+    ] == [
+        ("things.Boxes", "Box"),
+        ("things.Things", "Thing"),
+        ("things.Parts", "Part"),
+        ("things.Tools", "Tool"),
+    ]
 
 
 MUTE = '''\
@@ -973,3 +1624,179 @@ def test_annotations_in_a_manifest_are_objects_as_in_any_module(tmp_path):
     repo, _, head = mini_repo(tmp_path, {"manifests/things.py": ANNOTATED, "things/a.yaml": "id: a\n"})
 
     assert materialize(repo, head).nodes["things/a.yaml"].labels == {"Thing"}
+
+
+def test_the_manifests_of_one_compile_do_not_keep_those_of_an_earlier_one(
+    tmp_path,
+):
+    """A process that compiles a long history would otherwise hold the
+    classes of every commit, and slow down with each one."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": ANNOTATED})
+    earlier = weakref.ref(type(load_manifests(repo, head)[0].manifest))
+    later = load_manifests(repo, head)
+
+    gc.collect()
+
+    assert len(later) == 1
+    assert earlier() is None
+
+
+def test_a_new_working_directory_for_each_compile_does_not_grow_the_loader():
+    """A service can clone every commit into a folder of its own. The loader
+    notes for each folder which modules are outside it."""
+    for number in range(2_000):
+        loader._under_the_checkout("/packages/rules.py", Path(f"/jobs/{number}"))
+
+    assert loader._under_the_checkout.cache_info().currsize < 2_000
+
+    loader._under_the_checkout.cache_clear()
+
+
+def test_a_failed_compile_does_not_keep_the_manifests_of_an_earlier_one(
+    tmp_path,
+):
+    """The error that a caller holds leads to all that the module made."""
+    repo, good, broken = mini_repo(
+        tmp_path,
+        {"manifests/things.py": ANNOTATED + "\nraise RuntimeError\n"},
+        parent_files={"manifests/things.py": ANNOTATED},
+    )
+    earlier = weakref.ref(type(load_manifests(repo, good)[0].manifest))
+
+    with pytest.raises(ManifestLoadError) as failed:
+        load_manifests(repo, broken)
+
+    gc.collect()
+
+    assert "RuntimeError" in str(failed.value)
+    assert earlier() is None
+
+
+IN_STEP = '''\
+import sys
+
+from graphstage import NodeManifest
+from meeting import everyone
+
+everyone.wait(timeout=10)
+
+if vars(sys.modules[__name__]) is not globals():
+    raise RuntimeError("another module is here under this name")
+
+
+class Kind:
+    pass
+
+
+class Things(NodeManifest):
+    label = {label}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "label, outcome",
+    [
+        ('__name__.removeprefix("graphstage_manifests.")', "things"),
+        ("Kind", "got <class 'graphstage_manifests.things.Kind'> ("),
+    ],
+    ids=["a label from the module's name", "an error that names the module"],
+)
+def test_threads_that_run_the_same_module_at_once_do_not_disturb_each_other(
+    tmp_path,
+    monkeypatch,
+    label,
+    outcome,
+):
+    """A module is in `sys.modules` while it runs, and `dataclasses` looks
+    there for the module of a class. With the module of another thread in its
+    place, a valid manifest was refused."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": IN_STEP.format(label=label)})
+    meeting = types.ModuleType("meeting")
+    meeting.everyone = threading.Barrier(4)
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+
+    def load(path: str) -> str:
+        try:
+            (things,) = load_manifests(pygit2.Repository(path), head)
+        except ManifestLoadError as error:
+            return str(error)
+
+        return things.label
+
+    with ThreadPoolExecutor(4) as threads:
+        (result,) = set(threads.map(load, [repo.path] * 4))
+
+    assert outcome in result
+    assert not any(
+        name.startswith("graphstage_manifests")
+        for name in sys.modules
+    )
+
+
+WITH_A_THREAD_OF_ITS_OWN = '''\
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from graphstage import NodeManifest
+
+
+def settings():
+    @dataclass
+    class Settings:
+        label: str = "Thing"
+
+    return Settings()
+
+
+with ThreadPoolExecutor(1) as threads:
+    label_of_things = threads.submit(settings).result().label
+
+
+class Things(NodeManifest):
+    label = label_of_things
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+'''
+
+
+def test_a_thread_that_a_manifest_starts_finds_the_module(tmp_path):
+    """`dataclasses` looks for it under the class's `__module__`."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": WITH_A_THREAD_OF_ITS_OWN})
+    (things,) = load_manifests(repo, head)
+
+    assert things.label == "Thing"
+
+
+def test_a_module_that_stayed_behind_is_in_the_way_of_no_later_compile(
+    tmp_path,
+    monkeypatch,
+):
+    """A time limit can end a compile before it has removed its module, and a
+    copy of `sys.modules` can bring one back."""
+    copied = "\nimport sys\n\nimport meeting\n\nmeeting.loaded = dict(sys.modules)\n"
+    repo, _, head = mini_repo(tmp_path, {"manifests/things.py": WITH_A_THREAD_OF_ITS_OWN + copied})
+    meeting = types.ModuleType("meeting")
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+    load_manifests(repo, head)
+    (left,) = set(meeting.loaded) - set(sys.modules)
+    monkeypatch.setitem(sys.modules, left, meeting.loaded[left])
+    (things,) = load_manifests(repo, head)
+
+    assert things.label == "Thing"
+
+
+def test_a_copy_of_the_loaded_modules_keeps_those_of_every_thread():
+    name = loader._RunName("graphstage_manifests.things")
+    here = loader._ThreadKey(name)
+
+    with ThreadPoolExecutor(1) as threads:
+        there = threads.submit(loader._ThreadKey, name).result()
+
+    assert len({here, there}) == 2
+    assert len({there, here}) == 2

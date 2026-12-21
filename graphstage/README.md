@@ -91,16 +91,93 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 
 | Part | Behaviour |
 |---|---|
-| Ledger | One node, `(:_StagingMeta {singleton: true, applied_ref})`, holds the commit the graph reflects. `apply_plan` write-locks it, compares `applied_ref` with the plan's `from_ref` and sets it to `to_ref`. A mismatch raises `StalePlanError` and nothing is written |
+| Ledger | One node, `(:_StagingMeta {singleton: true, applied_ref})`, holds the commit the graph reflects. `apply_plan` write-locks it, compares `applied_ref` with the plan's `from_ref` and sets it to `to_ref`. A mismatch raises `StalePlanError` and nothing is written. A ledger without `singleton`, from an earlier version, gets it and its constraint here |
 | Statements | `order_state_ops` sorts the ops into five phases (create nodes, set properties and labels, create edges, delete edges, delete nodes) and `emit_op` turns each into one statement. The statements are generated again from the plan's ops; the `statements` in `plan.json` are for review |
 | Addressing | Every managed node carries the label `_Staged` and its key in the property `_key` |
-| Other data | A property graphstage did not write survives updates. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError` |
-| Failure | A refused statement, a failed commit or a stop request rolls the transaction back, leaving the graph and the ledger as they were |
+| Other data | A property graphstage did not write survives each update that does not name it. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError`. Between two managed nodes, one with the type and direction of an edge in the plan is taken for that edge: creating the edge keeps it, and deleting the edge deletes it |
+| Failure | A refused statement, a refused commit or a stop request rolls the transaction back, leaving the graph and the ledger as they were. A connection lost during the commit leaves open whether the plan was applied, and the ledger says which |
 | Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction |
 
 ## Conventions in the code
 
 - Manifest code is a pure function of its `FileContext`: it reads the commit's tree and nothing else.
 - Serialized output is deterministic. Every collection is sorted before it is written, and two compiles of one range give the same bytes.
-- Compile errors are values. `compile_delta` returns them inside the changeset; `materialize`, which has no changeset to return, raises `CompileFailed` with the same errors.
-- Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text after `emit._safe` has checked them.
+- Compile errors are values. `compile_delta` returns them inside the changeset; `materialize`, which has no changeset to return, raises `CompileFailed` with them.
+- Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text.
+- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader and `emit_op` call it before they use an op.
+
+## Releases
+
+A release is a commit that carries the tag `v` plus its `__version__`, such as `v0.2.0`. Raise the version when a caller can observe a change: `pip` keeps an installed build until the version changes.
+
+To make a release:
+
+1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and list the changes here under the new version.
+2. Merge, then push the tag on the merge commit.
+
+### 0.2.0
+
+Every earlier commit has the version 0.1.0. The tables compare with 28eb41f, of 3 August 2026.
+
+| Compiling | 0.1.0 | 0.2.0 |
+|---|---|---|
+| `1`, `1.0` and `true`, or `0.0` and `-0.0`, as property values | Equal | Different. An edit from one to another is a `SetProps` |
+| `.json` files | Read as YAML, where `1e-05` is a string | Read as strict JSON |
+| A repeated field, a field name that is empty or holds a NUL, a blank id, an integer beyond 64 bits | Accepted | A compile error |
+| A file that breaks the rules for data files and that no manifest matches | A compile error if a predicate reads it, and a `UnicodeDecodeError` if it is not UTF-8 | Ignored |
+| A field with the path of a data file | An edge, if the path has only ASCII letters, digits, `.`, `_` and `-` and starts with neither `.` nor `-` | An edge |
+| `matches` | Can return any value | Must return `True` or `False` |
+| What `matches` writes into `ctx.data()` | Reaches the node | Is dropped |
+| A `label`, `identity`, `edges` or `on_delete` that `matches` sets on its manifest | Takes effect | Has no effect. Each is read once, when the manifest is loaded |
+| An exception in manifest code | Reaches the caller, if it comes from `matches` or the identity | A `MANIFEST_LOAD_ERROR` |
+| A manifest that imports a module of the repository | Reads it from the working directory, if Python finds it there | A `MANIFEST_LOAD_ERROR` |
+| `edges` that is no list or tuple, an `EdgeRule` without a field name, a manifest class without a module-level name of its own | Accepted | A `MANIFEST_LOAD_ERROR` |
+| An annotation in a manifest with a name that the manifest does not import | Accepted | A `MANIFEST_LOAD_ERROR` on Python 3.12 and 3.13 |
+| A dataclass in a manifest, or an empty `manifests/__init__.py` | A `MANIFEST_LOAD_ERROR` | Accepted |
+| A manifest class that a function of an installed package makes | Dropped, or a `MANIFEST_LOAD_ERROR` if the module has no other | A manifest of the module |
+| `REIDENTIFICATION_UNSUPPORTED` | For an edit of a declared identity | For a manifest edit that gives an existing file another key |
+| A label that depends on `ctx.exists()` or `ctx.children()` | Stays when only the other files change | Follows them |
+| `on_delete="block"` in a commit that also edits or moves the file that refers to the deleted one, or edits a manifest | Not applied | Applied |
+| Errors of a commit | All at once, except in a first load or when the commit edits a manifest | In the rounds of SPEC §3.4 |
+| Pending references in a plan | Those of files that the range changes or whose edges it changes, and none in a first load or when the commit edits a manifest | All |
+| Warnings | `REIDENTIFICATION`, unless the commit edits a manifest | `REIDENTIFICATION` for any commit, and `NO_MANIFESTS` |
+| Pending references and warnings beside an error of round 1 | Listed | Left out |
+
+| Plans and the library | 0.1.0 | 0.2.0 |
+|---|---|---|
+| `plan_from_json` and `op_from_dict` | Take a field of any type, and raise `KeyError`, `TypeError` or `ValueError` | Check every field, and raise `PlanFormatError`, a `ValueError` |
+| `plan_to_json` | Writes any op and any ref | Raises `PlanFormatError` for an op that breaks the rules of SPEC §4, and for a ref that is not a full commit id |
+| `emit_op` | Refuses an empty name | Raises `EmitError` for an op that breaks those rules |
+| A list or a tuple as a property value of a `NodeRecord`, `CreateNode` or `SetProps` | The caller's own object | A copy, which is a list |
+| One string as the `labels` of a `NodeRecord` or a `CreateNode`, or as the `unset` of a `SetProps` | Each letter becomes a name | `TypeError` |
+| A tuple or a generator as the `changeset` of a `Plan` | Kept as it is | Becomes a list |
+| An item of a changeset that is no op | Dropped | `TypeError` |
+| `LoadedManifest` | Holds `dataset`, `qualname` and `manifest` | Also holds what the manifest declares, and its constructor requires it: `label`, `identity`, `identified_by`, `edges` and `on_delete` |
+| A label or a relationship type that is a member of a `(str, Enum)` class | Written into the Cypher text by its name, except in a `CreateNode` | Written by its value |
+| The statements for a `SetProps` | A `SET`, and a `REMOVE` for the removed properties | One `SET`, with the removed properties as nulls in `$set` |
+| `FileContext.data()` of a file that breaks the rules for data files | Raises `DataFileError` | Returns the values as parsed, or `{}` for text that is no mapping |
+| `compile_delta` with a previous state that lacks the node of a file | `ValueError` | `StateMismatchError`, a `ValueError` |
+| A ref that names no commit | A `KeyError` or `ValueError` from pygit2 | `UnknownRefError` |
+| `IDENTIFIER_RE` and `PATH_REF_RE` | Anchored with `^` and `$` | Anchored with `\A` and `\Z`. `PATH_REF_RE` takes a path with any characters, and `manifest.is_path_reference` also refuses the segments `.` and `..` |
+| `graphstage.cli` | The command line | Now `graphstage.__main__` |
+| `gitio.read_blob`, `gitio.tree_paths` and `gitio.DATA_FILE_RE` | Read a file, list every path of a tree, and match the path of a data file | Gone. `TreeView.read` reads a file, and `TreeView.data_paths` lists the data files |
+| pygit2 | 1.18 or newer | 1.20 or newer, which reads a diff with a file name that is not UTF-8 |
+| `gse` on an error | A traceback, or a message with exit status 1 or 2 | A message with exit status 2 |
+| Ctrl-C during a `gse apply` | A traceback | A message with exit status 130 |
+| What `gse` prints | `[target absent]` after a pending reference, and `cold start applied` after a first load | `[unresolved]`, and `cold start applied: 2 node(s), 1 edge(s)` after the pending references and the warnings |
+
+| Database | 0.1.0 | 0.2.0 |
+|---|---|---|
+| The ledger node | Holds `applied_ref` | Also holds `singleton: true`, under a uniqueness constraint. The next apply adds both to an older database, unless its user may not create constraints |
+| `apply_plan` without a ledger | `StalePlanError` | `LedgerError` |
+| A plan with a ref that is not a full commit id | The ref is compared with the ledger, or written to it, as it stands | `LedgerError` |
+| Two applies at once from the same commit | Both go through | The second raises `StalePlanError` |
+| A statement that the database refuses | The driver's exception | `ApplyError` |
+| `init_ledger` on a database that has managed nodes and no ledger | Adds to them | `LedgerError` |
+| An address with no host, or with a scheme such as `http` | Goes to the driver | `resolve_settings` raises `ValueError` |
+
+New in `graphstage.__all__`: `ApplyError`, `ApplyInterrupted`, `MissingObjectError`, `PlanFormatError`, `StateMismatchError`, `UnknownRefError`, `Value`, `describe_annotation`, `describe_op`, `render_cold_start` and `same_scalar`.
+
+New in `graphstage.db`: `cold_start`, and the argument `stopped` of `apply_plan` and `init_ledger`.
+
+A database loaded by 0.1.0 can differ from the graph that 0.2.0 gives for the same commit. A plan leaves the difference in place, and the check script in step 3 of [AGENTS.md](../AGENTS.md) reports it. A data repository with older copies of the script and of `AGENTS.md` needs both replaced. To remove the difference, rebuild the database as in step 11. If 0.2.0 refuses the commit, no plan can start from it: correct the files in a new commit before the rebuild.

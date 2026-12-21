@@ -6,7 +6,8 @@ loaded from one commit must equal a database brought there plan by plan,
 compared with tests/support/graph_snapshot.snapshot(). The other tests cover
 the ledger (a stale plan is refused, a plan with an error is refused before
 anything is written), Ctrl-C, and data of other origin (a foreign property
-survives, a foreign relationship stops the delete of its node).
+survives, a foreign relationship stops the delete of its node, and one like a
+planned edge is taken for it).
 
 WARNING: these tests WIPE the configured database. Point .env at an empty
 instance kept for them, such as the one the compose file provides.
@@ -21,7 +22,9 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -32,19 +35,30 @@ from graphstage import (
     CompileFailed,
     CreateNode,
     DeleteNode,
+    EmitError,
     LedgerError,
     Plan,
     PlanUnappliable,
+    RemoveLabel,
+    SetProps,
     Snapshot,
     StalePlanError,
     build_plan,
     emit,
     materialize,
     order_state_ops,
+    plan_from_json,
     plan_to_json,
 )
 from graphstage.__main__ import main
-from graphstage.db import CONSTRAINTS, apply_plan, cold_start, init_ledger
+from graphstage.db import (
+    CONSTRAINTS,
+    _change_schema,
+    _create_constraint,
+    apply_plan,
+    cold_start,
+    init_ledger,
+)
 from tests.support.compiler_harness import PARENT, mini_repo
 from tests.support.fixture_repo import MAIN_LABELS
 from tests.support.graph_snapshot import GraphSnapshot, _canon, _node_key, snapshot
@@ -228,8 +242,8 @@ def test_two_cold_starts_at_once_leave_one_ledger(db, fixture_repo):
     waiting = threading.Thread(target=second_init)
 
     with db.session() as session:
-        for constraint in CONSTRAINTS:
-            session.run(constraint).consume()
+        for name in CONSTRAINTS:
+            _create_constraint(session, name)
 
         with session.begin_transaction() as first:
             first.run(
@@ -269,6 +283,72 @@ def test_two_ledger_nodes_are_reported_as_such(db, fixture_repo):
         apply_plan(db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
 
     assert "has 2 (:_StagingMeta) ledger nodes" in str(refused.value)
+    assert snapshot(db) == before
+
+
+@pytest.mark.parametrize(
+    "applied_ref, state",
+    [
+        (None, "has no applied_ref"),
+        ("", "has no applied_ref"),
+        ("main", "is at 'main', which is not a full commit id"),
+        ("1234567", "is at '1234567', which is not a full commit id"),
+        (1234567, "is at 1234567, which is not a full commit id"),
+    ],
+)
+def test_a_ledger_at_no_full_commit_id_is_reported_as_such(
+    db,
+    fixture_repo,
+    applied_ref,
+    state,
+):
+    """No plan starts from such a ledger and no cold start replaces it, so the
+    message has to give the repair."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+
+    with db.session() as session:
+        session.run("MATCH (m:_StagingMeta) SET m.applied_ref = $ref", ref=applied_ref).consume()
+
+    before = snapshot(db)
+
+    for attempt in (
+        lambda: apply_plan(db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))),
+        lambda: init_ledger(db, repo, sha(fixture_repo, "A0")),
+    ):
+        with pytest.raises(LedgerError) as refused:
+            attempt()
+
+        assert f"ledger {state}, so no plan can start from it" in str(refused.value)
+        assert "set applied_ref to the full id of the commit" in str(refused.value)
+        assert "or delete the graph and its ledger and load it again" in str(refused.value)
+
+    assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("to_ref", [None, "", "main", "1" * 7])
+def test_the_ledger_takes_no_ref_that_is_not_a_commit_id(
+    db,
+    fixture_repo,
+    to_ref,
+):
+    """`gse plan` gives a commit by its full id, so no plan of its would start
+    where such a ledger stands."""
+    empty = snapshot(db)
+    node = CreateNode("a", frozenset({"Thing"}), {})
+
+    with pytest.raises(LedgerError, match="the ledger holds a full commit id"):
+        cold_start(db, Plan(None, to_ref, [node]))
+
+    assert snapshot(db) == empty
+
+    started_at = sha(fixture_repo, "A0")
+    init_ledger(db, fixture_repo.repo, started_at)
+    before = snapshot(db)
+
+    with pytest.raises(LedgerError, match="the ledger holds a full commit id"):
+        apply_plan(db, Plan(started_at, to_ref, [node]))
+
     assert snapshot(db) == before
 
 
@@ -373,6 +453,30 @@ def test_foreign_edges_block_managed_deletes_loudly(db, fixture_repo):
     assert snapshot(db) == before  # rollback: graph AND ledger unmoved
 
 
+def test_a_foreign_edge_like_a_planned_one_is_taken_for_it(db, fixture_repo):
+    """Managed edges carry no mark. C4 points carol's `mentor` at bob and away
+    from alicia. CreateEdge keeps the relationship another writer had made to
+    bob, with its property, and DeleteEdge deletes both relationships to
+    alicia."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "C3"))
+
+    with db.session() as session:
+        session.run(
+            "MATCH (c:_Staged {_key: 'carol'}), (m:_Staged) WHERE m._key IN ['alicia', 'bob'] "
+            "CREATE (c)-[:MENTOR {by: 'annotator'}]->(m)"
+        ).consume()
+
+    apply_plan(db, build_plan(repo, sha(fixture_repo, "C3"), sha(fixture_repo, "C4")))
+
+    with db.session() as session:
+        mentors = session.run(
+            "MATCH (:_Staged {_key: 'carol'})-[r:MENTOR]->(m) RETURN m._key AS key, r.by AS by"
+        ).values()
+
+    assert mentors == [["bob", "annotator"]]
+
+
 def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):
     """A constraint someone else put on the graph refuses one create. The
     error names the plan line, and nothing of the plan stays."""
@@ -436,6 +540,58 @@ def test_a_type_change_reaches_the_database(db, tmp_path):
         row = session.run("MATCH (n:_Staged {_key: 'a'}) RETURN n.flag AS flag, n.count AS count").single()
 
     assert type(row["flag"]) is int and type(row["count"]) is float
+
+
+@pytest.mark.parametrize(
+    "value",
+    [["x", "y"], [1, 2], [0.5, -0.0], [True, False], [], 2**63 - 1, -0.0, "", "a\x00b"],
+    ids=repr,
+)
+def test_a_value_that_a_plan_may_hold_is_stored_as_it_is(db, value):
+    """Through a plan file, into a created node and into an updated one."""
+    thing = frozenset({"Thing"})
+    plans = [
+        Plan(None, "1" * 40, [CreateNode("a", thing, {"v": value}), CreateNode("b", thing, {"v": 0})]),
+        Plan("1" * 40, "2" * 40, [SetProps("b", {"v": value}, ())]),
+    ]
+    start, update = (
+        plan_from_json(plan_to_json(plan))
+        for plan in plans
+    )
+
+    cold_start(db, start)
+    apply_plan(db, update)
+
+    with db.session() as session:
+        stored = session.run("MATCH (n:_Staged) RETURN collect(n.v) AS stored").single()["stored"]
+
+    assert list(map(repr, stored)) == [repr(value)] * 2
+
+
+@pytest.mark.parametrize("old, new", [(0.0, -0.0), (-0.0, 0.0)])
+def test_a_change_of_sign_on_a_zero_reaches_the_database(db, old, new):
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": old})]))
+    apply_plan(db, Plan("1" * 40, "2" * 40, [SetProps("a", {"v": new}, ())]))
+
+    with db.session() as session:
+        stored = session.run("MATCH (n:_Staged) RETURN n.v AS v").single()["v"]
+
+    assert repr(stored) == repr(new)
+
+
+@pytest.mark.parametrize(
+    "op",
+    [SetProps("a", {}, ("_key",)), SetProps("a", {"_key": "b"}, ()), RemoveLabel("a", "_Staged")],
+    ids=repr,
+)
+def test_an_op_that_would_unmanage_a_node_stops_the_apply(db, op):
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": 1})]))
+    before = snapshot(db)
+
+    with pytest.raises(EmitError, match="is reserved for graphstage"):
+        apply_plan(db, Plan("1" * 40, "2" * 40, [CreateNode("c", frozenset(), {}), op]))
+
+    assert snapshot(db) == before
 
 
 @pytest.mark.parametrize(
@@ -721,16 +877,15 @@ def test_cli_apply_waiting_for_the_ledger_quits_on_a_second_ctrl_c(
 
 # --- what a cold start sets up and refuses ------------------------------------
 
-OURS = ("graphstage_staged_key", "graphstage_one_ledger")
-
 
 @pytest.fixture()
 def new_db(db):
     """The database as a new one is: no nodes and none of our constraints.
     The wipe between tests removes nodes and leaves constraints behind."""
     with db.session() as session:
-        for name in OURS:
+        for name in CONSTRAINTS:
             session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
 
     return db
 
@@ -763,6 +918,362 @@ def test_a_cold_start_creates_both_constraints(new_db, fixture_repo):
     }
 
 
+def test_the_constraints_are_created_outside_a_transaction_function(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """With version 6.4 of the driver, a statement that is refused inside one
+    can leave another thread of the caller waiting for good."""
+    import neo4j
+
+    monkeypatch.delattr(neo4j.Session, "execute_write")
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+def test_a_schema_statement_is_sent_again_after_a_deadlock_only(monkeypatch):
+    """Neo4j ends one of two sessions that wait for each other."""
+    from neo4j.exceptions import ClientError, TransientError
+
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    session = MagicMock()
+    session.run.side_effect = [TransientError(), TransientError(), MagicMock()]
+    _change_schema(session, "DROP INDEX things IF EXISTS")
+
+    assert session.run.call_count == 3
+
+    session.run.side_effect = ClientError()
+
+    with pytest.raises(ClientError):
+        _change_schema(session, "DROP INDEX things IF EXISTS")
+
+    assert session.run.call_count == 4
+
+
+def test_the_first_load_of_a_server_logs_no_warning(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    caplog,
+):
+    """A server warns of a property that it has never stored. This one has
+    stored `applied_ref`, so the load writes another name."""
+    import neo4j
+
+    run = neo4j.Transaction.run
+    unknown = f"ref_{uuid.uuid4().hex}"
+
+    def run_with_the_other_name(tx, query, *args):
+        return run(tx, query.replace("applied_ref", unknown), *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_with_the_other_name)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    with new_db.session() as session:
+        ledger = session.run("MATCH (m:_StagingMeta) RETURN properties(m) AS held").single()["held"]
+
+    assert ledger == {"singleton": True, unknown: sha(fixture_repo, "A1")}
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.startswith("neo4j")
+    ] == []
+
+
+@pytest.mark.parametrize(
+    "name, place",
+    [
+        ("graphstage_staged_key", "(n:_Staged) ON (n._key)"),
+        ("graphstage_one_ledger", "(m:_StagingMeta) ON (m.singleton)"),
+    ],
+)
+def test_a_first_load_replaces_the_index_of_an_interrupted_one(
+    new_db,
+    fixture_repo,
+    name,
+    place,
+):
+    """Neo4j builds the index of a constraint first, and can keep it when the
+    client goes away. It refuses the constraint while that index is there."""
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR {place}").consume()
+
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+def test_a_first_load_leaves_an_index_that_another_load_has_replaced(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """The other load is faster by one statement. Neo4j refuses to drop the
+    index of a constraint."""
+    import neo4j
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+    replaced = []
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    def run_after_the_other_load(session, query, *args):
+        if query.startswith("DROP INDEX"):
+            with new_db.session() as other:
+                run(other, query).consume()
+                run(other, f"CREATE CONSTRAINT {name} {CONSTRAINTS[name]}").consume()
+
+            replaced.append(name)
+
+        return run(session, query, *args)
+
+    monkeypatch.setattr(neo4j.Session, "run", run_after_the_other_load)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert replaced == [name]
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+def twice_at_once(call) -> list[str]:
+    """The outcomes of two calls that start at the same moment, sorted: the
+    name of the exception, or "done"."""
+    start = threading.Barrier(2)
+    outcomes = []
+
+    def run() -> None:
+        start.wait()
+
+        try:
+            call()
+            outcomes.append("done")
+        except BaseException as exc:
+            outcomes.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=run), threading.Thread(target=run)]
+
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join(timeout=60)
+
+    return sorted(outcomes)
+
+
+def test_one_of_two_first_loads_at_once_is_told_of_the_other(
+    new_db,
+    fixture_repo,
+):
+    """Two sessions that create the same constraint deadlock in Neo4j."""
+
+    def load() -> None:
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+    assert twice_at_once(load) == ["LedgerError", "done"]
+    assert snapshot(new_db) == expected_db(
+        materialize(fixture_repo.repo, sha(fixture_repo, "A3")),
+        sha(fixture_repo, "A3"),
+    )
+
+
+def test_a_load_that_ends_while_another_looks_is_known_by_its_ledger(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """The second load reads the database twice, and the first one runs from
+    start to end in between. The refusal must not advise to delete its nodes."""
+    import neo4j
+
+    run = neo4j.Transaction.run
+    reads = []
+
+    def run_after_the_other_load(tx, query, *args):
+        reads.append(query)
+
+        if len(reads) == 2:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+        return run(tx, query, *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_after_the_other_load)
+
+    with pytest.raises(LedgerError, match="a \\(:_StagingMeta\\) ledger already exists"):
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A3"))
+
+
+# --- a database that an earlier version started -----------------------------------
+
+
+@pytest.fixture()
+def older_db(new_db, fixture_repo):
+    """A0 loaded as graphstage did before the ledger had a constraint."""
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A0"))
+
+    with new_db.session() as session:
+        session.run("MATCH (m:_StagingMeta) REMOVE m.singleton").consume()
+        session.run("DROP CONSTRAINT graphstage_one_ledger").consume()
+
+    return new_db
+
+
+def constraints(driver) -> set[str]:
+    with driver.session() as session:
+        return set(session.run("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names").single()["names"])
+
+
+def test_an_apply_holds_an_older_ledger_to_one_node(older_db, fixture_repo):
+    import neo4j
+
+    repo = fixture_repo.repo
+    apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A1")),
+        sha(fixture_repo, "A1"),
+    )
+
+    with older_db.session() as session, pytest.raises(neo4j.exceptions.ConstraintError):
+        session.run("CREATE (:_StagingMeta {singleton: true})").consume()
+
+
+@pytest.mark.parametrize(
+    "ledgers, start, refusal",
+    [
+        (1, "A1", StalePlanError),
+        (2, "A0", LedgerError),
+    ],
+)
+def test_a_refused_apply_leaves_an_older_ledger_as_it_was(
+    older_db,
+    fixture_repo,
+    ledgers,
+    start,
+    refusal,
+):
+    if ledgers == 2:
+        with older_db.session() as session:
+            session.run(
+                "CREATE (:_StagingMeta {applied_ref: $ref})",
+                ref=sha(fixture_repo, "A0"),
+            ).consume()
+
+    before = snapshot(older_db)
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, start), sha(fixture_repo, "A2"))
+
+    with pytest.raises(refusal):
+        apply_plan(older_db, plan)
+
+    assert snapshot(older_db) == before
+    assert "graphstage_one_ledger" not in constraints(older_db)
+
+
+def test_an_older_ledger_moves_on_where_the_constraint_is_refused(
+    older_db,
+    fixture_repo,
+):
+    """A user who may not change the schema is refused it. Community Edition
+    has no such users, and an index in the way is refused alike."""
+    repo = fixture_repo.repo
+
+    with older_db.session() as session:
+        session.run("CREATE INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)").consume()
+
+    try:
+        apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+        assert ledger_ref(older_db) == sha(fixture_repo, "A1")
+        assert "graphstage_one_ledger" not in constraints(older_db)
+    finally:
+        with older_db.session() as session:
+            session.run("DROP INDEX in_the_way").consume()
+
+    apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
+
+    assert "graphstage_one_ledger" in constraints(older_db)
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A2")),
+        sha(fixture_repo, "A2"),
+    )
+
+
+def test_an_apply_that_waited_for_an_older_one_leaves_the_ledger_to_the_next(
+    older_db,
+    fixture_repo,
+    monkeypatch,
+):
+    """An apply of the earlier version ends after this one has looked at the
+    ledger and before it locks it. `singleton` says that the constraint is
+    there, so only an apply that has created the constraint may set it."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    plans = [
+        build_plan(repo, sha(fixture_repo, start), sha(fixture_repo, end))
+        for start, end in (("A0", "A1"), ("A1", "A2"), ("A2", "A3"))
+    ]
+    run = neo4j.Transaction.run
+    other = [plans[0]]
+
+    def run_after_the_older_apply(tx, query, *args):
+        while other:
+            plan = other.pop()
+
+            with older_db.session() as session:
+                for statement in emit(order_state_ops(plan.changeset)):
+                    session.run(statement.cypher, statement.params).consume()
+
+                session.run("MATCH (m:_StagingMeta) SET m.applied_ref = $ref", ref=plan.to_ref).consume()
+
+        return run(tx, query, *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_after_the_older_apply)
+    apply_plan(older_db, plans[1])
+
+    with older_db.session() as session:
+        ledger = session.run("MATCH (m:_StagingMeta) RETURN properties(m) AS held").single()["held"]
+
+    assert ledger == {"applied_ref": sha(fixture_repo, "A2")}
+
+    apply_plan(older_db, plans[2])
+
+    assert "graphstage_one_ledger" in constraints(older_db)
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A3")),
+        sha(fixture_repo, "A3"),
+    )
+
+
+def test_an_apply_to_an_older_ledger_replaces_the_index_of_an_interrupted_one(
+    older_db,
+    fixture_repo,
+):
+    with older_db.session() as session:
+        session.run("CREATE INDEX graphstage_one_ledger FOR (m:_StagingMeta) ON (m.singleton)").consume()
+
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    apply_plan(older_db, plan)
+
+    assert "graphstage_one_ledger" in constraints(older_db)
+
+
+def test_one_of_two_applies_at_once_to_an_older_ledger_is_stale(
+    older_db,
+    fixture_repo,
+):
+    plan = build_plan(fixture_repo.repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+
+    assert twice_at_once(lambda: apply_plan(older_db, plan)) == ["StalePlanError", "done"]
+    assert "graphstage_one_ledger" in constraints(older_db)
+
+
+# --- cold starts that are refused -------------------------------------------------
+
+
 @pytest.mark.parametrize("label", ["A0", "A1"])
 def test_a_second_cold_start_is_told_that_a_ledger_exists(
     db,
@@ -778,7 +1289,9 @@ def test_a_second_cold_start_is_told_that_a_ledger_exists(
     with pytest.raises(LedgerError) as refused:
         init_ledger(db, fixture_repo.repo, sha(fixture_repo, label))
 
-    assert "a (:_StagingMeta) ledger already exists; refusing to re-init" in str(refused.value)
+    at = sha(fixture_repo, label)[:7]
+
+    assert f"a (:_StagingMeta) ledger already exists, at {at}; refusing to re-init" in str(refused.value)
     assert "DETACH DELETE" not in str(refused.value)
     assert snapshot(db) == before
 
@@ -849,6 +1362,26 @@ def test_an_unmanaged_relationship_out_of_a_deleted_node_is_named_too(
     assert snapshot(db) == before
 
 
+def test_a_relationship_like_a_planned_edge_is_named_if_the_plan_leaves_it(
+    db,
+    fixture_repo,
+):
+    """The plan deletes the MEMBER_OF from `alicia` to the team. Someone has
+    deleted that edge and given the team one from a node of their own, which
+    has the same key."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+
+    with db.session() as session:
+        session.run(f"{TEAM}<-[edge:MEMBER_OF]-() DELETE edge").consume()
+        session.run(f"{TEAM} CREATE (:Foreign {{_key: 'alicia'}})-[:MEMBER_OF]->(team)").consume()
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1")))
+
+    assert "`- (analytics)` still has MEMBER_OF" in str(refused.value)
+
+
 def test_unmanaged_relationships_are_looked_for_before_any_node_is_deleted(
     db,
     fixture_repo,
@@ -876,6 +1409,105 @@ def test_unmanaged_relationships_are_looked_for_before_any_node_is_deleted(
 
     assert "`- (n00000)` still has ANNOTATES" in str(refused.value)
     assert snapshot(db) == before
+
+
+def write_just_before_the_last_statement(db, plan: Plan, cypher: str):
+    """A `stopped` function that never stops the apply. Another session writes
+    when it is asked ahead of the plan's last statement."""
+    asked = []
+    last = len(emit(order_state_ops(plan.changeset))) + 1  # one more for the look
+
+    def stopped() -> bool:
+        asked.append(None)
+
+        if len(asked) == last:
+            with db.session() as other:
+                other.run(cypher).consume()
+
+        return False
+
+    return stopped
+
+
+TEAM = "MATCH (team:_Staged {_key: 'analytics'})"
+
+
+@pytest.mark.parametrize(
+    "cypher, named",
+    [
+        (f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)", "ANNOTATES"),
+        (f"{TEAM} MATCH (a:_Staged {{_key: 'alicia'}}) CREATE (a)-[:MEMBER_OF]->(team)", "MEMBER_OF"),
+    ],
+)
+def test_a_relationship_written_after_the_look_is_named_too(
+    db,
+    fixture_repo,
+    cypher,
+    named,
+):
+    """The plan deletes a team and alicia's MEMBER_OF. The database refuses
+    the commit, and names the node by an internal id."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert f": `- (analytics)` still has {named}; the transaction was rolled" in str(refused.value)
+    assert ledger_ref(db) == plan.from_ref
+
+
+def test_a_doubled_edge_that_the_plan_deletes_is_not_blamed(db, fixture_repo):
+    """The plan would delete both copies of alicia's MEMBER_OF. The rollback
+    restores them, and only ANNOTATES was in the way."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+
+    with db.session() as session:
+        session.run(
+            f"{TEAM} MATCH (a:_Staged {{_key: 'alicia'}}) CREATE (a)-[:MEMBER_OF]->(team)"
+        ).consume()
+
+    cypher = f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)"
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert ": `- (analytics)` still has ANNOTATES; the transaction was rolled" in str(refused.value)
+
+
+@pytest.mark.parametrize("failure", ["ServiceUnavailable", "TransientError"])
+def test_a_failed_second_look_leaves_the_reason_of_the_refusal(
+    db,
+    fixture_repo,
+    monkeypatch,
+    failure,
+):
+    """After the refused commit the connection is lost, or the database
+    refuses the query."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "D2"))
+    plan = build_plan(repo, sha(fixture_repo, "D2"), sha(fixture_repo, "E1"))
+    looks = []
+
+    def look(runner, plan, rolled_back=False) -> None:
+        looks.append(runner)
+
+        if len(looks) > 1:
+            raise getattr(neo4j.exceptions, failure)("gone")
+
+    monkeypatch.setattr("graphstage.db._refuse_unmanaged_relationships", look)
+    cypher = f"{TEAM} CREATE (:Foreign)-[:ANNOTATES]->(team)"
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=write_just_before_the_last_statement(db, plan, cypher))
+
+    assert len(looks) == 2
+    assert "the database refused the plan at commit: Cannot delete node" in str(refused.value)
 
 
 def test_more_than_five_held_nodes_are_counted_not_listed(db, fixture_repo):
@@ -1009,6 +1641,58 @@ def test_cli_apply_reports_a_refused_plan_on_one_line(
     ]
     assert result.stdout == ""
     assert snapshot(db) == before
+
+
+@pytest.mark.parametrize("committed", [True, False])
+@pytest.mark.parametrize("init", [False, True])
+def test_cli_apply_says_when_the_commit_got_no_answer(
+    db,
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    init,
+    committed,
+):
+    """The connection is lost after COMMIT was sent, and the database has
+    carried it out or has not. Running the command again settles it."""
+    import neo4j
+
+    target = sha(fixture_repo, "A0" if init else "A1")
+
+    if init:
+        command = ["apply", "--init", target, "--repo", str(fixture_repo.path)]
+    else:
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+        command = ["apply", str(plan_file_for(fixture_repo, tmp_path, "A0", "A1"))]
+
+    commit = neo4j.Transaction.commit
+
+    def commit_without_an_answer(tx):
+        if committed:
+            commit(tx)
+
+        raise neo4j.exceptions.IncompleteCommit("the connection is gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neo4j.Transaction, "commit", commit_without_an_answer)
+        status = main(command)
+
+    (line,) = capsys.readouterr().err.splitlines()
+
+    assert status == 2
+    assert line.endswith(
+        ": the connection was lost during the commit, so the plan may or may not have been "
+        f"applied; run the same command again, and if it is refused with the ledger at {target[:7]}, "
+        "the plan was applied"
+    )
+
+    again = main(command)
+    printed = capsys.readouterr()
+
+    assert again == (2 if committed else 0)
+    assert (f"at {target[:7]}" in printed.err) is committed
+    assert snapshot(db) == expected_db(materialize(fixture_repo.repo, target), target)
 
 
 def test_cli_apply_reports_a_password_the_database_refuses(

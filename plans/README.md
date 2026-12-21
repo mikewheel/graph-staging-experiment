@@ -31,7 +31,7 @@ Each item is size S and closes a way for a mistake to pass without an error.
 |---|---|
 | The tests in CI | [Tests in CI](operations.md#tests-in-ci) |
 | `gse ledger`, `gse plan --init`, `--database` and the settings names | [Operations](operations.md) |
-| The round-trip check of plan files, the applied file on the ledger, and the plan reader's refusals | [Plan files](trust.md#plan-files), [smaller gaps of the data model](data-model.md#smaller-gaps) |
+| The round-trip check of plan files, the applied file on the ledger, and the refusal of an unknown op field | [Plan files](trust.md#plan-files), [smaller gaps of the data model](data-model.md#smaller-gaps) |
 | The check for the uniqueness constraint before an apply | [Apply in batches](scale.md#apply-in-batches) |
 | The read-back rule for unquoted keys and references | [Unquoted YAML values](data-model.md#unquoted-yaml-values) |
 | New and carried pending references, with a status for CI | [Pending references](identity.md#pending-references) |

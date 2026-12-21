@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pygit2
@@ -44,6 +45,7 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage import __main__ as cli
+from graphstage.db import apply_plan, cold_start, in_container
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
 
@@ -104,6 +106,8 @@ def test_plan_json_round_trips(fixture_repo):
         ('{"graphstage_plan": 1, "ops": [{"op": "Frobnicate"}]}', "malformed plan"),
         ('{"graphstage_plan": 1, "ops": "none"}', "malformed plan"),
         pytest.param("[" * 200_000 + "]" * 200_000, "nested too deeply", id="deeply-nested"),
+        pytest.param('{"graphstage_plan": ' + "1" * 5000 + "}", "number too long to read", id="long-integer"),
+        pytest.param('{"key": "é"}'.encode("latin-1"), "not UTF-8 text", id="latin-1"),
     ],
 )
 def test_text_that_is_not_a_plan_is_refused_as_such(text, problem):
@@ -151,11 +155,16 @@ def plan_text(**changes) -> str:
         ({"ops": [{"op": "DeleteNode", "key": 5}]}, "DeleteNode.key must be a string, not 5"),
         (
             {"ops": [{"op": "CreateNode", "key": "k", "labels": [], "props": {"a": None}}]},
-            "CreateNode.props must be an object of strings, numbers and booleans",
+            "CreateNode.props['a'] is of type NoneType; a value must be a string, a number, "
+            "a boolean or a list of one of these (key 'k')",
         ),
         (
-            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": [1]}, "unset": []}]},
-            "SetProps.set must be an object of strings, numbers and booleans",
+            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": [1, "b"]}, "unset": []}]},
+            "SetProps.set['a'] is a list of int and str values",
+        ),
+        (
+            {"ops": [{"op": "SetProps", "key": "k", "set": {"a": float("nan")}, "unset": []}]},
+            "SetProps.set['a']: a float must be finite (no nan or inf) (key 'k')",
         ),
         (
             {"ops": [{"op": "SetProps", "key": "k", "set": {}, "unset": "a"}]},
@@ -177,6 +186,48 @@ def test_a_plan_with_a_field_of_the_wrong_type_is_refused(changes, problem):
 
     assert str(refused.value).startswith("malformed plan: ")
     assert problem in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [("main", "2" * 40), ("1" * 40, "2" * 7), ("1" * 40, None), ("1" * 40, 10**5000)],
+    ids=["a branch", "an abbreviation", "None", "a number too long to print"],
+)
+def test_the_writer_refuses_the_refs_that_the_reader_refuses(refs):
+    with pytest.raises(PlanFormatError, match="must be a full commit id"):
+        plan_to_json(Plan(*refs, []))
+
+
+@pytest.mark.parametrize("field", ["from_ref", "to_ref"])
+def test_the_writer_names_the_type_of_a_ref_that_is_no_string(field):
+    """An Oid prints as the commit id that the message asks for."""
+    refs = {"from_ref": "1" * 40, "to_ref": "2" * 40, field: pygit2.Oid(hex="3" * 40)}
+
+    with pytest.raises(PlanFormatError, match=f"'{field}' must be .*, not {'3' * 40} of type Oid$"):
+        plan_to_json(Plan(**refs, changeset=[]))
+
+
+def test_a_plan_keeps_the_ops_of_an_iterator():
+    """Read once, a generator would leave the writer and the apply an empty
+    plan."""
+    ops = [DeleteNode("a"), CompileError("BLOCKED_DELETE", "a", "held")]
+    plan = Plan("1" * 40, "2" * 40, iter(ops))
+
+    assert plan_from_json(plan_to_json(plan)).changeset == ops == plan.changeset
+
+
+def test_a_plan_has_the_ops_added_to_its_list_later():
+    ops = []
+    plan = Plan("1" * 40, "2" * 40, ops)
+    ops.append(DeleteNode("a"))
+
+    assert plan_from_json(plan_to_json(plan)).changeset == [DeleteNode("a")]
+
+
+def test_a_top_level_key_of_another_tool_is_ignored():
+    plan = plan_from_json(plan_text(reviewed_by={"name": "Ada"}))
+
+    assert plan == Plan("1" * 40, "2" * 40, [])
 
 
 def test_a_well_formed_plan_text_is_read(tmp_path):
@@ -349,7 +400,36 @@ def test_cli_plan_names_a_ref_that_is_not_a_commit(fixture_repo, tmp_path):
 def test_cli_plan_names_a_path_that_is_not_a_repository(tmp_path):
     result = run_gse("plan", "a", "b", "--repo", str(tmp_path), "--out", str(tmp_path / "plan.json"))
 
-    assert_plain_failure(result, "no git repository at", "--repo")
+    assert_plain_failure(result, "cannot open a git repository at", "--repo", "not found")
+
+
+def test_cli_plan_reports_a_repository_path_it_cannot_follow(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+
+    result = run_gse("plan", "a", "b", "--repo", str(loop), "--out", str(tmp_path / "plan.json"))
+
+    assert_plain_failure(result, "cannot open a git repository at", "symbolic links")
+    assert len(result.stderr.splitlines()) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
+def test_cli_plan_reports_a_git_file_it_may_not_read(tmp_path):
+    """As after a commit by root, whose objects nobody else may read."""
+    files = {"manifests/things.py": THINGS_PY}
+    repo, old, new = mini_repo(tmp_path / "data", files | {"things/a.yaml": "id: a\n"}, parent_files=files)
+    blob = str(repo[new].tree["things"]["a.yaml"].id)
+    stored = Path(repo.path) / "objects" / blob[:2] / blob[2:]
+    stored.chmod(0)
+
+    result = run_gse(
+        "plan", str(old), str(new),
+        "--repo", str(tmp_path / "data"),
+        "--out", str(tmp_path / "plan.json"),
+    )
+
+    assert_plain_failure(result, "Permission denied")
+    assert len(result.stderr.splitlines()) == 1
 
 
 def test_cli_plan_says_when_the_repository_encloses_the_given_path(tmp_path):
@@ -415,10 +495,13 @@ def test_cli_apply_reports_a_plan_file_it_cannot_use(tmp_path):
     not_json.write_text("ops: []\n")
     not_a_plan = tmp_path / "not-a-plan.json"
     not_a_plan.write_text('{"format": "something-else"}\n')
+    long_number = tmp_path / "long-number.json"
+    long_number.write_text(plan_text().replace('"ops": []', '"ops": [' + "9" * 5000 + "]"))
 
     assert_plain_failure(run_gse("apply", str(missing), env=NO_DATABASE), f"cannot read {missing}")
     assert_plain_failure(run_gse("apply", str(not_json), env=NO_DATABASE), "not JSON")
     assert_plain_failure(run_gse("apply", str(not_a_plan), env=NO_DATABASE), "not a graphstage plan")
+    assert_plain_failure(run_gse("apply", str(long_number), env=NO_DATABASE), "a number too long to read")
 
 
 def test_cli_apply_refuses_a_plan_that_would_blank_the_ledger(tmp_path):
@@ -448,20 +531,43 @@ def test_cli_apply_reports_an_unreachable_database(fixture_repo, tmp_path):
     assert_plain_failure(result, "database at ", "ServiceUnavailable")
 
 
+@pytest.mark.parametrize("run, from_ref", [(cold_start, None), (apply_plan, "1" * 40)])
+def test_a_library_caller_gets_the_drivers_error_for_an_unreachable_database(
+    run,
+    from_ref,
+):
+    neo4j = pytest.importorskip("neo4j")
+    address = NO_DATABASE["LOCAL_NEO4J_URI"]
+
+    with (
+        neo4j.GraphDatabase.driver(address, auth=("neo4j", "none")) as driver,
+        pytest.raises(neo4j.exceptions.DriverError),
+    ):
+        run(driver, Plan(from_ref, "2" * 40, []))
+
+
 @pytest.fixture()
 def vanishing_database():
-    """The address of a server that agrees on a Bolt version and then drops
-    the connection, as a database does when it goes away mid-session."""
+    """The settings of a server that agrees on a Bolt version and then drops
+    the connection, as a database does when it goes away mid-session, and a
+    list that grows with each connection.
+
+    In a container `gse` takes 127.0.0.1 for the host machine, and leaves
+    the other loopback addresses of Linux alone."""
+    address = "127.0.0.2" if in_container() else "127.0.0.1"
+    taken = []
     server = socket.socket()
-    server.bind(("127.0.0.1", 0))
+    server.bind((address, 0))
     server.listen(8)
 
     def serve():
         while True:
             try:
-                connection, _ = server.accept()
+                connection, peer = server.accept()
             except OSError:
                 return
+
+            taken.append(peer)
 
             with connection:
                 connection.recv(64)
@@ -475,7 +581,7 @@ def vanishing_database():
 
     threading.Thread(target=serve, daemon=True).start()
 
-    yield {**NO_DATABASE, "LOCAL_NEO4J_URI": f"bolt://127.0.0.1:{server.getsockname()[1]}"}
+    yield {**NO_DATABASE, "LOCAL_NEO4J_URI": f"bolt://{address}:{server.getsockname()[1]}"}, taken
 
     server.close()
 
@@ -492,20 +598,32 @@ def planned(fixture_repo, tmp_path) -> Path:
     return out
 
 
+@pytest.mark.parametrize("init", [False, True])
 @pytest.mark.parametrize("database", ["unreachable", "vanishing"])
 def test_cli_apply_reports_a_database_failure_on_one_line(
     fixture_repo,
     tmp_path,
     vanishing_database,
     database,
+    init,
 ):
+    """It does so at once. The driver can spend 30 seconds on new attempts."""
     pytest.importorskip("neo4j")
-    env = NO_DATABASE if database == "unreachable" else vanishing_database
+    vanishing, taken = vanishing_database
+    env = NO_DATABASE if database == "unreachable" else vanishing
 
-    result = run_gse("apply", str(planned(fixture_repo, tmp_path)), env=env)
+    if init:
+        target = ["--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)]
+    else:
+        target = [str(planned(fixture_repo, tmp_path))]
+
+    started = time.monotonic()
+    result = run_gse("apply", *target, env=env)
 
     assert_plain_failure(result, "database at ")
     assert len(result.stderr.splitlines()) == 1
+    assert time.monotonic() - started < 15
+    assert bool(taken) is (database == "vanishing")
 
 
 @pytest.mark.parametrize(
@@ -544,6 +662,31 @@ def test_cli_apply_reports_a_host_name_the_resolver_cannot_encode(
 
     assert_plain_failure(result, "database at bolt://aaa")
     assert len(result.stderr.splitlines()) == 1
+
+
+def test_cli_apply_reports_a_host_that_the_driver_cannot_resolve(
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    """Version 5 of the driver raises a bare ValueError for one, and version 6
+    an error of its own."""
+    neo4j = pytest.importorskip("neo4j")
+    plan = planned(fixture_repo, tmp_path)
+
+    def session(driver, **config):
+        raise ValueError("Cannot resolve address nosuchhost.invalid:7687")
+
+    monkeypatch.setattr(neo4j.Driver, "session", session)
+    monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://nosuchhost.invalid:7687")
+
+    status = cli.main(["apply", str(plan)])
+    (line,) = capsys.readouterr().err.splitlines()
+
+    assert status == 2
+    assert line.startswith("error: database at bolt://nosuchhost.invalid:7687 (user ")
+    assert line.endswith(": ValueError: Cannot resolve address nosuchhost.invalid:7687")
 
 
 @pytest.mark.parametrize(
@@ -597,6 +740,21 @@ def test_cli_init_explains_a_ref_that_does_not_compile(fixture_repo):
     )
 
     assert_plain_failure(result, "does not compile", "DUPLICATE_KEY")
+
+
+def test_cli_init_does_not_blame_the_database_for_a_compiler_error(
+    fixture_repo,
+    monkeypatch,
+):
+    pytest.importorskip("neo4j")
+
+    def compile_with_a_bug(repo, ref):
+        raise ValueError("a bug in the compiler")
+
+    monkeypatch.setattr(cli, "build_init_plan", compile_with_a_bug)
+
+    with pytest.raises(ValueError, match="a bug in the compiler"):
+        cli.main(["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)])
 
 
 # --- CLI output: the same plan whatever the terminal ---------------------------
@@ -1172,6 +1330,73 @@ def test_cli_plan_reports_a_missing_object_on_one_line(tmp_path):
     result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
 
     assert_plain_failure(result, "things/a.yaml: git object", "partial clone")
+    assert len(result.stderr.splitlines()) == 1
+    assert not out.exists()
+
+
+REFUSES_THE_FIRST_FILE_PY = '''\
+import sys
+
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        asked = sys.modules.setdefault("_things_asked", [])
+        asked.append(ctx.path)
+
+        return len(asked) > 1 and ctx.path.startswith("things/")
+'''
+
+ACCEPTS_AN_ID_ONCE_PY = '''\
+from graphstage import FieldIdentity, NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = FieldIdentity("id")
+    seen = set()
+
+    def matches(self, ctx):
+        key = ctx.data()["id"]
+        is_new = key not in self.seen
+        self.seen.add(key)
+
+        return is_new
+'''
+
+
+@pytest.mark.parametrize(
+    "manifest, change",
+    [
+        (REFUSES_THE_FIRST_FILE_PY, {"things/b.yaml": "id: b\n"}),
+        (ACCEPTS_AN_ID_ONCE_PY, {"things/a.yaml": "id: a\nsize: 2\n"}),
+    ],
+    ids=["refuses the first file", "accepts an id once"],
+)
+def test_cli_plan_names_a_file_whose_manifest_gives_two_answers(
+    tmp_path,
+    manifest,
+    change,
+):
+    """`gse plan` evaluates the starting commit, then the range, and these
+    predicates answer differently the second time."""
+    data = tmp_path / "data"
+    parent = {"manifests/things.py": manifest, "things/a.yaml": "id: a\n"}
+    _, old, new = mini_repo(data, parent | change, parent_files=parent)
+    out = tmp_path / "plan.json"
+
+    result = run_gse("plan", str(old), str(new), "--repo", str(data), "--out", str(out))
+
+    assert_plain_failure(
+        result,
+        "'things/a.yaml'",
+        "under things.Things",
+        "a manifest gave two answers for one file, which SPEC ",
+        " rules out, or that graph is of another commit",
+    )
     assert len(result.stderr.splitlines()) == 1
     assert not out.exists()
 

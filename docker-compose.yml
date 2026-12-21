@@ -9,8 +9,8 @@ services:
     environment:
       NEO4J_AUTH: neo4j/graphstage
     ports:
-      - "7474:7474" # browser UI
-      - "7687:7687" # bolt
+      - "127.0.0.1:7474:7474" # browser UI
+      - "127.0.0.1:7687:7687" # bolt
     healthcheck:
       test: ["CMD-SHELL", "cypher-shell -u neo4j -p graphstage 'RETURN 1' || exit 1"]
       interval: 5s
@@ -33,6 +33,6 @@ services:
       # Docker Desktop provides the name on macOS and Windows; this adds it on Linux.
       - "host.docker.internal:host-gateway"
     ports:
-      - "5678:5678" # debugpy — VS Code attaches here
-      - "8888:8888" # jupyter lab
+      - "127.0.0.1:5678:5678" # debugpy — VS Code attaches here
+      - "127.0.0.1:8888:8888" # jupyter lab
     command: sleep infinity

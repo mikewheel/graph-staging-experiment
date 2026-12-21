@@ -17,7 +17,7 @@ Instructions for a coding agent asked to build or update a knowledge graph with 
 | Starting point | Steps |
 |---|---|
 | A new graph | 1 to 9 |
-| A data repository and a loaded database that already exist | In a clone of the repository: the `venv` and `pip` lines of 1, the `.env` of 2, 3 if the script is missing, then 10 |
+| A data repository and a loaded database that already exist | In a clone of the repository: the `venv` and `pip` lines of 1, the `.env` of 2, 3 if the script is missing or the version of graphstage has changed, then 10 |
 
 Run every command from the root of the data repository.
 
@@ -29,7 +29,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
 .venv/bin/gse --help
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
@@ -62,11 +62,12 @@ For a database you were given, write its address, user and password into `.env` 
 
 | Point | Detail |
 |---|---|
-| Port 7687 is taken | Another database is listening there. Publish another host port, such as `-p 127.0.0.1:7688:7687`, and put that port in the URI |
-| Scheme | Use `bolt://` for a single server. With `neo4j://` the driver asks the server for its address and connects to that, which is the wrong one behind a remapped port |
+| Port 7474 or 7687 is taken | Another database is listening there. Remove the container that the failed command left with `docker rm my-graph-neo4j`, publish another host port, such as `-p 127.0.0.1:7688:7687`, and put the port for 7687 in the URI |
+| Scheme | `bolt://` and `neo4j://` both work for a single server |
 | Where the settings are read | `gse apply` and the check script read `.env` in the current folder. Environment variables of the same names win over the file |
+| A password with a space, a quote, `#` or `${` | Set it as `LOCAL_NEO4J_PASSWORD` in the environment, because these have a meaning of their own in `.env` |
 | Inside a container | A `localhost` or `127.0.0.1` address is replaced with `host.docker.internal` |
-| Other data in the database | graphstage touches only nodes labelled `_Staged` and its ledger node, `_StagingMeta` |
+| Other data in the database | graphstage touches only nodes labelled `_Staged`, the relationships between them, and its ledger node, `_StagingMeta`. A relationship that something else wrote between two of those nodes is deleted with the graph's own edge of that type and direction |
 | Starting the container again from nothing | `docker rm -f my-graph-neo4j` and `docker volume rm my-graph-neo4j`. The volume holds the password the database was created with |
 
 ### 3. Add the check script
@@ -75,9 +76,9 @@ Save this as `check_graph.py` in the repository root.
 
 | Command | Does |
 |---|---|
-| `.venv/bin/python check_graph.py` | Compares the database with the graph of the commit its ledger records. Exit status 0 means the two are equal and the ledger is at `HEAD` |
+| `.venv/bin/python check_graph.py` | Compares the managed nodes of the database, and the relationships between them, with the graph of the commit its ledger records. Exit status 0 means the two are equal and the ledger is at `HEAD`. Properties of relationships are left out, because graphstage writes none |
 | `.venv/bin/python check_graph.py --ledger` | Prints the commit the database is at |
-| `.venv/bin/python check_graph.py --reset` | Deletes the graph and its ledger, and leaves other data alone |
+| `.venv/bin/python check_graph.py --reset` | Deletes the ledger and the graph's nodes, with every property and relationship on them, whoever wrote it. Other nodes stay |
 
 ```python
 """Compare the Neo4j database with the graph its ledger commit implies.
@@ -90,11 +91,12 @@ Run from the root of the data repository:
 """
 
 import sys
+from collections import Counter
 
 import pygit2
 from neo4j import GraphDatabase
 
-from graphstage import FileContext, TreeView, load_manifests, materialize
+from graphstage import FileContext, GraphStageError, TreeView, load_manifests, materialize
 from graphstage.db import resolve_settings
 
 LEDGER = "MATCH (m:_StagingMeta) RETURN m.applied_ref AS ref"
@@ -132,6 +134,14 @@ def difference(key, want, have):
     return f"node {key!r}: " + "; ".join(parts)
 
 
+def repeated(kind, found):
+    return [
+        f"{kind} {name!r} is in the database {times} times"
+        for name, times in Counter(found).items()
+        if times > 1
+    ]
+
+
 def unmatched_files(repo, ref):
     """The data files of a commit, and those of them that no manifest matches."""
     tree = TreeView(repo, ref)
@@ -167,10 +177,10 @@ def main():
             for record in driver.execute_query(LEDGER).records
         ]
 
-        if len(ledger) != 1:
+        if len(ledger) != 1 or not ledger[0]:
             return (
-                f"FAIL: the database has {len(ledger)} ledger nodes and a loaded graph has one "
-                "(`gse apply --init HEAD` loads an empty database)"
+                f"FAIL: a loaded graph has one ledger node with a commit, and this database has "
+                f"{len(ledger)}: {ledger} (`gse apply --init HEAD` loads an empty database)"
             )
 
         if "--ledger" in sys.argv:
@@ -178,23 +188,30 @@ def main():
 
             return 0
 
-        found_nodes = {
-            record["key"]: facts(record["labels"], record["props"])
-            for record in driver.execute_query(NODES).records
-        }
-        found_edges = {
+        nodes = driver.execute_query(NODES).records
+        edges = [
             (record["src"], record["type"], record["dst"])
             for record in driver.execute_query(EDGES).records
-        }
+        ]
 
-    commit = materialize(repo, ledger[0])
+    found_nodes = {
+        record["key"]: facts(record["labels"], record["props"])
+        for record in nodes
+    }
+    found_edges = set(edges)
+
+    try:
+        commit = materialize(repo, ledger[0])
+    except GraphStageError as exc:
+        return f"FAIL: cannot build the graph of the commit the database is at: {exc}"
+
     wanted_nodes = {
         key: facts(node.labels, node.props)
         for key, node in commit.nodes.items()
     }
     paths, unmatched = unmatched_files(repo, ledger[0])
     head = str(repo.revparse_single("HEAD").id)
-    problems = []
+    problems = repeated("node", [record["key"] for record in nodes]) + repeated("edge", edges)
 
     if ledger[0] != head:
         problems.append(f"the database is at {ledger[0][:7]} and HEAD is {head[:7]}: plan and apply that range")
@@ -202,7 +219,7 @@ def main():
     for key in sorted(wanted_nodes.keys() - found_nodes.keys()):
         problems.append(f"node {key!r} is missing from the database")
 
-    for key in sorted(found_nodes.keys() - wanted_nodes.keys()):
+    for key in sorted(found_nodes.keys() - wanted_nodes.keys(), key=str):
         problems.append(f"node {key!r} is in the database and not in the commit")
 
     for key in sorted(wanted_nodes.keys() & found_nodes.keys()):
@@ -212,12 +229,12 @@ def main():
     for edge in sorted(commit.edges - found_edges):
         problems.append(f"edge {edge} is missing from the database")
 
-    for edge in sorted(found_edges - commit.edges):
+    for edge in sorted(found_edges - commit.edges, key=str):
         problems.append(f"edge {edge} is in the database and not in the commit")
 
     print(f"ledger  {ledger[0]}")
-    print(f"nodes   {len(found_nodes)} in the database, {len(wanted_nodes)} in the commit")
-    print(f"edges   {len(found_edges)} in the database, {len(commit.edges)} in the commit")
+    print(f"nodes   {len(nodes)} in the database, {len(wanted_nodes)} in the commit")
+    print(f"edges   {len(edges)} in the database, {len(commit.edges)} in the commit")
     print(f"files   {len(paths)} data files, {len(unmatched)} matched by no manifest")
 
     for path in unmatched[:20]:
@@ -263,9 +280,9 @@ Settle these before writing files:
 |---|---|
 | A node points at one other node, as a person at a team | One field and one `EdgeRule` |
 | A node points at a few others, as a paper at its authors | Numbered fields, `author_1` to `author_5`, and one rule per field made in a loop. The number records the order. A file leaves out the fields it does not need, and a field past the last declared number gives no edge and no error, so declare more numbers than the data uses |
-| An open number of targets, or a relationship with properties of its own, such as a role or a source | A node per relationship: `memberships/alice-analytics.yaml` holds `person`, `team` and `role`, and its manifest declares two rules |
+| An open number of targets, or a relationship with properties of its own, such as a role or a source | A node per relationship: `memberships/alice-analytics.yaml` holds `id`, `person`, `team` and `role`, and its manifest declares two rules |
 | A reference that can point at several types | One more manifest with no `identity` that gives those types a shared label, and a rule whose `target` is that manifest's module |
-| A second label that only some files of a folder get | One more manifest with no `identity` and a predicate on the content: `"employee_no" in ctx.data()` |
+| A second label that only some files of a folder get | One more manifest with no `identity` and a predicate on the folder and the content: `ctx.path.startswith("people/") and "employee_no" in ctx.data()` |
 | A list of plain values, such as tags | One string with a separator, or a node per value when the values should be shared between nodes |
 | A date or a time | An ISO 8601 string |
 | A value that is missing | Leave the field out |
@@ -314,7 +331,7 @@ class Teams(NodeManifest):
 | `EdgeRule.type` | The relationship type, with the same spelling rule as a label. Use upper case: `MEMBER_OF` |
 | `EdgeRule.target` | The module name of the target's manifest: `"teams"` for `manifests/teams.py`. The target node must carry a label from that module |
 | `EdgeRule.on_missing` | `"fail"`, the default, makes a reference with no target an error. `"defer"` lists it as pending in every plan and creates the edge in the commit that adds the target |
-| `on_delete` | `"block"`, the default, refuses to delete a node that a remaining file still refers to. `"cascade"` allows the delete, and the remaining reference is then judged by its own rule: an error under `on_missing="fail"`, pending under `"defer"` |
+| `on_delete` | `"block"`, the default, refuses to delete a node that a remaining file still refers to. `"cascade"` allows the delete, and the remaining reference is then judged by its own rule: an error under `on_missing="fail"`, pending under `"defer"`. Every manifest that matches the file has to say `"cascade"`, also one that only adds a label |
 | `matches(self, ctx)` | Returns exactly `True` or `False`: write `"email" in ctx.data()`, or wrap an expression in `bool()`. `ctx.path` is the file's path from the repository root, and `ctx.data()` is its fields as a dict |
 | Purity | The same commit must give the same answers: no clock, network, file access or randomness, and no state kept between calls |
 
@@ -323,7 +340,10 @@ Match by folder: a predicate on content alone also matches any other YAML or JSO
 Two of the models of step 5 in code:
 
 ```python
-# A paper with up to five authors: one rule per numbered field.
+# manifests/papers.py, for papers with up to five authors: one rule per numbered field
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
 class Papers(NodeManifest):
     label = "Paper"
     identity = FieldIdentity("id")
@@ -334,10 +354,14 @@ class Papers(NodeManifest):
 
     def matches(self, ctx):
         return ctx.path.startswith("papers/")
+```
+
+```python
+# manifests/entities.py, a label that people and organizations share: a rule
+# with target="entities" accepts either as its target
+from graphstage import NodeManifest
 
 
-# manifests/entities.py: a label that people and organizations share, so
-# that a rule with target="entities" accepts either as its target.
 class Entities(NodeManifest):
     label = "Entity"
 
@@ -371,7 +395,7 @@ name: Analytics
 
 | Unquoted YAML | Read as | Write |
 |---|---|---|
-| `yes`, `no`, `on`, `off`, `true`, `false`, in any case | A boolean | `"yes"` for the string |
+| `yes`, `no`, `on`, `off`, `true`, `false`, also capitalized or in upper case | A boolean | `"yes"` for the string |
 | `0123`, `1_000`, `0x1F` | The integers 83, 1000 and 31 | `"0123"` |
 | `2024-01-15` | A date, which is an error | `"2024-01-15"` |
 | `12:30:00` | The integer 45000 | `"12:30:00"` |
@@ -407,12 +431,12 @@ Summary: 3 op(s), 0 pending, 0 warning(s), 0 error(s)
 
 | Check | Pass |
 |---|---|
-| Exit status | 0. Status 2 means the plan holds errors, listed under `Errors (plan is UNAPPLIABLE):` in `plan.txt` |
+| Exit status | 0. Status 2 means the plan holds errors, listed under `Errors (plan is UNAPPLIABLE):` in `plan.txt`. If `plan.txt` is empty, the command failed and its `error:` line says why |
 | `error(s)` in the summary | 0 |
 | `pending` in the summary | 0, unless a rule says `on_missing="defer"` and its target is yet to be written |
 | `warning(s)` in the summary | 0 on a first load |
 
-Fix the files, commit and run the plan again until it passes. Errors are reported in rounds: problems with single files and manifests first, then references and deletes.
+Fix the files, commit and run the plan again until it passes. Errors are reported in rounds: first a manifest that does not load or raises, one at a time, then problems with single files, then references and deletes.
 
 The printed plan has one line per op. Read the summary and search the file, and keep a large plan out of your context.
 
@@ -463,13 +487,19 @@ The plan must pass the checks of step 8. `gse plan` also writes the plan to `pla
 
 ### 11. Rebuild the database
 
-Rebuild when a plan is refused with `REIDENTIFICATION_UNSUPPORTED`, when `check_graph.py` reports a difference between the database and the commit, or when the database was edited by hand.
+Rebuild when:
+
+- a plan is refused with `REIDENTIFICATION_UNSUPPORTED`;
+- `check_graph.py` reports a difference between the database and the commit, or the database was edited by hand;
+- the database is at a commit that the repository no longer has, or that does not compile after an upgrade of graphstage.
 
 ```bash
-.venv/bin/python check_graph.py --reset
+.venv/bin/gse plan HEAD HEAD > plan.txt && .venv/bin/python check_graph.py --reset
 .venv/bin/gse apply --init HEAD
 .venv/bin/python check_graph.py; echo "exit status $?"
 ```
+
+The plan of `HEAD` with itself fails if the commit does not compile, and the graph is then kept. Correct the files, commit and run the block again.
 
 ## What passes without an error
 
@@ -479,8 +509,10 @@ Rebuild when a plan is refused with `REIDENTIFICATION_UNSUPPORTED`, when `check_
 | A reference gives no edge | The field has no `EdgeRule`, or its rule says `on_missing="defer"` | Declare a rule, and read the `pending` count |
 | A string arrives as a boolean or a number | Unquoted YAML | Write files with a library, or quote |
 | An id of `007` gives the key `7` | Unquoted YAML | Quote ids that are digits |
+| The character U+0085 arrives as a space | `yaml.safe_dump` writes it as a line break | Write a file with such a value as JSON |
 | An edit is missing from the plan | It was not committed | `git status` before planning |
-| The database differs from the commit | Someone changed it by hand | `check_graph.py`, then step 11 |
+| The database differs from the commit | Someone changed it by hand, or an earlier release of graphstage loaded it | `check_graph.py`, then step 11 |
+| A relationship joins a managed node to one without `_Staged` | Something else wrote it. `check_graph.py` does not read it, and it stops a later delete of the managed node | `MATCH (a:_Staged)-[r]-(b) WHERE NOT b:_Staged RETURN a._key, type(r), labels(b)` |
 | An edge nobody declared | A string field holds the path of a data file | Expected for path references |
 
 ## Errors
@@ -500,23 +532,27 @@ A compile error names its file or manifest, and the fix is a new commit.
 
 | Message from `gse` | Meaning | Do |
 |---|---|---|
-| `'x' does not name a commit in this repository` | An unknown ref, or an empty one when `check_graph.py --ledger` failed | Run the check script on its own and read its message |
-| `<ref> does not compile, so there is no state to plan from` | The starting commit has errors | Plan from the commit the database is at |
+| `'x' does not name a commit in this repository` | An unknown ref, an empty one when `check_graph.py --ledger` failed, or a database at a commit that this clone lacks | Run the check script on its own and read its message. Fetch a commit that the clone lacks with `git fetch`, or `git fetch --unshallow` in a shallow clone. If it is still missing, ask the operator whether it was rewritten, which step 11 is for, or has yet to be pushed |
+| `cannot open a git repository at ...` | The folder is in no repository, or its files belong to another user, as with a folder mounted into a container | Name the repository with `--repo`, or allow it with `git config --global --add safe.directory <path>` |
+| `<ref> does not compile, so there is no state to plan from` | The starting commit has errors | Plan from the commit the database is at. If that is the one with errors, an earlier release loaded it: correct the files, commit and go to step 11 |
+| `... a manifest gave two answers for one file ...` | The manifest the message names keeps state between calls, or reads a clock, the network or randomness | Make `matches` depend on `ctx` alone, commit, and go to step 11, because the loaded graph can differ from what the manifest gives now |
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
+| `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |
 | `the ledger is at ... and this plan starts from ...` | The plan was compiled from another commit than the database is at | Plan again from the commit the message names |
-| `the plan deletes a node that has relationships the plan does not manage` | Someone added a relationship to a managed node | Delete that relationship, or rebuild |
+| `... the connection was lost during the commit ...` | The plan may or may not have been applied | Run the same command again. If it is refused with the ledger at the plan's target commit, the plan was applied. With the ledger at another commit, plan again from there |
+| `the plan deletes a node that has relationships the plan does not manage` | Someone added a relationship to a managed node | Delete that relationship. Step 11 deletes it too |
 
-An apply that fails or is interrupted rolls back and leaves the database as it was, so it can be run again.
+An apply that fails or is interrupted rolls back and leaves the database as it was, unless its message says that the commit may have gone through. Running it again is safe either way, because the ledger refuses a plan that was applied.
 
 ## Limits
 
 | Area | Limit |
 |---|---|
 | Values | No lists, nested mappings, nulls or dates |
-| Relationships | No properties, one edge per field, and one edge of a type between two nodes in each direction |
+| Relationships | No properties, one edge per field and rule, and one edge of a type between two nodes in each direction |
 | Keys | A manifest edit cannot change the keys of existing files. Rebuild instead |
 | Database | Neo4j 5, the default database of the server |
 | Size | 10,500 files compile in about 3 seconds, and loading them with 20,000 edges takes about 35 seconds on a laptop. Every plan reads every file of both commits |

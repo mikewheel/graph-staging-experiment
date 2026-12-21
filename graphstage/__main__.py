@@ -106,8 +106,10 @@ def _open_repo(path: str):
 
     try:
         repo = pygit2.Repository(path)
-    except pygit2.GitError as exc:
-        raise _Failure(f"no git repository at {path!r} (pass --repo <path>)") from exc
+    except (pygit2.GitError, OSError) as exc:
+        raise _Failure(
+            f"cannot open a git repository at {path!r} (pass --repo <path> for another): {exc}"
+        ) from exc
 
     root = Path(repo.workdir or repo.path).resolve()
 
@@ -135,7 +137,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     """
     The plan file is UTF-8 whatever the locale. Its bytes are complete
     before the file is opened, and it is written before anything is printed,
-    so a failed write or a closed terminal leaves no partial plan behind.
+    so a closed terminal leaves no partial plan behind. A disk that fills up
+    can, and `gse apply` refuses a file that is cut off.
     """
     data = plan_to_json(plan).encode("utf-8", "backslashreplace")
 
@@ -208,8 +211,8 @@ def _held_interrupt():
 
     An apply that is waiting on the server, behind another apply's ledger
     lock or in its commit, reaches no statement boundary. A second Ctrl-C
-    ends the process there, and the server rolls back a transaction whose
-    connection has closed."""
+    ends the process there. The server then rolls the transaction back,
+    unless its commit has begun."""
     asked = []
 
     def on_interrupt(signum, frame):
@@ -257,6 +260,12 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             f"(LOCAL_NEO4J_URI, LOCAL_NEO4J_USER, LOCAL_NEO4J_PASSWORD): {exc}"
         ) from exc
 
+    if plan is None:
+        try:
+            whole_graph = build_init_plan(repo, args.init)
+        except CompileFailed as exc:
+            raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
+
     try:
         driver = neo4j.GraphDatabase.driver(
             settings.uri, auth=(settings.user, settings.password), connection_timeout=10
@@ -274,8 +283,6 @@ def _cmd_apply(args: argparse.Namespace) -> int:
 
     try:
         if plan is None:
-            whole_graph = build_init_plan(repo, args.init)
-
             with _held_interrupt() as interrupted:
                 cold_start(driver, whole_graph, stopped=interrupted)
 
@@ -287,10 +294,16 @@ def _cmd_apply(args: argparse.Namespace) -> int:
             _say(f"applied: ledger moved {plan.from_ref[:7]} -> {plan.to_ref[:7]}")
 
         return 0
-    except CompileFailed as exc:
-        raise _Failure(f"{args.init} does not compile:\n" + _error_lines(exc)) from exc
-    except (*database_errors, UnicodeError) as exc:
-        # UnicodeError: a host name the resolver cannot encode.
+    except neo4j.exceptions.IncompleteCommit as exc:
+        target = (whole_graph if plan is None else plan).to_ref
+
+        raise _Failure(
+            f"database at {settings.uri} (user {settings.user!r}): the connection was lost during "
+            "the commit, so the plan may or may not have been applied; run the same command "
+            f"again, and if it is refused with the ledger at {target[:7]}, the plan was applied"
+        ) from exc
+    except (*database_errors, ValueError) as exc:
+        # ValueError: an address the driver cannot resolve. Version 6 has an error of its own for most.
         reason = " ".join(str(exc).split())
 
         raise _Failure(
@@ -328,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
         _say(_error_text(exc), error=True)
 
         return INTERRUPTED
-    except (GraphStageError, _Failure) as exc:
+    except (GraphStageError, _Failure, OSError) as exc:
+        # OSError: pygit2 raises it for a file of the repository that cannot be read.
         _say(_error_text(exc), error=True)
 
         return 2

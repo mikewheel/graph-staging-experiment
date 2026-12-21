@@ -35,6 +35,7 @@ from .errors import (
     ManifestLoadError,
     MissingIdentityFieldError,
     PlanUnappliable,
+    StateMismatchError,
 )
 from .gitio import MANIFEST_DIR, GitDelta, TreeView, is_data_path
 from .loader import RAISED_BY_RULES, LoadedManifest, load_manifests
@@ -85,9 +86,9 @@ class FileFacts:
         """How this file got its key, for error messages."""
         described = sorted(
             {
-                lm.manifest.identity.describe()
+                lm.identified_by
                 for lm in self.matched
-                if lm.manifest.identity is not None
+                if lm.identity is not None
             }
         )
 
@@ -177,19 +178,17 @@ def _facts_for(
     proposals: list[tuple[LoadedManifest, str]] = []
 
     for lm in matched:
-        strategy = lm.manifest.identity
-
-        if strategy is None:
+        if lm.identity is None:
             continue
 
         try:
-            key = strategy.key(ctx)
+            key = lm.identity.key(ctx)
         except MissingIdentityFieldError as exc:
             raise _FactProblem(
                 CompileError(
                     "MISSING_IDENTITY_FIELD",
                     ctx.path,
-                    f"{lm.qualname} proposes {strategy.describe()}, "
+                    f"{lm.qualname} proposes {lm.identified_by}, "
                     f"but field {exc.field!r} is {exc.state} in the file",
                 )
             ) from exc
@@ -210,7 +209,7 @@ def _facts_for(
 
     if len(keys) > 1:
         detail = "; ".join(
-            f"{lm.qualname} proposes {lm.manifest.identity.describe()} -> {key!r}"
+            f"{lm.qualname} proposes {lm.identified_by} -> {key!r}"
             for lm, key in proposals  # discovery order: deterministic
         )
 
@@ -219,7 +218,7 @@ def _facts_for(
         )
 
     key = keys.pop() if keys else DEFAULT_IDENTITY.key(ctx)
-    labels = frozenset(lm.manifest.label for lm in matched)
+    labels = frozenset(lm.label for lm in matched)
 
     return FileFacts(path=ctx.path, key=key, labels=labels, props=props, matched=matched)
 
@@ -248,7 +247,7 @@ class _EdgeResolver:
 
         for lm in manifests:
             self.dataset_labels.setdefault(lm.dataset, frozenset())
-            self.dataset_labels[lm.dataset] |= {lm.manifest.label}
+            self.dataset_labels[lm.dataset] |= {lm.label}
 
         self._cache: dict[str, _Evaluated] = {}
 
@@ -283,7 +282,7 @@ class _EdgeResolver:
         errors = []
 
         for lm in self.manifests:
-            for rule in lm.manifest.edges:
+            for rule in lm.edges:
                 if rule.target not in self.dataset_labels:
                     errors.append(
                         CompileError(
@@ -305,7 +304,7 @@ def _resolve_edges(
     ungated: Collection[Key] = (),
 ) -> tuple[set[Edge], list[PendingEdge], list[CompileError]]:
     """The full outgoing edge set one node's props imply, against a view of
-    the nodes that exist (prev state ∪ this changeset's creates).
+    the nodes that exist at the target commit.
 
     `vacated` maps the old paths of deleted nodes to their keys. `_dependents`
     passes it, with those nodes put back in the view, to ask which edges a
@@ -323,7 +322,7 @@ def _resolve_edges(
     declared_fields: set[str] = set()
 
     for lm in facts.matched:
-        for rule in lm.manifest.edges:
+        for rule in lm.edges:
             declared_fields.add(rule.field)
 
             if rule.field not in facts.props:
@@ -525,6 +524,7 @@ def apply_changeset(prev: Snapshot, cs: Changeset) -> Snapshot:
     instead of shrugging."""
     from .order import order_state_ops  # local: order.py is a leaf over ops only
 
+    cs = list(cs)  # it is read twice
     errors = tuple(
         op
         for op in cs
@@ -684,7 +684,7 @@ def _delete_policy(governing: tuple[LoadedManifest, ...]) -> str:
         return "block"
 
     blocks = any(
-        lm.manifest.on_delete == "block"
+        lm.on_delete == "block"
         for lm in governing
     )
 
@@ -857,9 +857,8 @@ def compile_delta(
     `old_ref` too.
 
     Errors are reported as CompileError ops, and a changeset with an error
-    carries no state ops. They come in the two rounds `materialize` has:
-    problems with a file or a manifest first, then, once those are fixed,
-    references and deletes.
+    carries no state ops. They come in rounds: problems with a file or a
+    manifest first, then, once those are fixed, references and deletes.
 
     A range that changes no file still compiles: it has no state ops, and
     lists the obligations open at the target commit as any other plan does."""
@@ -1050,13 +1049,11 @@ def _key_by_strategies(
     keys = set()
 
     for lm in matched:
-        strategy = lm.manifest.identity
-
-        if strategy is None:
+        if lm.identity is None:
             continue
 
         try:
-            keys.add(strategy.key(ctx))
+            keys.add(lm.identity.key(ctx))
         except RAISED_BY_RULES:
             return None
 
@@ -1187,7 +1184,7 @@ def _blocked_deletes_after_refresh(
         claimed = _claiming(new.manifests, was.path, old_tree)
 
         if claimed:
-            labels = frozenset(lm.manifest.label for lm in claimed)
+            labels = frozenset(lm.label for lm in claimed)
         else:
             labels = record.labels.union(
                 *(
@@ -1253,6 +1250,25 @@ def _moved_by_the_tree(
     return moved
 
 
+def _mismatch(
+    facts: FileFacts,
+    old_tree: TreeView,
+    found: str,
+) -> StateMismatchError:
+    """The error for a file whose key contradicts the previous state. `found` is
+    the rest of a sentence about that state."""
+    rules = ", ".join(
+        lm.qualname
+        for lm in facts.matched
+    )
+
+    return StateMismatchError(
+        f"{facts.path!r} has the key {facts.key!r} under {rules}, and the graph built for "
+        f"commit {old_tree.sha[:7]} {found}. Either a manifest gave two answers for one "
+        "file, which SPEC §2.4 rules out, or that graph is of another commit"
+    )
+
+
 def _compile_incremental(
     prev: Snapshot,
     repo,
@@ -1301,7 +1317,10 @@ def _compile_incremental(
             old_text = old_tree.read(path)
 
             if old_text is None:
-                raise ValueError(f"delta lists {status} {path!r} but old tree has no such file")
+                raise StateMismatchError(
+                    f"the delta lists {status} {path!r}, and commit {old_tree.sha[:7]} holds no "
+                    "such file; compile_delta takes the git_delta of its own two commits"
+                )
 
             try:
                 old_facts = _facts_for(manifests, FileContext(path, old_text, tree=old_tree))
@@ -1310,10 +1329,7 @@ def _compile_incremental(
 
             if old_facts is not None:
                 if old_facts.key not in prev.nodes:
-                    raise ValueError(
-                        f"ledger drift: old content of {path!r} resolves to key "
-                        f"{old_facts.key!r}, which is absent from the previous state"
-                    )
+                    raise _mismatch(old_facts, old_tree, "lacks that node")
 
                 old_side[old_facts.key] = old_facts
                 key_before[path] = old_facts.key
@@ -1344,9 +1360,10 @@ def _compile_incremental(
             claimants = _claimants(resolver, data_paths, key)
 
             if len(claimants) < 2:
-                raise ValueError(
-                    f"ledger drift: the previous state holds a node keyed {key!r} "
-                    "that no file of the old tree produces"
+                raise _mismatch(
+                    candidates[0],
+                    old_tree,
+                    "holds that node, though the compile found no file of the commit with that key",
                 )
 
             errors.append(_duplicate_key(key, claimants))
@@ -1456,10 +1473,7 @@ def _compile_incremental(
             continue  # reconciled above (or being vacated)
 
         if src_key not in prev.nodes:
-            raise ValueError(
-                f"ledger drift: untouched file {path!r} resolves to key {src_key!r}, "
-                "which is absent from the previous state"
-            )
+            raise _mismatch(facts, old_tree, "lacks that node")
 
         if src_key in points_at_deleted:
             survivors.append(facts)

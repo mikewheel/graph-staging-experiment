@@ -57,8 +57,9 @@ def phase_of(op: StateOp) -> int:
 
 def _lexicographic(op: StateOp) -> str:
     """The canonical serialized form is the tiebreak. It orders any two ops,
-    and it is the same whatever order a dict or a set was built in."""
-    return json.dumps(op_to_dict(op), sort_keys=True)
+    and it is the same whatever order a dict or a set was built in. A value
+    that JSON has no form for sorts by its `repr`; `emit_op` refuses it."""
+    return json.dumps(op_to_dict(op), sort_keys=True, default=repr)
 
 
 def order_state_ops(cs: Changeset) -> list[StateOp]:

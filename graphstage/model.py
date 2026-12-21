@@ -9,25 +9,50 @@ namespace of its own.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 Scalar = str | int | float | bool
+Value = Scalar | list[Scalar]  # of a property; data files give scalars only
 Key = str
 
 Edge = tuple[Key, str, Key]  # (src_key, REL_TYPE, dst_key)
 
 
-def same_scalar(a: Scalar, b: Scalar) -> bool:
+def same_scalar(a: Value, b: Value) -> bool:
     """Whether two property values have the same type and the same value.
 
     Python compares `True == 1` and `1 == 1.0` as equal. Neo4j stores a
     boolean, an integer and a float as three different values, so a change
-    between them is a property update.
+    between them is a property update. Lists are compared by their elements
+    in the same way.
     """
     return type(a) is type(b) and repr(a) == repr(b)
 
 
-def same_props(a: dict[str, Scalar], b: dict[str, Scalar]) -> bool:
+def own_props(props: dict[str, Value]) -> dict[str, Value]:
+    """A copy of a property map that shares no list with the caller's. A
+    tuple becomes a list, which is what a plan file and the database give
+    back for one."""
+    return {
+        name: list(value) if isinstance(value, (list, tuple)) else value
+        for name, value in dict(props).items()
+    }
+
+
+def several_names(
+    names: Iterable[str],
+    field: str,
+) -> Iterable[str]:
+    """The names given for a field that holds several. One string is refused,
+    because each of its letters would become a name."""
+    if isinstance(names, str):
+        raise TypeError(f"{field} must be a list of strings, not {names!r}")
+
+    return names
+
+
+def same_props(a: dict[str, Value], b: dict[str, Value]) -> bool:
     """Whether two property maps hold the same fields with the same typed values."""
     return a.keys() == b.keys() and all(
         same_scalar(a[name], b[name])
@@ -46,15 +71,17 @@ class NodeRecord:
     `props` holds every top-level field of the file, including the fields
     that hold references, such as `team` or `mentor`. Edges are derived from
     these values, which is why open obligations can be computed from the
-    state alone (SPEC §1.2). Values are scalars.
+    state alone (SPEC §1.2). The compiler's values are scalars, and a record
+    that a caller builds can hold flat lists as well (SPEC §4).
     """
 
     labels: frozenset[str]
-    props: dict[str, Scalar]
+    props: dict[str, Value]
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "labels", frozenset(self.labels))
-        object.__setattr__(self, "props", dict(self.props))
+        labels = several_names(self.labels, "NodeRecord.labels")
+        object.__setattr__(self, "labels", frozenset(labels))
+        object.__setattr__(self, "props", own_props(self.props))
 
     def __eq__(self, other: object) -> bool:
         """Equality compares property values with their types (see `same_scalar`)."""

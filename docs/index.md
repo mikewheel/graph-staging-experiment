@@ -14,6 +14,7 @@ graphstage keeps a graph database in step with a git repository of data files. E
 | Read the code | [The package](../graphstage/README.md), [API reference](api/index.md) |
 | Run or add tests | [Tests](../tests/README.md) |
 | Rebuild the demo repository, the golden plans or the diagrams | [Tools](../tools/README.md) |
+| See what graphstage lacks, and how each part could be built | [Plans](../plans/README.md) |
 | Build the site | [Docs site](README.md) |
 
 ```{toctree}
@@ -40,4 +41,18 @@ Tools <../tools/README>
 Scripts <../scripts/README>
 Notebooks <../notebooks/README>
 Docs site <README>
+```
+
+```{toctree}
+:hidden:
+:maxdepth: 1
+:caption: Plans
+
+Overview <../plans/README>
+Operations <../plans/operations>
+Trust <../plans/trust>
+Data model <../plans/data-model>
+Identity <../plans/identity>
+Scale <../plans/scale>
+History and backends <../plans/history-and-backends>
 ```

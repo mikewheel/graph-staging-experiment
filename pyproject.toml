@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graphstage"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Compile the git history of YAML and JSON data files into plans that keep a graph database in step"
 requires-python = ">=3.12"
 dependencies = [
-    "pygit2>=1.18",
+    "pygit2>=1.20",
     "PyYAML>=6.0.2",
     "python-dotenv>=1.1",
 ]
@@ -25,6 +25,9 @@ gse = "graphstage.__main__:main"
 
 [tool.setuptools]
 packages = ["graphstage"]
+
+[tool.setuptools.dynamic]
+version = {attr = "graphstage.__version__"}
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"

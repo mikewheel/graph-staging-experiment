@@ -10,7 +10,7 @@ Generated from the docstrings of the `graphstage` package.
 | [`manifest`](manifest.md) | What a manifest author imports: `NodeManifest`, `FileContext`, the identities, `EdgeRule` |
 | [`loader`](loader.md) | Loading manifests from the commit being compiled |
 | [`gitio`](gitio.md) | Reading trees, data files and diffs from git |
-| [`model`](model.md) | `Snapshot`, `NodeRecord` and the scalar types |
+| [`model`](model.md) | `Snapshot`, `NodeRecord` and the types of property values |
 | [`ops`](ops.md) | The ops and annotations a changeset is made of |
 | [`order`](order.md) | The five phases |
 | [`emit`](emit.md) | The Cypher statement for each op |

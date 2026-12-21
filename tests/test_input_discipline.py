@@ -21,6 +21,7 @@ from graphstage import (
     NodeManifest,
     NodeRecord,
     Snapshot,
+    build_plan,
     compile_delta,
     compile_errors,
     git_delta,
@@ -379,6 +380,31 @@ def test_an_unclaimed_file_whose_name_is_not_utf8_is_ignored(tmp_path):
     )
 
     assert set(materialize(repo, head).nodes) == {"bare/a.yaml"}
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [(None, b"1"), (b"1", b"2"), (b"1", None)],
+    ids=["added", "changed", "deleted"],
+)
+def test_a_range_can_touch_a_file_whose_name_is_not_utf8(
+    tmp_path,
+    before,
+    after,
+):
+    """pygit2 before 1.20 cannot read such a name in a diff."""
+
+    def tree(photo):
+        photos = {b"a.png": b"0"}
+
+        if photo is not None:
+            photos[b"caf\xe9.png"] = photo
+
+        return {b"manifests": {b"bare.py": BARE_PY.encode()}, b"photos": photos}
+
+    repo, old, new = raw_repo(tmp_path, tree(after), parent_entries=tree(before))
+
+    assert build_plan(repo, old, new).changeset == []
 
 
 def test_a_manifest_whose_name_is_not_utf8_is_a_load_error(tmp_path):

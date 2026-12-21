@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from tests.support.fixture_repo import FixtureRepo, build_fixture_repo
-from tests.support.neo4j_env import resolve_settings
+from tests.support.neo4j_env import driver_to_wipe
 
 
 @pytest.fixture(scope="session")
@@ -35,19 +35,4 @@ def path_identity_repo(tmp_path_factory) -> FixtureRepo:
 @pytest.fixture(scope="session")
 def neo4j_driver():
     """A live Neo4j driver, or a skip that explains itself."""
-    neo4j = pytest.importorskip("neo4j")
-    settings = resolve_settings()
-    driver = neo4j.GraphDatabase.driver(
-        settings.uri,
-        auth=(settings.user, settings.password),
-        connection_timeout=5,
-    )
-
-    try:
-        driver.verify_connectivity()
-    except Exception as exc:
-        driver.close()
-        pytest.skip(f"Neo4j is not reachable at {settings.uri}: {exc}")
-
-    yield driver
-    driver.close()
+    yield from driver_to_wipe(pytest.importorskip("neo4j"))

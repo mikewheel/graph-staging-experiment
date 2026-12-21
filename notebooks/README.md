@@ -11,4 +11,4 @@ just notebook     # Jupyter Lab at http://localhost:8888, token: graphstage
 just nb-exec      # run it top to bottom and save the outputs in place
 ```
 
-Its last cell connects to the database named in `.env` and counts the graph's nodes and edges. It writes nothing.
+Its last code cell connects to the database named in `.env` and counts the graph's nodes and edges. It writes nothing.

@@ -16,9 +16,12 @@ statements, and roll back when it returns true. The command line uses it for
 Ctrl-C.
 
 Data of other origin in the same database: a property the compiler did not
-write survives every update, because SetProps is `SET n += $set`. A
-relationship the compiler did not write stops the delete of its node, because
-DeleteNode is a plain DELETE.
+write survives each update that does not name it, because SetProps is
+`SET n += $set`. A relationship the compiler did not write stops the delete
+of its node, because DeleteNode is a plain DELETE. Managed edges carry no
+mark, so a relationship between two managed nodes with the type and direction
+of a planned edge is taken for that edge: CreateEdge finds it, and DeleteEdge
+deletes it.
 
 Settings come from the environment and `.env` (LOCAL_NEO4J_URI, _USER,
 _PASSWORD). Inside a container "localhost" is the container itself, so a
@@ -28,16 +31,25 @@ local host in the URI is replaced with Docker's alias for the host machine.
 from __future__ import annotations
 
 import os
+import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
-from .errors import ApplyError, ApplyInterrupted
-from .ops import DeleteNode
-from .plan import Plan, build_init_plan, describe_op
-from .text import visible
+from .errors import (
+    ApplyError,
+    ApplyInterrupted,
+    EmitError,
+    LedgerError,
+    PlanUnappliable,
+    StalePlanError,
+)
+from .ops import DeleteEdge, DeleteNode, compile_errors, op_problem, state_ops
+from .plan import Plan, build_init_plan, describe_op, is_commit_id, shown_ref
+from .text import shown, visible
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
@@ -60,7 +72,9 @@ def resolve_settings(
     env_file: str | os.PathLike | None = None,
 ) -> Neo4jSettings:
     """Read Neo4j settings from the environment, falling back to `env_file`
-    (or ./.env). Real environment variables win over the file.
+    (or ./.env). Real environment variables win over the file. Settings read
+    from a file are put into the environment, so they win over the file of a
+    later call.
 
     Raises ValueError for an address that is no Bolt URI with a host. The
     driver would read `bolt://:7687` as the local machine, which is where a
@@ -111,7 +125,7 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
     for op in ordered:
         if deletes and op is deletes[0]:
             _stop_if_asked(stopped)
-            _refuse_unmanaged_relationships(tx, deletes)
+            _refuse_unmanaged_relationships(tx, plan)
 
         for statement in emit_op(op):
             _stop_if_asked(stopped)
@@ -139,26 +153,51 @@ def _stop_if_asked(stopped) -> None:
         raise ApplyInterrupted(f"interrupted before the commit; {ROLLED_BACK}")
 
 
-def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
-    """Raise ApplyError if a node the plan is about to delete still has a
-    relationship.
+def _refuse_unmanaged_relationships(
+    runner,
+    plan: Plan,
+    rolled_back: bool = False,
+) -> None:
+    """Raise ApplyError if a node the plan deletes has a relationship the plan
+    does not delete. Neo4j would refuse the delete at commit and name the node
+    by an internal id; this names it by key.
 
-    Node deletes are the last phase, so the plan's own edges on these nodes
-    are gone and anything left was written by someone else. Neo4j would
-    refuse the delete at commit and name the node by an internal id; this
-    names it by key."""
-    rows = tx.run(
-        "UNWIND $keys AS key MATCH (n:_Staged {_key: key})-[r]-() "
-        "RETURN key, collect(DISTINCT type(r)) AS types ORDER BY key",
-        {"keys": [op.key for op in deletes]},
+    `runner` is the open transaction, just before its node deletes, when the
+    plan's own edges are gone. With `rolled_back` it is the session after a
+    refused commit. Those edges are back then, and are left out."""
+    keys = [
+        op.key
+        for op in plan.changeset
+        if isinstance(op, DeleteNode)
+    ]
+    restored = {
+        (op.src_key, op.type, op.dst_key)
+        for op in plan.changeset
+        if rolled_back and isinstance(op, DeleteEdge)
+    }
+    rows = runner.run(
+        "UNWIND $keys AS key MATCH (n:_Staged {_key: key})-[r]-() WITH DISTINCT key, r "
+        "RETURN key, startNode(r)._key AS src, type(r) AS type, endNode(r)._key AS dst, "
+        "count(*) AS found ORDER BY key",
+        {"keys": keys},
     )
+    unmanaged: dict[str, set[str]] = {}
+    doubled: dict[str, set[str]] = {}
+
+    for row in rows:
+        if (row["src"], row["type"], row["dst"]) not in restored:
+            unmanaged.setdefault(row["key"], set()).add(row["type"])
+        elif row["found"] > 1:
+            doubled.setdefault(row["key"], set()).add(row["type"])
+
+    # DeleteEdge deletes every copy it finds, so a copy is in the way only if it came later.
     held = [
-        f"`{describe_op(DeleteNode(row['key']))}` still has "
+        f"`{describe_op(DeleteNode(key))}` still has "
         + ", ".join(
             visible(name)
-            for name in sorted(row["types"])
+            for name in sorted(names)
         )
-        for row in rows
+        for key, names in (unmanaged or doubled).items()
     ]
 
     if not held:
@@ -172,14 +211,22 @@ def _refuse_unmanaged_relationships(tx, deletes: list[DeleteNode]) -> None:
     )
 
 
-def _commit(tx) -> None:
+def _commit(tx, session, plan: Plan) -> None:
     """Commit, turning a refusal at commit time into ApplyError. Neo4j checks
-    some constraints only then."""
-    from neo4j.exceptions import Neo4jError
+    some constraints only then.
+
+    One of them is that a deleted node has no relationships. Another writer
+    can add one after `_refuse_unmanaged_relationships` has looked, so a
+    refused commit looks again."""
+    from neo4j.exceptions import ConstraintError, DriverError, Neo4jError
 
     try:
         tx.commit()
     except Neo4jError as exc:
+        if isinstance(exc, ConstraintError):
+            with suppress(Neo4jError, DriverError):
+                _refuse_unmanaged_relationships(session, plan, rolled_back=True)
+
         raise ApplyError(
             f"the database refused the plan at commit: {exc.message or exc}; {ROLLED_BACK}"
         ) from exc
@@ -207,12 +254,145 @@ What `gse apply --init` asks of the database. Managed nodes are unique by
 carries `singleton: true`, so the second constraint allows one ledger: of two
 cold starts that begin together, the second waits at its CREATE and fails.
 """
-CONSTRAINTS = (
-    "CREATE CONSTRAINT graphstage_staged_key IF NOT EXISTS "
-    "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
-    "CREATE CONSTRAINT graphstage_one_ledger IF NOT EXISTS "
-    "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
-)
+ONE_LEDGER = "graphstage_one_ledger"
+CONSTRAINTS = {
+    "graphstage_staged_key": "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
+    ONE_LEDGER: "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+}
+
+
+def _change_schema(session, statement: str) -> None:
+    """Run one schema statement in a transaction of its own, because Neo4j does
+    not mix schema and data changes. Two sessions that change the schema at
+    the same time can deadlock, and the one that Neo4j ends tries again.
+
+    `execute_write` would try again by itself. After a refused statement it
+    reads from a connection that it has given back, though, and with version
+    6.4 of the driver that can leave another thread waiting for good."""
+    from neo4j.exceptions import Neo4jError
+
+    for wait in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        try:
+            session.run(statement).consume()
+
+            return
+        except Neo4jError as exc:
+            if wait is None or not exc.is_retryable():
+                raise
+
+        time.sleep(wait)
+
+
+def _create_constraint(session, name: str) -> None:
+    """Create one constraint.
+
+    Neo4j first builds an index of the same name. If the client or the server
+    goes away before the constraint is there, the index can stay behind, and
+    Neo4j refuses the constraint until somebody drops it."""
+    from neo4j.exceptions import ClientError, Neo4jError
+
+    create = f"CREATE CONSTRAINT {name} IF NOT EXISTS {CONSTRAINTS[name]}"
+
+    try:
+        _change_schema(session, create)
+    except ClientError as exc:
+        if exc.code != "Neo.ClientError.Schema.IndexWithNameAlreadyExists":
+            raise
+
+        # Refused once another session has created the constraint, which then holds the index.
+        with suppress(Neo4jError):
+            _change_schema(session, f"DROP INDEX {name} IF EXISTS")
+
+        _change_schema(session, create)
+
+
+def _ledgers(runner) -> list[dict]:
+    """The properties of every ledger node. By its name, the server would warn
+    of a property it has never stored."""
+    rows = runner.run("MATCH (m:_StagingMeta) RETURN properties(m) AS ledger")
+
+    return [row["ledger"] for row in rows]
+
+
+def _constrain_an_older_ledger(session, plan: Plan) -> bool:
+    """Create the one-ledger constraint if an earlier version started this
+    database: its ledger has no `singleton`. A ledger at another commit is
+    left as it is, since the apply refuses it unless an apply that is still
+    running moves it to the plan's `from_ref`.
+
+    Returns whether the constraint was created, so that the apply is to set
+    `singleton`. The database refuses the constraint to a user who may not
+    change its schema, and the plan can be applied without it. The ledger
+    then stays without `singleton`, and the next apply tries again."""
+    from neo4j.exceptions import Neo4jError
+
+    ledgers = _ledgers(session)
+
+    if (
+        len(ledgers) != 1
+        or ledgers[0].get("applied_ref") != plan.from_ref
+        or ledgers[0].get("singleton") is True
+    ):
+        return False
+
+    try:
+        _create_constraint(session, ONE_LEDGER)
+    except Neo4jError:
+        return False
+
+    return True
+
+
+def _stuck_ledger(applied_ref) -> LedgerError:
+    """The error for a ledger that is at no full commit id. No plan of `gse`
+    starts from it, so the message gives the two repairs."""
+    state = (
+        f"is at {shown(applied_ref)}, which is not a full commit id"
+        if applied_ref
+        else "has no applied_ref"
+    )
+
+    return LedgerError(
+        f"the (:_StagingMeta) ledger {state}, so no plan can start from it; set applied_ref "
+        "to the full id of the commit that the graph matches, as `git log -1 --format=%H <ref>` "
+        "prints it, or delete the graph and its ledger and load it again with "
+        "`gse apply --init <ref>`"
+    )
+
+
+def _commits_of(recorded: list) -> str:
+    """The commits that the ledger nodes are at, as a message names them."""
+    return ", ".join(
+        sorted(
+            str(ref)[:7]
+            for ref in recorded
+        )
+    )
+
+
+def _refuse_unfit(plan: Plan) -> None:
+    """Raise for a plan that no database may take: one that holds an error, an
+    op that breaks the rules of SPEC §4, or a ref that is no full commit id.
+    The ledger records the `to_ref`, and every plan that `gse` makes starts
+    from a full id."""
+    errors = tuple(compile_errors(plan.changeset))
+
+    if errors:
+        raise PlanUnappliable(errors)
+
+    problem = next(filter(None, map(op_problem, state_ops(plan.changeset))), None)
+
+    if problem is not None:
+        raise EmitError(problem)
+
+    for name, value in (("from_ref", plan.from_ref), ("to_ref", plan.to_ref)):
+        if name == "from_ref" and value is None:
+            continue
+
+        if not is_commit_id(value):
+            raise LedgerError(
+                f"the ledger holds a full commit id, and the plan's {name} is {shown_ref(value)}"
+            )
 
 
 def init_ledger(
@@ -247,33 +427,38 @@ def cold_start(
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The
-    constraints stay."""
+    constraints stay. The driver's exceptions are raised as in `apply_plan`."""
     from neo4j.exceptions import ConstraintError
 
-    from .errors import LedgerError, PlanUnappliable
-    from .ops import compile_errors
-
-    errors = tuple(compile_errors(plan.changeset))
-
-    if errors:
-        raise PlanUnappliable(errors)
+    _refuse_unfit(plan)
 
     if plan.from_ref is not None:
         raise LedgerError("a cold start takes a plan with no from_ref; apply this one with apply_plan")
 
     with driver.session(database=database) as session:
-        # Schema operations cannot share a transaction with data operations.
         for constraint in CONSTRAINTS:
-            session.run(constraint).consume()
+            _create_constraint(session, constraint)
 
         with session.begin_transaction() as tx:
-            if tx.run("MATCH (m:_StagingMeta) RETURN count(m) AS n").single()["n"]:
-                raise LedgerError(
-                    "a (:_StagingMeta) ledger already exists; refusing to re-init "
-                    "(wipe the database first if a cold start is really what you want)"
-                )
-
+            """
+            The nodes are counted first, so that a load which commits between
+            these two reads is known by its ledger.
+            """
             managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
+            recorded = [
+                ledger.get("applied_ref")
+                for ledger in _ledgers(tx)
+            ]
+
+            if len(recorded) == 1 and not is_commit_id(recorded[0]):
+                raise _stuck_ledger(recorded[0])
+
+            if recorded:
+                raise LedgerError(
+                    f"a (:_StagingMeta) ledger already exists, at {_commits_of(recorded)}; "
+                    "refusing to re-init (wipe the database first if a cold start is really "
+                    "what you want)"
+                )
 
             if managed:
                 """
@@ -299,7 +484,7 @@ def cold_start(
                 ) from exc
 
             _run_statements(tx, plan, stopped)
-            _commit(tx)
+            _commit(tx, session, plan)
 
 
 def apply_plan(
@@ -312,28 +497,33 @@ def apply_plan(
     """One transaction, per SPEC §7:
 
     1. Compare-and-swap the ledger from plan.from_ref to plan.to_ref. A
-       ledger at another ref is StalePlanError; no ledger, or more than
-       one, is LedgerError. Nothing is written in either case.
+       ledger at another commit is StalePlanError; no ledger, more than one,
+       or one at no full commit id is LedgerError. Nothing is written in any
+       of these cases.
     2. Execute the plan's statements in phase order.
     3. Commit — graph and ledger move together, or neither moves.
 
-    Refuses a plan containing CompileError ops (PlanUnappliable) before
-    opening a session at all.
+    Refuses a plan that holds CompileError ops (PlanUnappliable), an op that
+    breaks the rules of SPEC §4 (EmitError) or a ref that is no full commit id
+    (LedgerError), before opening a session.
+
+    A connection lost during the commit raises the driver's IncompleteCommit,
+    since the plan may or may not have been applied. Applying it again is
+    safe: the ledger refuses a plan that was applied. A connection that cannot
+    be made, or is lost earlier, raises the driver's DriverError or
+    Neo4jError, or a ValueError for an address that it cannot resolve. The
+    graph and the ledger are unchanged then.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""
-    from .errors import LedgerError, PlanUnappliable, StalePlanError
-    from .ops import compile_errors
-
-    errors = tuple(compile_errors(plan.changeset))
-
-    if errors:
-        raise PlanUnappliable(errors)
+    _refuse_unfit(plan)
 
     if plan.from_ref is None:
         raise LedgerError("cold-start plans go through init_ledger / `gse apply --init`")
 
     with driver.session(database=database) as session:
+        one_ledger = _constrain_an_older_ledger(session, plan)
+
         with session.begin_transaction() as tx:
             recorded = _locked_ledger(tx)
 
@@ -345,20 +535,28 @@ def apply_plan(
             if len(recorded) > 1:
                 raise LedgerError(
                     f"this database has {len(recorded)} (:_StagingMeta) ledger nodes, at "
-                    f"{', '.join(sorted(str(ref)[:7] for ref in recorded))}; "
+                    f"{_commits_of(recorded)}; "
                     "delete all but the one the graph matches, then apply again"
                 )
 
             if recorded[0] != plan.from_ref:
+                if not is_commit_id(recorded[0]):
+                    raise _stuck_ledger(recorded[0])
+
                 raise StalePlanError(
                     f"the ledger is at {str(recorded[0])[:7]} and this plan starts from "
                     f"{plan.from_ref[:7]}, so the graph has moved since the plan was "
                     f"compiled; re-plan from {recorded[0]}"
                 )
 
+            moved = {"applied_ref": plan.to_ref}
+
+            if one_ledger:
+                moved["singleton"] = True
+
             tx.run(
-                "MATCH (m:_StagingMeta) SET m.applied_ref = $to_ref REMOVE m._lock",
-                {"to_ref": plan.to_ref},
+                "MATCH (m:_StagingMeta) SET m += $moved REMOVE m._lock",
+                {"moved": moved},
             ).consume()
             _run_statements(tx, plan, stopped)
-            _commit(tx)
+            _commit(tx, session, plan)

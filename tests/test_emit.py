@@ -9,6 +9,8 @@ quoting."""
 
 from __future__ import annotations
 
+import enum
+
 import pytest
 
 from graphstage import (
@@ -54,6 +56,14 @@ def test_set_props_sends_removals_as_nulls_in_the_same_map():
         {"key": "frank", "set": {"badge": None, "employee_no": None, "name": "Frank"}},
     )
     assert list(stmt.params["set"]) == ["badge", "employee_no", "name"]
+
+
+def test_set_props_removes_a_zero_before_it_sets_it():
+    (stmt,) = emit_op(SetProps("k", {"a": -0.0, "b": 0, "c": [0.0], "d": 0.0}, ("e",)))
+
+    assert stmt.cypher == "MATCH (n:_Staged {_key: $key}) SET n += $zeros, n += $set"
+    assert stmt.params["zeros"] == {"a": None, "d": None}
+    assert repr(stmt.params["set"]) == "{'a': -0.0, 'b': 0, 'c': [0.0], 'd': 0.0, 'e': None}"
 
 
 def test_set_props_with_only_one_direction_emits_one_statement():
@@ -114,6 +124,30 @@ def test_labels_and_types_that_are_not_identifiers_are_quoted():
 
     (stmt,) = emit_op(CreateEdge("a", "1ST_CHOICE", "b"))
     assert "MERGE (a)-[:`1ST_CHOICE`]->(b)" in stmt.cypher
+
+
+class Plain(str, enum.Enum):
+    BOSS = "REPORTS_TO"
+
+
+class Named(str, enum.Enum):
+    BOSS = "REPORTS_TO"
+
+    def __str__(self) -> str:
+        return self.name
+
+
+@pytest.mark.parametrize("kind", [Plain, Named])
+def test_a_name_from_a_string_enum_is_written_by_its_value(kind):
+    """A plan file holds the value, and so does the line `gse plan` prints."""
+    for of in (
+        lambda name: CreateNode("k", frozenset({name}), {}),
+        lambda name: AddLabel("k", name),
+        lambda name: RemoveLabel("k", name),
+        lambda name: CreateEdge("a", name, "b"),
+        lambda name: DeleteEdge("a", name, "b"),
+    ):
+        assert emit_op(of(kind.BOSS)) == emit_op(of("REPORTS_TO"))
 
 
 @pytest.mark.parametrize(
