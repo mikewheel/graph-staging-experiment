@@ -82,7 +82,7 @@ from .plan import (
     render_plan,
 )
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 __all__ = [
     "AddLabel", "AnnotationOp", "ApplyError", "ApplyInterrupted", "Changeset",

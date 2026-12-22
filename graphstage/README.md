@@ -117,6 +117,28 @@ To make a release:
 1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and list the changes here under the new version.
 2. Merge, then push the tag on the merge commit.
 
+### 0.2.2
+
+| Change | 0.2.1 | 0.2.2 |
+|---|---|---|
+| A commit that the driver reports as done and that brought the session no new bookmark. Neo4j 5.2 to 5.5 and 5.11 and later answer so when they close the connection just before the commit arrives, as after `CALL dbms.killConnection` or during a `docker stop` or restart | `apply_plan` and `cold_start` return with nothing stored, and `gse apply` reports success with exit status 0 | The driver's `IncompleteCommit`, and `gse apply` prints its line for a connection lost during the commit, with exit status 2. A plan from a commit to itself is not checked (SPEC §7) |
+| An error of the database at commit other than one that the driver files under `ClientError` or a temporary error of the transaction, such as `DatabaseUnavailable` from a server that is shutting down, which has carried the commit out | `ApplyError`, which says that the transaction was rolled back and the graph and the ledger are unchanged | The driver's `IncompleteCommit`, raised from the database's error. `gse apply` prints `the database answered the commit with <code>: <reason>, so the plan may or may not have been applied`, with exit status 2 |
+| A statement of the apply's own that the database refuses inside the transaction: the lock and the move of the ledger, the look for relationships that the plan does not manage, and in a first load the count of the managed nodes and the read and the creation of the ledger | The driver's `Neo4jError` | `ApplyError`, which names the step and has the driver's error as `__cause__` |
+| `ApplyError` | No attributes of its own | `code`, the database's status code or `None`, and `retryable`, true where the driver calls the refusal temporary. Both are keyword-only in the constructor, so `ApplyError("message")` works as before |
+| `gse apply` after a refusal that the driver calls temporary, such as a deadlock or a wait for the ledger past the server's time limit on locks | For a statement of the plan or the commit, the line `the database refused ...`, without advice. For a statement of the apply's own, such as the lock on the ledger, a line that names the driver's error, such as `TransientError` | The line `the database refused ...`, which names the op or the step, ends with `the database reports the cause as temporary, so run the same command again`. Exit status 2, as before |
+| A constraint of the database's own that has the name `graphstage_staged_key` or `graphstage_one_ledger`, on another label or property, on several properties, on relationships, or with no index of its own | A first load goes on without the uniqueness, with exit status 0. An apply to a database that 0.1.0 loaded sets `singleton` on the ledger without its constraint | A first load stops with `LedgerError`, which quotes the constraint and the statement that drops it, before it writes the ledger or a node. The apply goes on and leaves the ledger without `singleton` |
+| A relationship that another session deletes while an apply looks for relationships the plan does not manage | `TypeError` | Left out |
+| A second name that a manifest module gives itself in `sys.modules` | Stays for the rest of the process | Removed when `load_manifests` returns or raises. `sys.modules.setdefault` and an assignment behave alike (SPEC §2.4) |
+| `gse plan A B` where B no longer sets a second name that a module of B imports, or sets it in a module that sorts after the importer | B is compiled with the shared module of A, without an error | `MANIFEST_LOAD_ERROR` with `ModuleNotFoundError`, as in a process of its own |
+| An `import` of a second name inside `matches` or the `key` of an identity | Reads the module that stands under the name when the method runs | `MANIFEST_LOAD_ERROR`, whose message says to import at the top of the module |
+| An import that leads to a manifest module of another compile, as when two threads compile at once | The other commit's code, without an error | `MANIFEST_LOAD_ERROR` |
+| A top-level name for a class that a function of an earlier manifest module made, beside a subclass that gives another `label` or its own `matches` | Loads, and the files that only the class matched lose its label or their node | `MANIFEST_LOAD_ERROR`. The name is left alone when a manifest extends the class with the same `label` and inherits its `matches`. Where the subclass changes them on purpose, `del` the name after the subclass |
+| A manifest class, or a function that builds one, kept from another compile in a package, the builtins or an object under a `sys.modules` name | The commit gets the `label` and `matches` of the other compile, or the class is dropped without an error | `MANIFEST_LOAD_ERROR`, except for the forms that SPEC §2.4 lists as not checked: among them a top-level name for a kept class that a `class` statement built, also one that a factory such as `folder` returned, which is still dropped, and a `class` statement on a base that a `type(...)` call of another compile made |
+
+If 0.2.2 refuses the commit that a database is at, no plan can start from it. Move the database to a corrected commit with 0.2.1 before upgrading, or rebuild it afterwards as in step 11 of [AGENTS.md](../AGENTS.md).
+
+New: `scripts/driver_wait.py`, run with `just driver-wait`, which shows whether the installed neo4j driver leaves a thread waiting after a refused statement.
+
 ### 0.2.1
 
 | Change | 0.2.0 | 0.2.1 |
