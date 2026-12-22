@@ -343,7 +343,7 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | An op breaks the rules of §4, or two ops do not go together (§4) | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
-| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either, and the next apply tries again |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, or holds another constraint under that name, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
 | The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
@@ -359,6 +359,15 @@ Neo4j builds the index of a constraint first, under the constraint's name, and r
 |---|---|
 | A RANGE index on the nodes of the constraint's label, over its one property, as an interrupted load can leave behind | Dropped, and the constraint is created |
 | Any other index, and one that the database does not let the user read with `SHOW INDEXES` | Kept. `cold_start` raises the driver's `ClientError` with the code `Neo.ClientError.Schema.IndexWithNameAlreadyExists`, whose message names the index, before it writes the ledger or a node. `apply_plan` goes on without the constraint |
+
+`CREATE CONSTRAINT ... IF NOT EXISTS` goes by the name, so Neo4j keeps another constraint that has one of the two names and reports no error. Each constraint is read back with `SHOW CONSTRAINTS` once it is created:
+
+| Constraint of the name `graphstage_staged_key` or `graphstage_one_ledger` | Result |
+|---|---|
+| On the nodes of the constraint's label, over its one property, with an index that it owns: a uniqueness constraint or a node key | The load goes on |
+| Any other: on another label or property, on more than one property, on relationships, or one that owns no index | Kept. `cold_start` raises `LedgerError`, whose message quotes the constraint and gives the statement that drops it, before it writes the ledger or a node. `apply_plan` goes on without the constraint of its own, and leaves the ledger without `singleton` |
+| None, where a constraint of another name already holds the property unique and Neo4j creates no second | The load goes on |
+| One that the database does not let the user read | The load goes on |
 
 Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
 

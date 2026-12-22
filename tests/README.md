@@ -53,7 +53,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_changeset_rules.py` | `compiler` | Which ops a changeset may hold for one key or one edge, refused alike by the plan writer, the plan reader and the apply, and passed by every range of the demo repository |
 | `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
 | `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
-| `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start, apply, the ledger, rollback, other data in the database, Ctrl-C |
+| `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start and its constraints, apply, the ledger, rollback, other data in the database, Ctrl-C |
 | `test_neo4j_connectivity.py` | `neo4j` for the round trip | One round trip to the database, and the skip when `LOCAL_NEO4J_URI` is not set |
 | `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
 | `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |

@@ -115,9 +115,10 @@ class StalePlanError(GraphStageError):
 
 class LedgerError(GraphStageError):
     """The ledger node is missing or duplicated or at no full commit id, a cold
-    start found a ledger or managed nodes in the database, or a plan has refs
-    that do not suit the call: one for `cold_start` given to `apply_plan`, the
-    other way round, or a ref that is no full commit id."""
+    start found a ledger or managed nodes in the database, or another
+    constraint under one of the names that it gives to its own, or a plan has
+    refs that do not suit the call: one for `cold_start` given to `apply_plan`,
+    the other way round, or a ref that is no full commit id."""
 
 
 class UnknownRefError(GraphStageError):

@@ -539,6 +539,7 @@ A compile error names its file or manifest, and the fix is a new commit.
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
 | `database at ...: ClientError` with `There already exists an index called 'graphstage_staged_key'`, or `'graphstage_one_ledger'` | An index of the database has a name that graphstage gives to a constraint | Read it with `SHOW INDEXES`, drop it, and create it under another name if something uses it |
+| `this database has another constraint under the name graphstage_staged_key`, or `graphstage_one_ledger` | A constraint of the database has a name that graphstage gives to one of its own. The message quotes it | Drop it with the statement the message gives, and create it under another name if something uses it |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
 | `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |

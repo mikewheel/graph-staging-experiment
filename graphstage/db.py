@@ -389,6 +389,44 @@ def _index_in_the_way(session, name: str) -> str | None:
     return "leftover" if shape == ("RANGE", "NODE", [label], [key]) else "other"
 
 
+def _other_constraint(session, name: str) -> str | None:
+    """The constraint that the database holds under the name of one of
+    `CONSTRAINTS`, if it is another one: the statement that creates it, as
+    SHOW CONSTRAINTS gives it.
+
+    The name promises that no two nodes of the label hold the same value of
+    the property. Neo4j holds values unique through an index that the
+    constraint owns, so a constraint on the nodes of the label, over the one
+    property, with an index of its own is the right one, whatever the
+    server's version calls its type.
+
+    None also means that no constraint has the name, or that the database
+    does not let this user read its constraints. Neo4j creates no second
+    constraint where one of another name already holds the property unique."""
+    from neo4j.exceptions import Neo4jError
+
+    label, key = UNIQUE[name]
+
+    try:
+        found = session.run(
+            "SHOW CONSTRAINTS YIELD name, entityType, labelsOrTypes, properties, ownedIndex, "
+            "createStatement WHERE name = $name",
+            {"name": name},
+        ).single()
+    except Neo4jError:
+        return None
+
+    if found is None:
+        return None
+
+    shape = (found["entityType"], found["labelsOrTypes"], found["properties"])
+
+    if shape == ("NODE", [label], [key]) and found["ownedIndex"] is not None:
+        return None
+
+    return found["createStatement"]
+
+
 def _create_constraint(session, name: str) -> None:
     """Create one constraint.
 
@@ -397,7 +435,11 @@ def _create_constraint(session, name: str) -> None:
     Neo4j refuses the constraint until somebody drops it. That index is
     dropped here. Any other index of the name stays, and so does one that
     the database does not let this user read. The refusal is then raised:
-    the driver's ClientError, whose message names the index."""
+    the driver's ClientError, whose message names the index.
+
+    `IF NOT EXISTS` goes by the name, so Neo4j leaves another constraint of
+    the name in place and reports no error. The constraint is read back, and
+    another one raises LedgerError."""
     from neo4j.exceptions import ClientError, Neo4jError
 
     create = f"CREATE CONSTRAINT {name} IF NOT EXISTS {CONSTRAINTS[name]}"
@@ -423,6 +465,18 @@ def _create_constraint(session, name: str) -> None:
 
         _change_schema(session, create)
 
+    other = _other_constraint(session, name)
+
+    if other is not None:
+        label, key = UNIQUE[name]
+
+        raise LedgerError(
+            f"this database has another constraint under the name {name}: {other}; graphstage "
+            f"needs the name for the uniqueness of {key} on the nodes labelled {label}, so drop "
+            f"that constraint with `DROP CONSTRAINT {name}`, and create it again under another "
+            "name if something uses it"
+        )
+
 
 def _ledgers(runner) -> list[dict]:
     """The properties of every ledger node. By its name, the server would warn
@@ -440,9 +494,10 @@ def _constrain_an_older_ledger(session, plan: Plan) -> bool:
 
     Returns whether the constraint was created, so that the apply is to set
     `singleton`. The database refuses the constraint to a user who may not
-    change its schema, and while another index has its name, and the plan can
-    be applied without it. The ledger then stays without `singleton`, and the
-    next apply tries again."""
+    change its schema, and while another index has its name, and it keeps
+    another constraint that has the name. The plan can be applied without
+    the constraint. The ledger then stays without `singleton`, and the next
+    apply tries again."""
     from neo4j.exceptions import Neo4jError
 
     ledgers = _ledgers(session)
@@ -456,7 +511,7 @@ def _constrain_an_older_ledger(session, plan: Plan) -> bool:
 
     try:
         _create_constraint(session, ONE_LEDGER)
-    except Neo4jError:
+    except (Neo4jError, LedgerError):
         return False
 
     return True
@@ -549,7 +604,8 @@ def cold_start(
     An index that an interrupted cold start left under the name of a
     constraint is replaced. Another index of such a name stays, and the
     driver's ClientError for the refused constraint is raised before the
-    ledger or a node is written.
+    ledger or a node is written. Another constraint of such a name stays as
+    well, and raises LedgerError at the same point.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The

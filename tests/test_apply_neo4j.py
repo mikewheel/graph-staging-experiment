@@ -55,6 +55,7 @@ from graphstage import (
 from graphstage.__main__ import main
 from graphstage.db import (
     CONSTRAINTS,
+    UNIQUE,
     _change_schema,
     _create_constraint,
     _follows_an_error_of,
@@ -1635,6 +1636,191 @@ def test_cli_init_names_another_index_that_has_the_name_of_a_constraint(
             session.run(f"DROP INDEX {name} IF EXISTS").consume()
 
 
+OTHER_CONSTRAINTS = [
+    ("graphstage_staged_key", "FOR (p:Person) REQUIRE p.name IS UNIQUE"),
+    ("graphstage_staged_key", "FOR (n:Other) REQUIRE n._key IS UNIQUE"),
+    ("graphstage_staged_key", "FOR (n:_Staged) REQUIRE n.id IS UNIQUE"),
+    ("graphstage_staged_key", "FOR (n:_Staged) REQUIRE (n._key, n.id) IS UNIQUE"),
+    ("graphstage_staged_key", "FOR ()-[r:_Staged]-() REQUIRE r._key IS UNIQUE"),
+    ("graphstage_one_ledger", "FOR (m:Other) REQUIRE m.singleton IS UNIQUE"),
+    ("graphstage_one_ledger", "FOR (m:_StagingMeta) REQUIRE m.applied_ref IS UNIQUE"),
+    ("graphstage_one_ledger", "FOR (n:_Staged) REQUIRE n._key IS UNIQUE"),
+]
+
+
+@pytest.mark.parametrize("name, constraint", OTHER_CONSTRAINTS)
+def test_a_first_load_stops_at_another_constraint_that_has_the_name_of_its_own(
+    new_db,
+    fixture_repo,
+    name,
+    constraint,
+):
+    """`CREATE CONSTRAINT ... IF NOT EXISTS` goes by the name, so Neo4j keeps
+    a constraint on another label, on another property, on two properties or
+    on relationships, and reports no error. The load reads the constraint
+    back and ends before it writes. A release of Neo4j that refuses a
+    uniqueness constraint on relationships, as 5.1 and 5.3 do, skips that
+    case."""
+    from neo4j.exceptions import Neo4jError
+
+    with new_db.session() as session:
+        try:
+            session.run(f"CREATE CONSTRAINT {name} {constraint}").consume()
+        except Neo4jError:
+            if "-[" not in constraint:
+                raise
+
+            pytest.skip("this release of Neo4j has no uniqueness constraints on relationships")
+
+    held = constraint_called(new_db, name)
+    label, key = UNIQUE[name]
+
+    try:
+        with pytest.raises(LedgerError) as refused:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+        assert str(refused.value) == (
+            f"this database has another constraint under the name {name}: "
+            f"{held['createStatement']}; graphstage needs the name for the uniqueness of {key} "
+            f"on the nodes labelled {label}, so drop that constraint with "
+            f"`DROP CONSTRAINT {name}`, and create it again under another name if something "
+            "uses it"
+        )
+        assert constraint_called(new_db, name) == held
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+
+
+def test_cli_init_names_another_constraint_that_has_the_name_of_its_own(
+    new_db,
+    fixture_repo,
+    capsys,
+):
+    name = "graphstage_staged_key"
+
+    with new_db.session() as session:
+        session.run(f"CREATE CONSTRAINT {name} FOR (p:Person) REQUIRE p.name IS UNIQUE").consume()
+
+    try:
+        status = main(["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)])
+        printed = capsys.readouterr()
+        (line,) = printed.err.splitlines()
+
+        assert status == 2
+        assert line.startswith(f"error: this database has another constraint under the name {name}: ")
+        assert line.endswith(
+            f"drop that constraint with `DROP CONSTRAINT {name}`, and create it again under "
+            "another name if something uses it"
+        )
+        assert printed.out == ""
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+
+
+def constraints_read_back(monkeypatch) -> list[str]:
+    """The names of the constraints that a load asks the database to show,
+    as a list that grows with each question."""
+    import neo4j
+
+    run = neo4j.Session.run
+    asked = []
+
+    def run_and_note(session, query, *args):
+        if query.startswith("SHOW CONSTRAINTS"):
+            asked.append(args[0]["name"])
+
+        return run(session, query, *args)
+
+    monkeypatch.setattr(neo4j.Session, "run", run_and_note)
+
+    return asked
+
+
+@pytest.mark.parametrize("name", ["graphstage_staged_key", "held_under_another_name"])
+def test_a_first_load_goes_on_where_the_key_is_already_unique(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    name,
+):
+    """The constraint is there before the load, under the name that
+    graphstage gives it or under another one, where Neo4j creates no second
+    constraint. The load reads both of its names back and writes the graph."""
+    with new_db.session() as session:
+        session.run(f"CREATE CONSTRAINT {name} FOR (n:_Staged) REQUIRE n._key IS UNIQUE").consume()
+
+    held = constraint_called(new_db, name)
+    asked = constraints_read_back(monkeypatch)
+
+    try:
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+        monkeypatch.undo()
+
+        assert asked == list(CONSTRAINTS)
+        assert constraint_called(new_db, name) == held
+        assert snapshot(new_db) == expected_db(
+            materialize(fixture_repo.repo, sha(fixture_repo, "A1")),
+            sha(fixture_repo, "A1"),
+        )
+    finally:
+        monkeypatch.undo()
+
+        with new_db.session() as session:
+            session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["no rows", "an error"],
+)
+def test_a_first_load_goes_on_past_a_constraint_that_it_cannot_read(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    answer,
+):
+    """The database shows this user no constraint, or refuses the question,
+    while another constraint has the name."""
+    import neo4j
+    from neo4j.exceptions import ClientError
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+    asked = []
+
+    with new_db.session() as session:
+        session.run(f"CREATE CONSTRAINT {name} FOR (p:Person) REQUIRE p.name IS UNIQUE").consume()
+
+    def run_without_the_right_to_read(session, query, *args):
+        if not query.startswith("SHOW CONSTRAINTS"):
+            return run(session, query, *args)
+
+        asked.append(args[0]["name"])
+
+        if answer == "an error":
+            raise ClientError("this user may not read the constraints")
+
+        return run(session, query, {"name": "hidden"})
+
+    monkeypatch.setattr(neo4j.Session, "run", run_without_the_right_to_read)
+
+    try:
+        init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+        monkeypatch.undo()
+
+        assert asked == list(CONSTRAINTS)
+        assert ledger_ref(new_db) == sha(fixture_repo, "A1")
+    finally:
+        monkeypatch.undo()
+
+        with new_db.session() as session:
+            session.run(f"DROP CONSTRAINT {name} IF EXISTS").consume()
+
+
 def twice_at_once(call) -> list[str]:
     """The outcomes of two calls that start at the same moment, sorted: the
     name of the exception, or "done"."""
@@ -1735,6 +1921,15 @@ def index_called(driver, name: str) -> dict | None:
     return None if found is None else found.data()
 
 
+def constraint_called(driver, name: str) -> dict | None:
+    """What SHOW CONSTRAINTS tells of the constraint of this name, or None
+    without one."""
+    with driver.session() as session:
+        found = session.run("SHOW CONSTRAINTS YIELD * WHERE name = $name", {"name": name}).single()
+
+    return None if found is None else found.data()
+
+
 def test_an_apply_holds_an_older_ledger_to_one_node(older_db, fixture_repo):
     import neo4j
 
@@ -1818,6 +2013,42 @@ def test_an_older_ledger_moves_on_where_the_constraint_is_refused(
     apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
 
     assert "graphstage_one_ledger" in constraints(older_db)
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A2")),
+        sha(fixture_repo, "A2"),
+    )
+
+
+def test_an_older_ledger_moves_on_past_another_constraint_that_has_the_name(
+    older_db,
+    fixture_repo,
+):
+    """Neo4j keeps the constraint and reports no error. `singleton` says that
+    the ledger's own constraint is there, so the ledger stays without it
+    until an apply has created that constraint."""
+    repo = fixture_repo.repo
+    name = "graphstage_one_ledger"
+
+    with older_db.session() as session:
+        session.run(f"CREATE CONSTRAINT {name} FOR (p:Person) REQUIRE p.name IS UNIQUE").consume()
+
+    held = constraint_called(older_db, name)
+
+    try:
+        apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
+
+        with older_db.session() as session:
+            ledger = session.run("MATCH (m:_StagingMeta) RETURN properties(m) AS held").single()["held"]
+
+        assert ledger == {"applied_ref": sha(fixture_repo, "A1")}
+        assert constraint_called(older_db, name) == held
+    finally:
+        with older_db.session() as session:
+            session.run(f"DROP CONSTRAINT {name}").consume()
+
+    apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
+
+    assert constraint_called(older_db, name)["labelsOrTypes"] == ["_StagingMeta"]
     assert snapshot(older_db) == expected_db(
         materialize(repo, sha(fixture_repo, "A2")),
         sha(fixture_repo, "A2"),

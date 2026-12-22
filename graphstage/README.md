@@ -97,7 +97,7 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 | Addressing | Every managed node carries the label `_Staged` and its key in the property `_key` |
 | Other data | A property graphstage did not write survives each update that does not name it. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError`. Between two managed nodes, one with the type and direction of an edge in the plan is taken for that edge: creating the edge keeps it, and deleting the edge deletes it |
 | Failure | A refused statement, a refused commit or a stop request rolls the transaction back, leaving the graph and the ledger as they were. A connection lost during the commit leaves open whether the plan was applied, and the ledger says which |
-| Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction. An index that an interrupted cold start left under the name of a constraint is replaced, and any other index of that name stops the cold start with the driver's `ClientError` |
+| Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction. An index that an interrupted cold start left under the name of a constraint is replaced, any other index of that name stops the cold start with the driver's `ClientError`, and a constraint of another shape under that name stops it with `LedgerError` |
 
 ## Conventions in the code
 
