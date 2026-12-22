@@ -57,7 +57,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
 | `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
 | `test_scalar_types.py` | `compiler` | Property values compared with their types, lists included |
-| `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module and what a manifest may import |
+| `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module, what a manifest may import, and the code that manifest modules share within one compile |
 | `test_tree_entries.py` | `compiler` | Symbolic links, submodules, objects missing from the repository |
 | `test_ir_and_ordering.py` | `compiler` | The five phases, one node op per key, determinism of the order |
 | `test_emit.py` | `compiler` | The Cypher text and parameters of every op |

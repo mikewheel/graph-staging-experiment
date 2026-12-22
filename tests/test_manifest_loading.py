@@ -8,6 +8,8 @@ the compile fails with MANIFEST_LOAD_ERROR naming the module.
 from __future__ import annotations
 
 import gc
+import importlib.util
+import json
 import os
 import pickle
 import shutil
@@ -29,8 +31,10 @@ from graphstage import (
     DeleteNode,
     ManifestLoadError,
     PendingEdge,
+    apply_changeset,
     build_init_plan,
     build_plan,
+    compile_errors,
     compile_warnings,
     load_manifests,
     loader,
@@ -1111,7 +1115,8 @@ def shared_rules():
     `sys.modules` with the test."""
     yield
 
-    sys.modules.pop("shared_rules", None)
+    for name in ("shared_rules", "shared.rules"):
+        sys.modules.pop(name, None)
 
 
 def test_a_subclass_of_what_an_earlier_manifest_module_makes_is_a_manifest(
@@ -1618,12 +1623,13 @@ def test_a_name_for_a_class_whose_label_is_not_in_its_body_is_refused(
         load_manifests(repo, head)
 
 
-def test_a_second_compile_under_a_kept_name_gives_the_same_manifests(
+def test_a_second_compile_under_a_name_set_by_default_runs_its_own_code(
     tmp_path,
     shared_rules,
 ):
-    """`setdefault` keeps the module of the first compile under the name, and
-    `Spares` of the second compile is a manifest of that module."""
+    """The name that `setdefault` wrote in the first compile is gone when the
+    second one starts, so the function there makes the base of `Things` in
+    the module that has `Parts`."""
     repo, _, head = mini_repo(
         tmp_path / "data",
         {
@@ -1633,10 +1639,479 @@ def test_a_second_compile_under_a_kept_name_gives_the_same_manifests(
     )
 
     for _ in range(2):
-        assert [
-            lm.qualname
-            for lm in load_manifests(repo, head)
-        ] == ["shared.Parts", "things.Things", "things.Tools"]
+        parts, things, tools = load_manifests(repo, head)
+        made_in = type(things.manifest).__mro__[1].__module__
+
+        assert (parts.qualname, things.qualname, tools.qualname) == (
+            "shared.Parts",
+            "things.Things",
+            "things.Tools",
+        )
+        assert made_in is type(parts.manifest).__module__
+
+
+# --- a second name serves one compile -----------------------------------------
+
+IN_A_PROCESS_OF_ITS_OWN = '''\
+import json
+import sys
+
+import pygit2
+
+from graphstage import CompileFailed, materialize
+
+try:
+    graph = materialize(pygit2.Repository(sys.argv[1]), sys.argv[2])
+except CompileFailed as failed:
+    found = {"errors": [[error.code, error.subject, error.detail] for error in failed.errors]}
+else:
+    found = {"labels": {key: sorted(node.labels) for key, node in graph.nodes.items()}}
+
+print(json.dumps(found))
+'''
+USES = USES_THE_FACTORY.format(more="")
+ONE_THING = {"manifests/things.py": USES, "things/one.yaml": "id: one\n"}
+NO_SHARED_RULES = {
+    "errors": [
+        [
+            "MANIFEST_LOAD_ERROR",
+            "manifests/things.py",
+            "ModuleNotFoundError: No module named 'shared_rules'",
+        ]
+    ]
+}
+
+
+def shares(register: str, suffix: str = "") -> str:
+    """manifests/shared.py, with the statement that gives it a second name."""
+    return SHARES_A_FACTORY.format(register=register, suffix=suffix)
+
+
+def in_a_process_of_its_own(repo, ref) -> dict:
+    """What a new process makes of a commit: the labels of its nodes, or its
+    compile errors."""
+    done = subprocess.run(
+        [sys.executable, "-c", IN_A_PROCESS_OF_ITS_OWN, repo.path, str(ref)],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    )
+
+    assert done.returncode == 0, done.stderr
+
+    return json.loads(done.stdout)
+
+
+def in_a_plan(repo, old, new) -> dict:
+    """What a plan from `old` makes of `new`, in the same form."""
+    before = materialize(repo, old)
+    changeset = build_plan(repo, old, new).changeset
+    errors = compile_errors(changeset)
+
+    if errors:
+        return {
+            "errors": [
+                [error.code, error.subject, error.detail]
+                for error in errors
+            ]
+        }
+
+    return {
+        "labels": {
+            key: sorted(node.labels)
+            for key, node in apply_changeset(before, changeset).nodes.items()
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "before, after, found",
+    [
+        (
+            {"manifests/shared.py": shares(EACH_TIME)},
+            {"manifests/shared.py": shares("", "2")},
+            NO_SHARED_RULES,
+        ),
+        (
+            {"manifests/shared.py": shares(EACH_TIME)},
+            {"manifests/z_shared.py": shares(EACH_TIME, "2")},
+            NO_SHARED_RULES,
+        ),
+        (
+            {"manifests/shared.py": shares(ONCE)},
+            {"manifests/shared.py": shares(ONCE, "2")},
+            {"labels": {"things/one.yaml": ["Thing2"]}},
+        ),
+    ],
+    ids=[
+        "the target sets no name",
+        "the target sets the name after the import",
+        "the target changes the code under a name set by default",
+    ],
+)
+def test_a_plan_makes_of_the_target_commit_what_a_process_of_its_own_makes(
+    tmp_path,
+    shared_rules,
+    before,
+    after,
+    found,
+):
+    """A plan compiles the starting commit and then the target commit in one
+    process. The second name of the starting commit used to lead the target
+    commit to its code, and the plan showed no error and no change."""
+    repo, old, new = mini_repo(
+        tmp_path / "data",
+        after | ONE_THING,
+        parent_files=before | ONE_THING,
+    )
+
+    assert in_a_plan(repo, old, new) == found
+    assert in_a_process_of_its_own(repo, new) == found
+
+
+@pytest.mark.parametrize(
+    "register, imports",
+    [
+        ('sys.modules.setdefault("shared.rules", sys.modules[__name__])', "from shared.rules import folder"),
+        (ONCE, "from shared_rules import *"),
+        (ONCE, 'import importlib\n\nfolder = importlib.import_module("shared_rules").folder'),
+    ],
+    ids=["a name with a dot", "a star import", "importlib"],
+)
+def test_a_second_name_serves_one_compile_however_it_is_written_and_read(
+    tmp_path,
+    shared_rules,
+    register,
+    imports,
+):
+    """The target commit changes the function under a name that the starting
+    commit set by default."""
+    uses = imports + '\n\n\nclass Things(folder("Thing", "things/")):\n    pass\n'
+    rest = {"manifests/things.py": uses, "things/one.yaml": "id: one\n"}
+    repo, old, new = mini_repo(
+        tmp_path / "data",
+        rest | {"manifests/shared.py": shares(register, "2")},
+        parent_files=rest | {"manifests/shared.py": shares(register)},
+    )
+    found = {"labels": {"things/one.yaml": ["Thing2"]}}
+
+    assert in_a_plan(repo, old, new) == found
+    assert in_a_process_of_its_own(repo, new) == found
+    assert "shared.rules" not in sys.modules
+
+
+@pytest.mark.parametrize("register", [EACH_TIME, ONCE], ids=["assigned", "set by default"])
+def test_a_second_name_is_gone_after_a_load_that_fails(
+    tmp_path,
+    shared_rules,
+    register,
+):
+    """The module after the one with the name raises."""
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {
+            "manifests/shared.py": shares(register),
+            "manifests/things.py": USES + '\nraise RuntimeError("stop")\n',
+        },
+    )
+
+    with pytest.raises(ManifestLoadError, match="RuntimeError: stop"):
+        load_manifests(repo, head)
+
+    assert "shared_rules" not in sys.modules
+
+
+REGISTERS_MORE = '''
+import types
+
+import meeting
+
+meeting.module = sys.modules[__name__]
+sys.modules["shared_values"] = types.SimpleNamespace(prefix="things/")
+sys.modules["shared_module"] = types.ModuleType("shared_module")
+'''
+
+
+def test_a_load_removes_the_second_names_of_its_own_modules_and_no_other(
+    tmp_path,
+    monkeypatch,
+    shared_rules,
+):
+    """A name stays when it leads to an object or a module that a manifest
+    made, or to the manifest module of another load."""
+    meeting = types.ModuleType("meeting")
+
+    for name in ("meeting", "shared_values", "shared_module", "of_another_load"):
+        monkeypatch.setitem(sys.modules, name, meeting)
+
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/shared.py": shares(EACH_TIME) + REGISTERS_MORE, "manifests/things.py": USES},
+    )
+    load_manifests(repo, head)
+    earlier = meeting.module
+    sys.modules["of_another_load"] = earlier
+    load_manifests(repo, head)
+
+    assert "shared_rules" not in sys.modules
+    assert sys.modules["of_another_load"] is earlier
+    assert sys.modules["shared_values"].prefix == "things/"
+    assert sys.modules["shared_module"].__name__ == "shared_module"
+
+
+BRITTLE = '''\
+FIRST = 1
+
+import no_such_dependency
+
+SECOND = 2
+'''
+
+
+def test_a_load_leaves_lazily_imported_modules_unloaded(tmp_path, monkeypatch):
+    """`importlib.util.LazyLoader` runs a module when it is first asked for an
+    attribute. The end of a load used to ask every module in `sys.modules`
+    for its name, which ran both. The import of `brittle` fails, and its
+    first use then raised AttributeError in place of the ModuleNotFoundError."""
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    (installed / "sound.py").write_text("VALUE = 1\n")
+    (installed / "brittle.py").write_text(BRITTLE)
+    monkeypatch.syspath_prepend(str(installed))
+    modules = []
+
+    for name in ("sound", "brittle"):
+        spec = importlib.util.find_spec(name)
+        spec.loader = importlib.util.LazyLoader(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
+        modules.append(module)
+
+    sound, brittle = modules
+    lazy = type(sound)
+    repo, _, head = mini_repo(
+        tmp_path / "data",
+        {"manifests/things.py": THINGS.format(label="Thing", edge_type="PART_OF")},
+    )
+    load_manifests(repo, head)
+
+    assert lazy is not types.ModuleType
+    assert type(sound) is type(brittle) is lazy
+
+    with pytest.raises(ModuleNotFoundError, match="no_such_dependency"):
+        brittle.SECOND
+
+
+IMPORTS_IN_MATCHES = '''\
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        from shared_rules import folder
+
+        return ctx.path.startswith("things/")
+'''
+
+
+@pytest.mark.parametrize(
+    "register, name",
+    [
+        (EACH_TIME, "shared_rules"),
+        ('sys.modules["shared.rules"] = sys.modules[__name__]', "shared.rules"),
+    ],
+    ids=["a plain name", "a name with a dot"],
+)
+def test_an_import_of_a_second_name_inside_matches_fails_in_every_process(
+    tmp_path,
+    shared_rules,
+    register,
+    name,
+):
+    """`matches` runs when the manifests have loaded and the name is gone. It
+    used to find the module of whichever commit had loaded last. For a name
+    with a dot, Python looks for the package first, and its error named
+    `shared`."""
+    refused = {
+        "errors": [
+            [
+                "MANIFEST_LOAD_ERROR",
+                "manifests/things.py",
+                f"things.Things.matches() raised ImportError: {name!r} is a second name "
+                "of manifests/shared.py, and it lasts until the manifests of the commit have "
+                "loaded; import it at the top of the manifest module (while reading "
+                "things/one.yaml)",
+            ]
+        ]
+    }
+    shared = {"manifests/shared.py": shares(register), "things/one.yaml": "id: one\n"}
+    repo, old, new = mini_repo(
+        tmp_path / "data",
+        shared | {"manifests/things.py": IMPORTS_IN_MATCHES.replace("shared_rules", name)},
+        parent_files=shared | {"manifests/things.py": USES.replace("shared_rules", name)},
+    )
+
+    assert in_a_plan(repo, old, new) == refused
+    assert in_a_process_of_its_own(repo, new) == refused
+
+
+MEETS = '''
+import meeting
+
+meeting.both_have_the_name.wait(timeout=10)
+'''
+NOT_SHARED = (
+    "ImportError: 'shared_rules' leads to manifests/shared.py as another compile ran it, with "
+    "the rules of that commit; a second name serves one compile, so compile commits whose "
+    "manifests share code one at a time",
+    "ModuleNotFoundError: No module named 'shared_rules'",
+)
+
+
+@pytest.fixture
+def switching_often():
+    """Python switches threads every few instructions, so two compiles that
+    run at once take turns at many points."""
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+
+    yield
+
+    sys.setswitchinterval(interval)
+
+
+@pytest.mark.parametrize(
+    "register, uses",
+    [(EACH_TIME, USES), (ONCE, USES)],
+    ids=["assigned", "set by default"],
+)
+@pytest.mark.parametrize(
+    "in_step, rounds",
+    [(MEETS, 25), ("", 150)],
+    ids=["both set the name before either reads it", "at any point"],
+)
+def test_threads_that_share_code_under_one_name_get_their_own_commit_or_an_error(
+    tmp_path,
+    monkeypatch,
+    shared_rules,
+    switching_often,
+    register,
+    uses,
+    in_step,
+    rounds,
+):
+    """Two threads compile two commits at once, and `sys.modules` has one
+    module under the name. A thread used to run the function of the other
+    commit, and gave that commit's label without an error. The `import`
+    statement refuses the module of the other compile."""
+    rest = {"manifests/things.py": uses, "things/one.yaml": "id: one\n"}
+    repo, first, second = mini_repo(
+        tmp_path / "data",
+        rest | {"manifests/shared.py": shares(register + in_step, "2")},
+        parent_files=rest | {"manifests/shared.py": shares(register + in_step)},
+    )
+    own = {first: ["Thing"], second: ["Thing2"]}
+    meeting = types.ModuleType("meeting")
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+
+    def compiled(ref) -> list[str] | str:
+        try:
+            graph = materialize(pygit2.Repository(repo.path), ref)
+        except CompileFailed as failed:
+            (error,) = failed.errors
+
+            return error.code
+
+        return sorted(graph.nodes["things/one.yaml"].labels)
+
+    with ThreadPoolExecutor(2) as threads:
+        for _ in range(rounds):
+            meeting.both_have_the_name = threading.Barrier(2)
+            found = dict(zip(own, threads.map(compiled, own)))
+            refused = [
+                ref
+                for ref in own
+                if found[ref] == "MANIFEST_LOAD_ERROR"
+            ]
+            of_its_own_commit = [
+                ref
+                for ref in own
+                if found[ref] == own[ref]
+            ]
+
+            assert len(refused) + len(of_its_own_commit) == 2, found
+            assert len(refused) == 1 or not in_step, found
+
+    assert "shared_rules" not in sys.modules
+
+
+SHARES_A_PREFIX = '''\
+import sys
+
+import meeting
+from graphstage import NodeManifest
+
+sys.modules["shared_rules"] = sys.modules[__name__]
+PREFIX = "{prefix}"
+meeting.hook()
+
+
+class Parts(NodeManifest):
+    label = "Part"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("parts/")
+'''
+USES_THE_PREFIX = '''\
+from graphstage import NodeManifest
+from shared_rules import PREFIX
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith(PREFIX)
+'''
+
+
+def test_an_import_of_a_value_from_the_module_of_another_compile_is_refused(
+    tmp_path,
+    monkeypatch,
+    shared_rules,
+):
+    """In the second compile, the hook puts the shared module of the first
+    back under the name before `things.py` imports the prefix. The import is
+    refused, and nothing else would refuse it, since no class is built from
+    that module. The second commit used to get `things/`, the prefix of the
+    first."""
+    meeting = types.ModuleType("meeting")
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+    files = {
+        "manifests/things.py": USES_THE_PREFIX,
+        "things/one.yaml": "id: one\n",
+        "stuff/two.yaml": "id: two\n",
+    }
+    repo, first, second = mini_repo(
+        tmp_path / "data",
+        files | {"manifests/shared.py": SHARES_A_PREFIX.format(prefix="stuff/")},
+        parent_files=files | {"manifests/shared.py": SHARES_A_PREFIX.format(prefix="things/")},
+    )
+    meeting.hook = lambda: setattr(meeting, "first", sys.modules["shared_rules"])
+
+    assert set(materialize(repo, first).nodes) == {"things/one.yaml"}
+
+    meeting.hook = lambda: sys.modules.__setitem__("shared_rules", meeting.first)
+
+    with pytest.raises(CompileFailed) as failed:
+        materialize(repo, second)
+
+    (error,) = failed.value.errors
+
+    assert (error.subject, error.detail) == ("manifests/things.py", NOT_SHARED[0])
 
 
 MADE_BY_A_CALL = '''\

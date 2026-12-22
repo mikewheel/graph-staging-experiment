@@ -10,6 +10,11 @@ A manifest may import the standard library, graphstage and installed
 packages. An `import` statement that is relative, or that reads a module from
 the repository's working directory, is refused.
 
+Manifest modules share code through a second name that one of them gives
+itself in `sys.modules`. The name serves one call of `load_manifests`, which
+removes it when it ends, and an `import` statement refuses the manifest
+module of another call.
+
 Manifest code runs at compile time with the privileges of the compiling
 process and no sandbox, so compile only repositories whose manifests are
 trusted.
@@ -63,6 +68,9 @@ of the class has it too.
 """
 _BUILT_IN = "__graphstage_run__"
 
+# What the name of a manifest module starts with, before its path below `manifests/`.
+_PACKAGE = "graphstage_manifests."
+
 
 @dataclass(frozen=True)
 class LoadedManifest:
@@ -96,9 +104,11 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
     Raises ManifestLoadError on the first module that fails to exec or
     declares something invalid — callers turn that into CompileError
     MANIFEST_LOAD_ERROR.
+
+    A second name that a module gave itself in `sys.modules` is gone when the
+    call returns or raises, so a later call finds no code of this commit.
     """
     tree = ref if isinstance(ref, TreeView) else TreeView(repo, ref)
-    loaded: list[LoadedManifest] = []
     root = tree.kind(MANIFEST_DIR.rstrip("/"))
     checkout = Path(repo.workdir).resolve() if repo.workdir else None
 
@@ -115,6 +125,21 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
 
     loading = _Loading()
 
+    try:
+        return tuple(_run_modules(tree, checkout, loading))
+    finally:
+        _forget_second_names(loading)
+
+
+def _run_modules(
+    tree: TreeView,
+    checkout: Path | None,
+    loading: _Loading,
+) -> list[LoadedManifest]:
+    """Run the manifest modules of a tree in path order, and return their
+    manifests."""
+    loaded: list[LoadedManifest] = []
+
     for path, source in tree.manifest_sources():
         if not is_unicode(path):
             raise ManifestLoadError(printable(path), "the file's name is not valid UTF-8")
@@ -128,11 +153,11 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
         if not is_unicode(source):
             raise ManifestLoadError(path, "not valid UTF-8")
 
-        stem = path.removeprefix("manifests/").removesuffix(".py")
-        module_name = f"graphstage_manifests.{stem}"
+        stem = path.removeprefix(MANIFEST_DIR).removesuffix(".py")
+        filename = f"<{tree.sha[:7]}:{path}>"
 
         try:
-            run = _run_module(module_name, source, f"<{tree.sha[:7]}:{path}>", checkout)
+            run = _run_module(f"{_PACKAGE}{stem}", source, filename, checkout, loading)
         except RAISED_BY_RULES as exc:
             raise ManifestLoadError(path, failure(exc)) from exc
 
@@ -147,16 +172,35 @@ def load_manifests(repo: pygit2.Repository, ref) -> tuple[LoadedManifest, ...]:
             for name, cls in classes.items()
         )
 
-    return tuple(loaded)
+    return loaded
 
 
 class _RunName(str):
     """The `__name__` of a manifest module, which the classes made in it carry
-    as their `__module__`. Each run of the module has an object of its own. A
-    copy, as in a pickled log record, is a plain string."""
+    as their `__module__`. Each run of the module has an object of its own,
+    which holds the number of the load that ran it. A copy, as in a pickled
+    log record, is a plain string."""
+
+    load: int | None = None
 
     def __reduce__(self):
         return str, (str(self),)
+
+
+def _path_of(name: str) -> str:
+    """The path of the manifest module that runs under a name."""
+    return f"{MANIFEST_DIR}{name.removeprefix(_PACKAGE)}.py"
+
+
+def _run_name_of(module: object) -> _RunName | None:
+    """The name under which the loader ran a manifest module, and None for
+    any other value. A lazy object can fail when it is asked what it is."""
+    try:
+        name = vars(module).get("__name__") if isinstance(module, types.ModuleType) else None
+    except RAISED_BY_RULES:
+        return None
+
+    return name if type(name) is _RunName else None
 
 
 class _ThreadKey(str):
@@ -225,9 +269,17 @@ class _ModuleRun:
 @dataclass
 class _Loading:
     """One call of `load_manifests`: the modules that have run, by their
-    paths, each with its manifest classes by name."""
+    paths, each with its manifest classes by name.
+
+    `started` holds the run of every module that the call started, also of
+    one that raised. `forgotten` holds the second names that the call
+    removed from `sys.modules` when it ended, each with the path of its
+    module."""
 
     manifests: dict[str, tuple[_ModuleRun, dict[str, type]]] = field(default_factory=dict)
+    started: list[_ModuleRun] = field(default_factory=list)
+    forgotten: dict[str, str] = field(default_factory=dict)
+    number: int = field(default_factory=count().__next__)
 
     def home_of(self, cls: type) -> str | None:
         """The path of the earlier manifest module that made a class, which
@@ -455,11 +507,46 @@ def _manifest_classes(
     }
 
 
+def _forget_second_names(loading: _Loading) -> None:
+    """Remove from `sys.modules` every name that leads to a manifest module
+    that a load started, and note each with the path of its module.
+
+    A manifest module shares its code under such a name (SPEC §2.4). Left
+    behind, the name would lead a later compile of the process to the code of
+    this commit: `gse plan` compiles the starting commit and the target
+    commit one after the other.
+
+    The modules are found by their identity, and no other value in
+    `sys.modules` is asked anything: asked for its name, a module that
+    `importlib.util.LazyLoader` made would run its import."""
+    started = {
+        id(run.module): run.name
+        for run in loading.started
+    }
+
+    for key in list(sys.modules):
+        """
+        The keys are copied in one step and each module is read by its key.
+        A copy of the whole table compares keys, which runs the code of
+        `_ThreadKey` and lets another thread change the table meanwhile.
+        """
+        name = started.get(id(sys.modules.get(key)))
+
+        if name is None:
+            continue
+
+        sys.modules.pop(key, None)
+
+        if isinstance(key, str):
+            loading.forgotten[str(key)] = _path_of(name)
+
+
 def _run_module(
     module_name: str,
     source: str,
     filename: str,
-    checkout: Path | None = None,
+    checkout: Path | None,
+    loading: _Loading,
 ) -> _ModuleRun:
     """Run one manifest module's source.
 
@@ -468,10 +555,13 @@ def _run_module(
     itself. The module sits in `sys.modules` while it runs, because
     `dataclasses` looks a class's module up there. `checkout` is the
     repository's working directory, which the module may not import from."""
-    module = types.ModuleType(_RunName(module_name))
+    name = _RunName(module_name)
+    name.load = loading.number
+    module = types.ModuleType(name)
     code = compile(source, filename, "exec", dont_inherit=True)
-    run = _ModuleRun(module, module.__name__, module.__dict__, [], {})
-    module.__dict__["__builtins__"] = _module_builtins(checkout, run)
+    run = _ModuleRun(module, name, module.__dict__, [], {})
+    module.__dict__["__builtins__"] = _module_builtins(checkout, run, loading)
+    loading.started.append(run)
 
     key = _ThreadKey(run.name)
     displaced = sys.modules.get(key)
@@ -493,7 +583,11 @@ def _run_module(
     return run
 
 
-def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
+def _module_builtins(
+    checkout: Path | None,
+    run: _ModuleRun,
+    loading: _Loading,
+) -> dict:
     """The builtins a manifest module runs with.
 
     Their `__build_class__`, which every `class` statement calls, adds the
@@ -506,7 +600,20 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
     directory. Python resolves an import through `sys.path`, which holds the
     current directory when the compiler runs inside the data repository. A
     helper module found there holds whatever is checked out, so the same
-    commit would compile to different graphs on different days."""
+    commit would compile to different graphs on different days.
+
+    It also refuses the manifest module of another load, which a thread that
+    compiles another commit has under a second name. The module's methods
+    import through it too, after the load, when the second names of the
+    commit are gone: an `import` of one inside `matches` fails in every
+    process, and the error says where the statement belongs."""
+    forgotten = loading.forgotten
+
+    def gone(name: str) -> ImportError:
+        return ImportError(
+            f"{name!r} is a second name of {forgotten[name]}, and it lasts until the "
+            "manifests of the commit have loaded; import it at the top of the manifest module"
+        )
 
     def recording_build_class(*args, **kwargs):
         cls = builtins.__build_class__(*args, **kwargs)
@@ -524,8 +631,27 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
                 "is run on its own, so shared code belongs in an installed package"
             )
 
-        module = builtins.__import__(name, globals, locals, fromlist, level)
+        if name in forgotten:
+            # Python would fail on the package of a dotted name, or import a module of the same name.
+            raise gone(name)
+
+        try:
+            module = builtins.__import__(name, globals, locals, fromlist, level)
+        except ModuleNotFoundError as exc:
+            if exc.name not in forgotten:
+                raise
+
+            raise gone(exc.name) from exc
+
         run.imports[name, tuple(fromlist or ())] = module
+
+        for other in map(_run_name_of, _modules_named(module, name, fromlist)):
+            if other is not None and other.load != run.name.load:
+                raise ImportError(
+                    f"{name!r} leads to {_path_of(other)} as another compile ran it, with "
+                    "the rules of that commit; a second name serves one compile, so "
+                    "compile commits whose manifests share code one at a time"
+                )
 
         if checkout is None:
             return module
@@ -549,6 +675,23 @@ def _module_builtins(checkout: Path | None, run: _ModuleRun) -> dict:
         "__build_class__": recording_build_class,
         "__import__": checked_import,
     }
+
+
+def _modules_named(
+    module: object,
+    name: str,
+    fromlist,
+) -> list[object]:
+    """What `__import__` returned for one import statement, and what
+    `sys.modules` holds under the names in the statement. A package is asked
+    for no attribute here, since it can make a value when it is asked."""
+    names = [name]
+    names.extend(
+        f"{name}.{item}"
+        for item in fromlist or ()
+    )
+
+    return [module, *map(sys.modules.get, names)]
 
 
 def _modules_reached(
