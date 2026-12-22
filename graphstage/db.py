@@ -31,8 +31,9 @@ local host in the URI is replaced with Docker's alias for the host machine.
 from __future__ import annotations
 
 import os
+import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -47,7 +48,14 @@ from .errors import (
     PlanUnappliable,
     StalePlanError,
 )
-from .ops import DeleteEdge, DeleteNode, compile_errors, op_problem, state_ops
+from .ops import (
+    DeleteEdge,
+    DeleteNode,
+    changeset_problem,
+    compile_errors,
+    op_problem,
+    state_ops,
+)
 from .plan import Plan, build_init_plan, describe_op, is_commit_id, shown_ref
 from .text import shown, visible
 
@@ -211,6 +219,71 @@ def _refuse_unmanaged_relationships(
     )
 
 
+@contextmanager
+def _transaction(session):
+    """The transaction of an apply, rolled back when the block is left with
+    an error that the database and the driver did not raise: a ledger at
+    another commit, an interruption, a relationship the plan does not manage.
+    The session holds the connection then, and the write lock on the ledger
+    goes with the rollback.
+
+    An error of the database or the driver leaves the transaction to the
+    driver. When the database refuses a statement, the driver resets the
+    connection, which rolls the transaction back, and its session gives the
+    connection back to the pool. Version 6.4 of the driver reads from that
+    connection as it closes the transaction. Another thread of the caller
+    may hold the connection by then, and either thread can wait for good.
+    After an error that leaves the session its connection, the session rolls
+    the transaction back as it closes.
+
+    Python closes the generator, where it would resume it, when an
+    interruption keeps the `with` statement from handling the error of its
+    block. The transaction is left to the driver then as well."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    tx = session.begin_transaction()
+    handled = sys.exception()
+
+    try:
+        yield tx
+    except GeneratorExit:
+        raise
+    except BaseException as exc:
+        refused = _follows_an_error_of(exc, (Neo4jError, DriverError), handled)
+
+        if not refused and not tx.closed():
+            with suppress(Neo4jError, DriverError):
+                tx.rollback()
+
+        raise
+
+
+def _follows_an_error_of(
+    exc: BaseException,
+    kinds: tuple,
+    handled: BaseException | None = None,
+) -> bool:
+    """Whether an exception, or one that it was raised from or while
+    handling, is of one of the kinds. The walk ends at `handled`: the error
+    that the caller of the apply was handling when it called."""
+    seen = {id(handled)}
+    chain = [exc]
+
+    while chain:
+        error = chain.pop()
+
+        if error is None or id(error) in seen:
+            continue
+
+        if isinstance(error, kinds):
+            return True
+
+        seen.add(id(error))
+        chain += [error.__cause__, error.__context__]
+
+    return False
+
+
 def _commit(tx, session, plan: Plan) -> None:
     """Commit, turning a refusal at commit time into ApplyError. Neo4j checks
     some constraints only then.
@@ -255,9 +328,13 @@ carries `singleton: true`, so the second constraint allows one ledger: of two
 cold starts that begin together, the second waits at its CREATE and fails.
 """
 ONE_LEDGER = "graphstage_one_ledger"
+UNIQUE = {
+    "graphstage_staged_key": ("_Staged", "_key"),
+    ONE_LEDGER: ("_StagingMeta", "singleton"),
+}
 CONSTRAINTS = {
-    "graphstage_staged_key": "FOR (n:_Staged) REQUIRE n._key IS UNIQUE",
-    ONE_LEDGER: "FOR (m:_StagingMeta) REQUIRE m.singleton IS UNIQUE",
+    name: f"FOR (n:{label}) REQUIRE n.{key} IS UNIQUE"
+    for name, (label, key) in UNIQUE.items()
 }
 
 
@@ -283,12 +360,38 @@ def _change_schema(session, statement: str) -> None:
         time.sleep(wait)
 
 
+def _index_in_the_way(session, name: str) -> str | None:
+    """The index that stands under the name of a constraint without one.
+
+    "leftover" is what an interrupted `_create_constraint` leaves: a RANGE
+    index on the nodes of the constraint's label, over its one property.
+    "other" is any other index. None means that no index of the name is
+    left, or that a constraint owns it, as after another load has created
+    the constraint in the meantime."""
+    label, key = UNIQUE[name]
+    found = session.run(
+        "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, owningConstraint "
+        "WHERE name = $name",
+        {"name": name},
+    ).single()
+
+    if found is None or found["owningConstraint"] is not None:
+        return None
+
+    shape = (found["type"], found["entityType"], found["labelsOrTypes"], found["properties"])
+
+    return "leftover" if shape == ("RANGE", "NODE", [label], [key]) else "other"
+
+
 def _create_constraint(session, name: str) -> None:
     """Create one constraint.
 
     Neo4j first builds an index of the same name. If the client or the server
     goes away before the constraint is there, the index can stay behind, and
-    Neo4j refuses the constraint until somebody drops it."""
+    Neo4j refuses the constraint until somebody drops it. That index is
+    dropped here. Any other index of the name stays, and so does one that
+    the database does not let this user read. The refusal is then raised:
+    the driver's ClientError, whose message names the index."""
     from neo4j.exceptions import ClientError, Neo4jError
 
     create = f"CREATE CONSTRAINT {name} IF NOT EXISTS {CONSTRAINTS[name]}"
@@ -299,9 +402,18 @@ def _create_constraint(session, name: str) -> None:
         if exc.code != "Neo.ClientError.Schema.IndexWithNameAlreadyExists":
             raise
 
-        # Refused once another session has created the constraint, which then holds the index.
-        with suppress(Neo4jError):
-            _change_schema(session, f"DROP INDEX {name} IF EXISTS")
+        try:
+            standing = _index_in_the_way(session, name)
+        except Neo4jError as unread:
+            raise exc from unread
+
+        if standing == "other":
+            raise
+
+        if standing == "leftover":
+            # Refused once another session has created the constraint, which then holds the index.
+            with suppress(Neo4jError):
+                _change_schema(session, f"DROP INDEX {name} IF EXISTS")
 
         _change_schema(session, create)
 
@@ -322,8 +434,9 @@ def _constrain_an_older_ledger(session, plan: Plan) -> bool:
 
     Returns whether the constraint was created, so that the apply is to set
     `singleton`. The database refuses the constraint to a user who may not
-    change its schema, and the plan can be applied without it. The ledger
-    then stays without `singleton`, and the next apply tries again."""
+    change its schema, and while another index has its name, and the plan can
+    be applied without it. The ledger then stays without `singleton`, and the
+    next apply tries again."""
     from neo4j.exceptions import Neo4jError
 
     ledgers = _ledgers(session)
@@ -372,7 +485,8 @@ def _commits_of(recorded: list) -> str:
 
 def _refuse_unfit(plan: Plan) -> None:
     """Raise for a plan that no database may take: one that holds an error, an
-    op that breaks the rules of SPEC §4, or a ref that is no full commit id.
+    op that breaks the rules of SPEC §4, two ops that do not go together under
+    them, or a ref that is no full commit id.
     The ledger records the `to_ref`, and every plan that `gse` makes starts
     from a full id."""
     errors = tuple(compile_errors(plan.changeset))
@@ -380,7 +494,8 @@ def _refuse_unfit(plan: Plan) -> None:
     if errors:
         raise PlanUnappliable(errors)
 
-    problem = next(filter(None, map(op_problem, state_ops(plan.changeset))), None)
+    ops = state_ops(plan.changeset)
+    problem = next(filter(None, map(op_problem, ops)), None) or changeset_problem(ops)
 
     if problem is not None:
         raise EmitError(problem)
@@ -425,6 +540,11 @@ def cold_start(
     (:_StagingMeta) singleton stamped with applied_ref = plan.to_ref, and
     replays the plan.
 
+    An index that an interrupted cold start left under the name of a
+    constraint is replaced. Another index of such a name stays, and the
+    driver's ClientError for the refused constraint is raised before the
+    ledger or a node is written.
+
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The
     constraints stay. The driver's exceptions are raised as in `apply_plan`."""
@@ -439,7 +559,7 @@ def cold_start(
         for constraint in CONSTRAINTS:
             _create_constraint(session, constraint)
 
-        with session.begin_transaction() as tx:
+        with _transaction(session) as tx:
             """
             The nodes are counted first, so that a load which commits between
             these two reads is known by its ledger.
@@ -504,8 +624,9 @@ def apply_plan(
     3. Commit — graph and ledger move together, or neither moves.
 
     Refuses a plan that holds CompileError ops (PlanUnappliable), an op that
-    breaks the rules of SPEC §4 (EmitError) or a ref that is no full commit id
-    (LedgerError), before opening a session.
+    breaks the rules of SPEC §4 or two ops that do not go together under them
+    (EmitError), or a ref that is no full commit id (LedgerError), before
+    opening a session.
 
     A connection lost during the commit raises the driver's IncompleteCommit,
     since the plan may or may not have been applied. Applying it again is
@@ -524,7 +645,7 @@ def apply_plan(
     with driver.session(database=database) as session:
         one_ledger = _constrain_an_older_ledger(session, plan)
 
-        with session.begin_transaction() as tx:
+        with _transaction(session) as tx:
             recorded = _locked_ledger(tx)
 
             if not recorded:

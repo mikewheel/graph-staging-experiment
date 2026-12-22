@@ -8,6 +8,11 @@ a test session compiles each prefix once.
 
 `mini_repo` builds a small repository for the tests that need files the demo
 repository has no commit for.
+
+Every changeset compiled here from the graph of its starting commit goes
+through `changeset_problem`, the check a plan's ops get (SPEC §4), so each
+test that compiles one also shows that the check lets the compiler's output
+pass.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from graphstage import (
     materialize,
     op_to_dict,
 )
+from graphstage.ops import changeset_problem
 from tests.support.fixture_repo import SPECS, FixtureRepo, _tree_from_snapshot
 
 PARENT: dict[str, str | None] = {
@@ -34,6 +40,14 @@ PARENT: dict[str, str | None] = {
 
 _changeset_cache: dict[tuple[int, str], Changeset] = {}
 _state_cache: dict[tuple[int, str], Snapshot] = {}
+
+
+def fit(cs: Changeset) -> Changeset:
+    """`cs`, once its ops are found to go together (SPEC §4)."""
+    problem = changeset_problem(cs)
+    assert problem is None, problem
+
+    return cs
 
 
 def compile_step(fx: FixtureRepo, label: str, prev: Snapshot) -> Changeset:
@@ -54,7 +68,7 @@ def changeset_at(fx: FixtureRepo, label: str) -> Changeset:
     if cache_key not in _changeset_cache:
         parent = PARENT[label]
         prev = state_at(fx, parent) if parent else Snapshot.empty()
-        _changeset_cache[cache_key] = compile_step(fx, label, prev)
+        _changeset_cache[cache_key] = fit(compile_step(fx, label, prev))
 
     return _changeset_cache[cache_key]
 
@@ -91,13 +105,13 @@ def compile_pair(repo, old, new) -> Changeset:
     """Compile old -> new from the rebuilt state of `old`."""
     prev = materialize(repo, old)
 
-    return compile_delta(prev, repo, old, new, git_delta(repo, old, new))
+    return fit(compile_delta(prev, repo, old, new, git_delta(repo, old, new)))
 
 
 def compile_and_check(repo, old, new) -> Changeset:
     """Compile old -> new and assert the oracle invariant (SPEC §8)."""
     prev = materialize(repo, old)
-    cs = compile_delta(prev, repo, old, new, git_delta(repo, old, new))
+    cs = fit(compile_delta(prev, repo, old, new, git_delta(repo, old, new)))
     assert apply_changeset(prev, cs) == materialize(repo, new)
 
     return cs

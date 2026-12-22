@@ -50,6 +50,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_ir_and_ordering.py` | `compiler` | The five phases, one node op per key, determinism of the order |
 | `test_emit.py` | `compiler` | The Cypher text and parameters of every op |
 | `test_op_rules.py` | `compiler` | What an op may hold, refused alike by the plan writer, the plan reader and `emit_op` |
+| `test_changeset_rules.py` | `compiler` | Which ops a changeset may hold for one key or one edge, refused alike by the plan writer, the plan reader and the apply, and passed by every range of the demo repository |
 | `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
 | `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
 | `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start, apply, the ledger, rollback, other data in the database, Ctrl-C |

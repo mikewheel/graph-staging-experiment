@@ -45,6 +45,7 @@ from graphstage import (
     plan_to_json,
 )
 from graphstage import __main__ as cli
+from graphstage import __version__
 from graphstage.db import apply_plan, cold_start, in_container
 from tests.support.compiler_harness import PARENT, as_bag, mini_repo, state_at
 from tests.support.fixture_repo import _tree_from_snapshot, build_fixture_repo
@@ -476,6 +477,12 @@ def test_cli_plan_explains_a_starting_ref_that_does_not_compile(
     )
 
     assert_plain_failure(result, "does not compile, so there is no state to plan from", "DUPLICATE_KEY")
+
+
+def test_cli_prints_the_version_of_the_package():
+    result = run_gse("--version")
+
+    assert (result.returncode, result.stdout, result.stderr) == (0, f"graphstage {__version__}\n", "")
 
 
 def test_cli_apply_needs_exactly_one_of_a_plan_file_and_init(tmp_path):

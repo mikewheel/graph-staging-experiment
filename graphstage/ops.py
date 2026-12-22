@@ -5,9 +5,11 @@ remove a label, set and unset properties, create or delete an edge. Three
 annotations, which change nothing and have no Cypher: an open obligation, a
 warning and an error.
 
-Per key a changeset holds a CreateNode, a DeleteNode, or any of SetProps,
-AddLabel and RemoveLabel. Labels have ops of their own because Cypher sets
-and removes them with a syntax of their own.
+Per key the compiler gives a CreateNode, a DeleteNode, or one SetProps and
+any number of AddLabel and RemoveLabel, and per edge a CreateEdge or a
+DeleteEdge. `changeset_problem` finds the ops of a caller's changeset that
+the five phases of SPEC §5 would run in an order of their own. Labels have ops
+of their own because Cypher sets and removes them with a syntax of their own.
 
 The compiler applies the delete policies: a delete they allow becomes
 DeleteEdge and DeleteNode ops, and one that `block` refuses becomes a
@@ -21,8 +23,8 @@ from typing import Union
 
 from .errors import PlanFormatError
 from .manifest import RESERVED_LABELS, RESERVED_PROP, scalar_problem
-from .model import Key, Value, own_props, several_names
-from .text import is_name, is_quotable, is_unicode, shown
+from .model import Edge, Key, Value, own_props, several_names
+from .text import is_name, is_quotable, is_unicode, shown, visible
 
 # --- state ops ----------------------------------------------------------------
 
@@ -400,6 +402,132 @@ def _problem(d: dict) -> str | None:
             return f"{name}.{field}{problem}{whose}"
 
     return None
+
+
+# --- what the ops of a changeset may be together (SPEC §4) --------------------
+
+"""
+The ops of a changeset run in the five phases of SPEC §5, whatever order the
+list has. `changeset_problem` refuses two ops that the phases would run in
+another order than a list can mean, and the compiler gives no such pair.
+"""
+
+_NODE_OPS = (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel)
+_EDGE_OPS = (CreateEdge, DeleteEdge)
+
+# The node op that rules out an edge op on the same node.
+_NODE_AGAINST = {"CreateEdge": "DeleteNode", "DeleteEdge": "CreateNode"}
+
+
+def changeset_problem(cs: Changeset) -> str | None:
+    """Why the state ops of a changeset do not go together, or None. The
+    message names the key, the property, the label or the edge, and the two
+    ops. It takes ops that have passed `op_problem`, and the compiler
+    produces no changeset with such a problem. Refused are:
+
+    - a CreateNode and a DeleteNode of one key, which create the node and
+      then delete it;
+    - an AddLabel and a RemoveLabel of one label on one key, and a CreateEdge
+      and a DeleteEdge of one edge, which add and then remove it;
+    - the same kind of op twice for one of these. Of two CreateNode, the
+      later in the phase would give the properties;
+    - two SetProps of one key that name the same property, which the later
+      in the phase would decide;
+    - a CreateEdge on a node that a DeleteNode deletes, and a DeleteEdge on a
+      node that a CreateNode creates.
+
+    A CreateNode or a DeleteNode passes beside a SetProps, an AddLabel or a
+    RemoveLabel of its key: the phases update a node after they create it and
+    before they delete it. Two SetProps of one key pass when no property is
+    named in both.
+
+    Each op and each property name is looked up in a dict or a set, so the
+    time grows in step with their number."""
+    cs = list(cs)  # it is read twice
+    whole: dict[Key, str] = {}  # the CreateNode or DeleteNode of a key
+    props: dict[Key, set[str]] = {}  # the property names in the SetProps of a key
+    labels: dict[tuple[Key, str], str] = {}
+
+    for op in cs:
+        name = _kind(op, _NODE_OPS)
+
+        if name is None:
+            continue
+
+        if name == "SetProps":
+            named = props.setdefault(op.key, set())
+            both = [
+                prop
+                for prop in (*op.set, *op.unset)
+                if prop in named
+            ]
+
+            if both:
+                where = f"the property {shown(min(both))} of the key {shown(op.key)}"
+
+                return _clash(name, name, where)
+
+            named.update(op.set, op.unset)
+
+            continue
+
+        if name in ("CreateNode", "DeleteNode"):
+            seen, subject, where = whole, op.key, f"the key {shown(op.key)}"
+        else:
+            seen, subject = labels, (op.key, op.label)
+            where = f"the label {shown(op.label)} of the key {shown(op.key)}"
+
+        if subject in seen:
+            return _clash(seen[subject], name, where)
+
+        seen[subject] = name
+
+    edges: dict[Edge, str] = {}
+
+    for op in cs:
+        name = _kind(op, _EDGE_OPS)
+
+        if name is None:
+            continue
+
+        edge = (op.src_key, op.type, op.dst_key)
+
+        if edge in edges:
+            return _clash(edges[edge], name, f"the edge {_shown_edge(edge)}")
+
+        edges[edge] = name
+
+        for key in (op.src_key, op.dst_key):
+            if whole.get(key) == _NODE_AGAINST[name]:
+                return (
+                    f"the changeset holds {name} for the edge {_shown_edge(edge)} and "
+                    f"{whole[key]} for its node {shown(key)}, which SPEC §4 rules out"
+                )
+
+    return None
+
+
+def _kind(op, kinds: tuple[type, ...]) -> str | None:
+    """The name of the op type among `kinds` that `op` is of, or None."""
+    for kind in kinds:
+        if isinstance(op, kind):
+            return kind.__name__
+
+    return None
+
+
+def _shown_edge(edge: Edge) -> str:
+    src, rel, dst = edge
+
+    return f"({shown(src)})-[{visible(rel)}]->({shown(dst)})"
+
+
+def _clash(first: str, second: str, subject: str) -> str:
+    """The message for two ops on one subject. It is the same for either
+    order of the two in the list."""
+    pair = f"two {first} ops" if first == second else " and ".join(sorted((first, second)))
+
+    return f"the changeset holds {pair} for {subject}, which SPEC §4 rules out"
 
 
 def op_from_dict(d: dict) -> Op:

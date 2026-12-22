@@ -156,6 +156,7 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. A class that a call makes from a class of another compile of the module, which a package has kept, is a `MANIFEST_LOAD_ERROR`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
 | Imports | The standard library, graphstage and installed packages. An `import` statement that is relative, or that reads a module from the repository's working directory, is refused. `importlib` is not checked |
+| Code that manifest modules share | A manifest module can give itself a second name, `sys.modules["shared_rules"] = sys.modules[__name__]`, and the modules after it in path order import it under that name. A class that one of its functions makes for another module belongs to the module with the function. The other module subclasses it: `class Things(folder("Thing", "things/")): pass`. A top-level name bound to a class with a `label` that no manifest of the module, or of a module before it, extends is a `MANIFEST_LOAD_ERROR`: dropped, the class would leave its label out of the graph. The second name stays in `sys.modules` while the process runs, so the module sets it each time it runs. A commit that does not set the name finds the module of an earlier compile of the process under it |
 | Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
@@ -240,7 +241,24 @@ CompileWarning(code, subject, detail)
 CompileError(code, subject, detail)        # a plan with one cannot be applied
 ```
 
-The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or any of `SetProps`, `AddLabel` and `RemoveLabel`. A changeset that a caller builds is not checked for this. The ops run in the order of §5, so the joined changesets of two ranges can give a wrong graph. Compile the whole range instead.
+The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or one `SetProps` and any number of `AddLabel` and `RemoveLabel`. Per edge it gives a `CreateEdge` or a `DeleteEdge`. The ops run in the order of §5, whatever order the list has, so a changeset with two ops that this order would run wrongly is refused:
+
+| Refused in one changeset | In the order of §5 it would |
+|---|---|
+| A `CreateNode` and a `DeleteNode` of one key | Create the node and then delete it |
+| An `AddLabel` and a `RemoveLabel` of one label on one key | Add the label and then remove it |
+| A `CreateEdge` and a `DeleteEdge` of one edge | Create the edge and then delete it |
+| Two `CreateNode` of one key | Give the node the labels of both and the properties of the one that runs later in the phase |
+| Two `SetProps` of one key that name the same property | Let the one that runs later in the phase decide the property |
+| Two `DeleteNode` of one key, two `AddLabel` or two `RemoveLabel` of one label on one key, two `CreateEdge` or two `DeleteEdge` of one edge | Make one change twice |
+| A `CreateEdge` from or to a node that a `DeleteNode` deletes | Leave the node with a relationship, which stops its delete |
+| A `DeleteEdge` from or to a node that a `CreateNode` creates | Delete an edge of a node that did not exist |
+
+A `CreateNode` or a `DeleteNode` passes beside a `SetProps`, an `AddLabel` or a `RemoveLabel` of its key: the phases update a node after they create it and before they delete it. Two `SetProps` of one key pass when no property is named in both.
+
+`plan_to_json` and `plan_from_json` raise `PlanFormatError` for a refused changeset, and `apply_plan` and `cold_start` raise `EmitError`. The message names the key, the property, the label or the edge, and the two ops. `apply_changeset` and `order_state_ops` take a changeset without this check.
+
+The joined changesets of two ranges can hold such a pair. Compile the whole range instead.
 
 Each state op is held to the rules below, whether the compiler, a caller or a plan file gives it:
 
@@ -322,10 +340,10 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | Situation | Result |
 |---|---|
 | The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| An op breaks the rules of §4 | `EmitError`, before any connection |
+| An op breaks the rules of §4, or two ops do not go together (§4) | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
-| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
 | The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
 | The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
@@ -333,7 +351,16 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
 
-`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan. An index of one of these names that has no constraint, as an interrupted load can leave behind, is replaced.
+`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
+
+Neo4j builds the index of a constraint first, under the constraint's name, and refuses the constraint while an index of that name stands without one:
+
+| Index of the name `graphstage_staged_key` or `graphstage_one_ledger` that no constraint owns | Result |
+|---|---|
+| A RANGE index on the nodes of the constraint's label, over its one property, as an interrupted load can leave behind | Dropped, and the constraint is created |
+| Any other index, and one that the database does not let the user read with `SHOW INDEXES` | Kept. `cold_start` raises the driver's `ClientError` with the code `Neo.ClientError.Schema.IndexWithNameAlreadyExists`, whose message names the index, before it writes the ledger or a node. `apply_plan` goes on without the constraint |
+
+Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
 
 Data of other origin in the same database:
 
@@ -374,6 +401,7 @@ Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `1
 gse plan <from_ref> <to_ref> [--repo PATH] [--out FILE]
 gse apply <plan.json>
 gse apply --init <ref> [--repo PATH]
+gse --version
 ```
 
 | Command | Does |
@@ -381,6 +409,7 @@ gse apply --init <ref> [--repo PATH]
 | `gse plan` | Compiles the range, writes the plan to `--out` (default `plan.json`), then prints it. A ref is anything git resolves to a commit |
 | `gse apply <plan.json>` | Applies a plan file (§7) and prints `applied: ledger moved <from> -> <to>` |
 | `gse apply --init <ref>` | Compiles the whole tree at `ref` and cold-starts the database from it |
+| `gse --version` | Prints `graphstage <version>`, the version of the installed package |
 
 `--repo` defaults to the current folder. The repository can be bare.
 

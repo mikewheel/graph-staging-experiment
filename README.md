@@ -112,7 +112,7 @@ The demo repository has the same commit ids on every machine. The [tutorial](doc
 ### 5. Use it on another repository
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
 gse plan <from> <to> --repo path/to/data-repository
 ```
 
@@ -171,3 +171,4 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | [SPEC.md](SPEC.md) | The reference for what the compiler accepts and produces |
 | [AGENTS.md](AGENTS.md) | How a coding agent builds a knowledge graph with graphstage |
 | [plans/](plans/README.md) | What graphstage lacks, with options and a recommendation for each part |
+| `TODO.md` | Pending work, in priority order, and what was finished recently |

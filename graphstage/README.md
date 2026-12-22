@@ -9,6 +9,7 @@ The package. It compiles the difference between two commits of a data repository
 | `gse plan <from> <to>` | `__main__.main` → `_cmd_plan` → `plan.build_plan` | Compiles the range, prints the plan, writes `plan.json`. Exit status 2 when the plan holds an error. |
 | `gse apply plan.json` | `__main__.main` → `_cmd_apply` → `db.apply_plan` | Runs the plan in one transaction, after checking the ledger. |
 | `gse apply --init <ref>` | `__main__.main` → `_cmd_apply` → `plan.build_init_plan` → `db.cold_start` | Compiles the whole tree at one commit and writes it to an empty database. |
+| `gse --version` | `__main__.main` | Prints the version of the installed package. |
 | `python -m graphstage` | `__main__.py` | The same command as `gse`. |
 | `import graphstage` | `__init__.py` | The library: `materialize`, `compile_delta`, `apply_changeset`, `build_plan`, the manifest classes and the ops. |
 
@@ -96,7 +97,7 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 | Addressing | Every managed node carries the label `_Staged` and its key in the property `_key` |
 | Other data | A property graphstage did not write survives each update that does not name it. A relationship graphstage did not write stops the delete of its node, and the apply fails with `ApplyError`. Between two managed nodes, one with the type and direction of an edge in the plan is taken for that edge: creating the edge keeps it, and deleting the edge deletes it |
 | Failure | A refused statement, a refused commit or a stop request rolls the transaction back, leaving the graph and the ledger as they were. A connection lost during the commit leaves open whether the plan was applied, and the ledger says which |
-| Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction |
+| Cold start | `cold_start` creates two uniqueness constraints (`_Staged._key` and the ledger's `singleton`), refuses a database that already has a ledger or managed nodes, then creates the ledger and the whole graph in one transaction. An index that an interrupted cold start left under the name of a constraint is replaced, and any other index of that name stops the cold start with the driver's `ClientError` |
 
 ## Conventions in the code
 
@@ -104,7 +105,8 @@ apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, n
 - Serialized output is deterministic. Every collection is sorted before it is written, and two compiles of one range give the same bytes.
 - Compile errors are values. `compile_delta` returns them inside the changeset; `materialize`, which has no changeset to return, raises `CompileFailed` with them.
 - Keys, property names and values reach Cypher as parameters. Labels and relationship types are written into the statement text.
-- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader and `emit_op` call it before they use an op.
+- `ops.op_problem` holds the rules for what an op may contain. The plan writer, the plan reader, `emit_op` and the apply call it before they use an op.
+- `ops.changeset_problem` holds the rules for which ops a changeset may hold together for one key or one edge. The plan writer, the plan reader and the apply call it on the whole changeset.
 
 ## Releases
 
@@ -114,6 +116,21 @@ To make a release:
 
 1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and list the changes here under the new version.
 2. Merge, then push the tag on the merge commit.
+
+### 0.2.1
+
+| Change | 0.2.0 | 0.2.1 |
+|---|---|---|
+| A changeset with two ops that the phases run wrongly, such as a `CreateNode` and a `DeleteNode` of one key, two `SetProps` of one property, or one op listed twice (SPEC §4) | Written, read and applied in phase order | `plan_to_json` and `plan_from_json` raise `PlanFormatError`, and `apply_plan` and `cold_start` raise `EmitError` |
+| An index of the database's own that has the name `graphstage_staged_key` or `graphstage_one_ledger` | Dropped by a first load, and by an apply to a database that 0.1.0 loaded | Kept, unless it has the form of the index that an interrupted first load leaves (SPEC §7). The first load ends with the driver's `ClientError`, and the apply goes on without the constraint |
+| The index that an interrupted first load leaves, in a database that does not show its indexes to the user | Replaced | Kept, and the first load ends with the driver's `ClientError` |
+| A statement that the database refuses while other threads use the same driver, with version 6.4 of the neo4j driver | A thread can wait for good | Every call returns |
+| A top-level name of a manifest module for a class with a `label` that a function of an earlier manifest module of the commit made, and that no manifest extends | The class is dropped, or the module has a `MANIFEST_LOAD_ERROR` for defining no manifest if it has no other | A `MANIFEST_LOAD_ERROR` that names the module that made the class. A subclass of the class is a manifest, as before (SPEC §2.4) |
+| `gse --version` | An error | Prints `graphstage` and the version |
+
+New in `graphstage.ops`: `changeset_problem`.
+
+New in `graphstage.db`: `UNIQUE`, the label and the property of each constraint. The clause of `graphstage_one_ledger` in `CONSTRAINTS` calls its node `n`, where it was `m`.
 
 ### 0.2.0
 

@@ -29,6 +29,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from graphstage import (
+    AddLabel,
     ApplyError,
     ApplyInterrupted,
     CompileError,
@@ -43,6 +44,7 @@ from graphstage import (
     SetProps,
     Snapshot,
     StalePlanError,
+    apply_changeset,
     build_plan,
     emit,
     materialize,
@@ -55,6 +57,8 @@ from graphstage.db import (
     CONSTRAINTS,
     _change_schema,
     _create_constraint,
+    _follows_an_error_of,
+    _transaction,
     apply_plan,
     cold_start,
     init_ledger,
@@ -505,6 +509,380 @@ def test_a_statement_the_database_refuses_is_named_by_its_op(db, fixture_repo):
     assert snapshot(db) == before
 
 
+@pytest.mark.parametrize("first_load", [False, True], ids=["apply", "cold"])
+@pytest.mark.parametrize("raised", [ApplyError, KeyboardInterrupt])
+def test_a_refused_statement_leaves_the_transaction_to_its_session(
+    db,
+    fixture_repo,
+    monkeypatch,
+    raised,
+    first_load,
+):
+    """The driver's session has given the connection back by then, and
+    another thread of the caller may hold it. With version 6.4 of the driver,
+    closing the transaction reads from that connection. A KeyboardInterrupt
+    that arrives while the refusal is worded has the refusal as its context
+    only."""
+    import neo4j
+
+    repo = fixture_repo.repo
+
+    if not first_load:
+        init_ledger(db, repo, sha(fixture_repo, "A1"))
+
+    with db.session() as session:
+        session.run("CREATE (:Person {name: 'Bob Okafor'})").consume()
+        session.run(
+            "CREATE CONSTRAINT foreign_person_name IF NOT EXISTS "
+            "FOR (p:Person) REQUIRE p.name IS UNIQUE"
+        ).consume()
+
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+    closed = []
+
+    for name in ("__exit__", "close", "rollback"):
+        monkeypatch.setattr(
+            neo4j.Transaction,
+            name,
+            lambda tx, *args, name=name: closed.append(name),
+        )
+
+    def interrupted(op):
+        raise KeyboardInterrupt
+
+    if raised is KeyboardInterrupt:
+        monkeypatch.setattr("graphstage.db.describe_op", interrupted)
+
+    try:
+        with pytest.raises(raised):
+            if first_load:
+                init_ledger(db, repo, sha(fixture_repo, "A2"))
+            else:
+                apply_plan(db, plan)
+    finally:
+        monkeypatch.undo()
+
+        with db.session() as session:
+            session.run("DROP CONSTRAINT foreign_person_name IF EXISTS").consume()
+
+    assert closed == []
+
+
+class KeptSession:
+    """Stands in for a driver, and gives every call one session that stays
+    open after the call."""
+
+    def __init__(self, session):
+        self.kept = session
+
+    def session(self, database=None):
+        return self
+
+    def __enter__(self):
+        return self.kept
+
+    def __exit__(self, *raised):
+        return False
+
+
+def test_an_error_that_the_database_did_not_raise_is_rolled_back_at_once(
+    db,
+    fixture_repo,
+):
+    """The open transaction holds the write lock on the ledger. Here the
+    session outlives each failed call, and the next call begins a transaction
+    in it. One call is made in the caller's handler of a driver error."""
+    from neo4j.exceptions import ServiceUnavailable
+
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A1"))
+    stale = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    plan = build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2"))
+
+    def interrupted():
+        raise KeyboardInterrupt
+
+    with db.session() as session:
+        caller = KeptSession(session)
+
+        with pytest.raises(StalePlanError):
+            apply_plan(caller, stale)
+
+        with pytest.raises(StalePlanError):
+            try:
+                raise ServiceUnavailable("the first try lost its connection")
+            except ServiceUnavailable:
+                apply_plan(caller, stale)
+
+        with pytest.raises(ApplyInterrupted):
+            apply_plan(caller, plan, stopped=lambda: True)
+
+        with pytest.raises(KeyboardInterrupt):
+            apply_plan(caller, plan, stopped=interrupted)
+
+        with pytest.raises(LedgerError):
+            cold_start(caller, Plan(None, sha(fixture_repo, "A2"), []))
+
+        with db.session() as other:
+            open_now = other.run(
+                "SHOW TRANSACTIONS YIELD currentQuery "
+                "WHERE NOT currentQuery STARTS WITH 'SHOW' RETURN count(*) AS n"
+            ).single()["n"]
+
+        apply_plan(caller, plan)
+
+    assert open_now == 0
+    assert ledger_ref(db) == sha(fixture_repo, "A2")
+
+
+def test_an_error_follows_a_driver_error_by_its_cause_or_its_context():
+    """`raise ... from` gives an error its cause. An error raised in a
+    handler without `from` has the context only."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    kinds = (Neo4jError, DriverError)
+    caused, in_handler = RuntimeError("cannot ask whether to stop"), KeyboardInterrupt()
+    caused.__cause__ = Neo4jError()
+    in_handler.__context__ = Neo4jError()
+
+    assert _follows_an_error_of(Neo4jError(), kinds)
+    assert _follows_an_error_of(caused, kinds)
+    assert _follows_an_error_of(in_handler, kinds)
+    assert not _follows_an_error_of(KeyboardInterrupt(), kinds)
+    assert not _follows_an_error_of(caused, (KeyError,))
+
+
+def test_the_walk_over_the_errors_ends_when_they_form_a_cycle():
+    """`raise first from second` in a handler of `second`, which was raised
+    from `first`, gives each error the other as its cause."""
+    first, second = ValueError("first"), ValueError("second")
+    first.__cause__, second.__cause__ = second, first
+    answers = []
+    walk = threading.Thread(
+        target=lambda: answers.append(_follows_an_error_of(first, (KeyError,))),
+        daemon=True,
+    )
+    walk.start()
+    walk.join(5)
+
+    assert answers == [False]
+
+
+def test_the_walk_over_the_errors_goes_on_beside_the_error_of_the_caller():
+    """An apply that is called in a handler of a driver error has that error
+    as the context of its own errors. A refusal is the cause of the error
+    that words it."""
+    from neo4j.exceptions import DriverError, Neo4jError
+
+    kinds = (Neo4jError, DriverError)
+    handled = DriverError("the first try lost its connection")
+    stale, worded = StalePlanError("stale"), ApplyError("refused")
+    stale.__context__ = handled
+    worded.__cause__, worded.__context__ = Neo4jError(), handled
+
+    assert _follows_an_error_of(stale, kinds)
+    assert not _follows_an_error_of(stale, kinds, handled)
+    assert not _follows_an_error_of(handled, kinds, handled)
+    assert _follows_an_error_of(worded, kinds, handled)
+
+    worded.__cause__, worded.__context__ = handled, Neo4jError()
+
+    assert _follows_an_error_of(worded, kinds, handled)
+
+
+@pytest.mark.parametrize("failure", ["ServiceUnavailable", "ConstraintError"])
+def test_the_error_of_a_failed_rollback_does_not_replace_the_first_error(
+    failure,
+):
+    """The connection can be gone by the time of the rollback. After an
+    interruption between a statement and its answer, the rollback reads the
+    answer, which can be a refusal."""
+    import neo4j.exceptions
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+    tx.rollback.side_effect = getattr(neo4j.exceptions, failure)("no rollback")
+
+    with pytest.raises(StalePlanError):
+        with _transaction(session):
+            raise StalePlanError("the ledger is at another commit")
+
+    assert tx.rollback.call_count == 1
+
+
+def test_a_transaction_whose_generator_is_closed_is_left_to_the_driver():
+    """An interruption between the error of the block and the end of the
+    `with` statement leaves the generator at its `yield`, and Python closes
+    it there. The error of the block can have been a refusal."""
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+    entered = _transaction(session)
+
+    assert entered.__enter__() is tx
+
+    entered.gen.close()
+
+    assert tx.rollback.call_count == 0
+
+
+def test_an_error_of_the_driver_leaves_the_transaction_to_its_session():
+    """ServiceUnavailable is a DriverError and no Neo4jError."""
+    from neo4j.exceptions import ServiceUnavailable
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+
+    with pytest.raises(ServiceUnavailable):
+        with _transaction(session):
+            raise ServiceUnavailable("the connection is gone")
+
+    assert tx.rollback.call_count == 0
+
+
+def test_a_refusal_in_the_callers_handler_of_a_driver_error_is_left_as_well():
+    """A caller that applies again after a lost connection can do so in its
+    handler of that error, which is then the context of the refusal."""
+    from neo4j.exceptions import ClientError, ServiceUnavailable
+
+    session = MagicMock()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+
+    with pytest.raises(ApplyError):
+        try:
+            raise ServiceUnavailable("the first try lost its connection")
+        except ServiceUnavailable:
+            with _transaction(session):
+                try:
+                    raise ClientError("a constraint refuses the statement")
+                except ClientError as exc:
+                    raise ApplyError("the database refused an op") from exc
+
+    assert tx.rollback.call_count == 0
+
+
+"""
+Run in a process of its own, which is ended if a thread stays stuck. Argument
+1 is "cold" for first loads of an empty database, or "apply" for a plan with
+an op that a constraint of other origin refuses.
+"""
+REFUSALS_AT_ONCE = """
+import os
+import sys
+import threading
+import time
+from collections import Counter
+
+import neo4j
+
+from graphstage import ApplyError, CreateNode, LedgerError, Plan
+from graphstage.db import apply_plan, cold_start, resolve_settings
+
+settings = resolve_settings()
+first = Plan(None, "a" * 40, [CreateNode("a", frozenset({"Thing"}), {"name": "a"})])
+refused = Plan("a" * 40, "b" * 40, [CreateNode("b", frozenset({"Taken"}), {"name": "a"})])
+outcomes = []
+
+
+def load(driver, start):
+    start.wait()
+
+    try:
+        if sys.argv[1] == "cold":
+            cold_start(driver, first)
+        else:
+            apply_plan(driver, refused)
+
+        outcomes.append("done")
+    except (ApplyError, LedgerError) as exc:
+        outcomes.append(type(exc).__name__)
+
+
+with neo4j.GraphDatabase.driver(
+    settings.uri,
+    auth=(settings.user, settings.password),
+    max_connection_pool_size=8,
+) as driver:
+    for _ in range(3):
+        with driver.session() as session:
+            session.run("MATCH (n) DETACH DELETE n").consume()
+
+        if sys.argv[1] == "apply":
+            cold_start(driver, first)
+
+            with driver.session() as session:
+                session.run("CREATE (:Taken {name: 'a'})").consume()
+
+        start = threading.Barrier(32)
+        threads = [
+            threading.Thread(target=load, args=(driver, start), daemon=True)
+            for _ in range(32)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        deadline = time.monotonic() + 20
+
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+
+        stuck = sum(
+            thread.is_alive()
+            for thread in threads
+        )
+
+        if stuck:
+            print(f"{stuck} of 32 threads did not return")
+            sys.stdout.flush()
+            os._exit(3)
+
+    print(sorted(Counter(outcomes).items()))
+"""
+
+
+@pytest.mark.parametrize(
+    ("kind", "outcomes"),
+    [
+        ("cold", "[('LedgerError', 93), ('done', 3)]"),
+        ("apply", "[('ApplyError', 96)]"),
+    ],
+    ids=["cold", "apply"],
+)
+def test_refusals_in_many_threads_of_one_driver_leave_no_thread_waiting(
+    db,
+    kind,
+    outcomes,
+):
+    """32 threads share a driver with 8 connections, three times over. A
+    connection that one thread gives back after a refusal goes to the next
+    thread at once."""
+    taken = "CONSTRAINT foreign_taken_name IF EXISTS"
+
+    with db.session() as session:
+        session.run(
+            "CREATE CONSTRAINT foreign_taken_name IF NOT EXISTS "
+            "FOR (n:Taken) REQUIRE n.name IS UNIQUE"
+        ).consume()
+
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", REFUSALS_AT_ONCE, kind],
+            capture_output=True,
+            text=True,
+            cwd=Path(__file__).resolve().parents[1],
+            timeout=120,
+        )
+    finally:
+        with db.session() as session:
+            session.run(f"DROP {taken}").consume()
+
+    assert (result.returncode, result.stdout.strip()) == (0, outcomes), result.stderr
+
+
 # --- property types reach the database ----------------------------------------
 
 THINGS = '''\
@@ -592,6 +970,63 @@ def test_an_op_that_would_unmanage_a_node_stops_the_apply(db, op):
         apply_plan(db, Plan("1" * 40, "2" * 40, [CreateNode("c", frozenset(), {}), op]))
 
     assert snapshot(db) == before
+
+
+def test_a_node_deleted_and_created_again_in_one_changeset_stops_the_apply(db):
+    """The phases would write the new node over the old one and then delete
+    it."""
+    cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": 1})]))
+    before = snapshot(db)
+    joined = [DeleteNode("a"), CreateNode("a", frozenset({"Thing"}), {"v": 2})]
+
+    with pytest.raises(EmitError, match="holds CreateNode and DeleteNode for the key 'a'"):
+        apply_plan(db, Plan("1" * 40, "2" * 40, joined))
+
+    assert snapshot(db) == before
+
+
+def test_a_node_is_updated_after_its_create_and_before_its_delete(db):
+    """The joined changesets of two ranges can create a node and update it,
+    or update a node and delete it. The phases run them in that order,
+    whatever order the list has."""
+    created = [
+        CreateNode("a", frozenset({"Thing", "Old"}), {"v": 1}),
+        SetProps("a", {"v": 2}, ()),
+        AddLabel("a", "New"),
+        RemoveLabel("a", "Old"),
+    ]
+    deleted = [SetProps("a", {}, ("v",)), AddLabel("a", "Old"), DeleteNode("a")]
+
+    cold_start(db, Plan(None, "1" * 40, created[::-1]))
+
+    assert snapshot(db) == expected_db(apply_changeset(Snapshot.empty(), created), "1" * 40)
+
+    apply_plan(db, Plan("1" * 40, "2" * 40, deleted[::-1]))
+
+    assert snapshot(db) == expected_db(Snapshot.empty(), "2" * 40)
+
+
+def test_two_updates_of_one_node_that_share_no_property_both_land(db):
+    """The two updates of `a` are listed in one order and those of `b` in the
+    other."""
+    start = [
+        CreateNode(key, frozenset({"Thing"}), {"v": 1, "w": 1, "x": 0.0, "y": 1, "z": 1})
+        for key in ("a", "b")
+    ]
+    updates = [
+        SetProps("a", {"v": 0.0}, ("w",)),
+        SetProps("a", {"x": -0.0}, ("y",)),
+        SetProps("b", {"x": -0.0}, ("y",)),
+        SetProps("b", {"v": 0.0}, ("w",)),
+    ]
+
+    cold_start(db, Plan(None, "1" * 40, start))
+    apply_plan(db, Plan("1" * 40, "2" * 40, updates))
+
+    after = apply_changeset(apply_changeset(Snapshot.empty(), start), updates)
+
+    assert after.nodes["a"].props == after.nodes["b"].props == {"v": 0.0, "x": -0.0, "z": 1}
+    assert snapshot(db) == expected_db(after, "2" * 40)
 
 
 @pytest.mark.parametrize(
@@ -1038,6 +1473,167 @@ def test_a_first_load_leaves_an_index_that_another_load_has_replaced(
     assert constraints(new_db) >= set(CONSTRAINTS)
 
 
+@pytest.mark.parametrize("constrained", [True, False])
+def test_a_first_load_goes_on_when_the_index_changes_before_it_reads_it(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    constrained,
+):
+    """Another load drops the index of an interrupted one, and with
+    `constrained` creates the constraint too, before this load reads the
+    index."""
+    import neo4j
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+    sent = []
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    def run_after_the_other_load(session, query, *args):
+        if query.startswith("SHOW INDEXES"):
+            with new_db.session() as other:
+                run(other, f"DROP INDEX {name}").consume()
+
+                if constrained:
+                    run(other, f"CREATE CONSTRAINT {name} {CONSTRAINTS[name]}").consume()
+
+        sent.append(query.split()[0])
+
+        return run(session, query, *args)
+
+    monkeypatch.setattr(neo4j.Session, "run", run_after_the_other_load)
+    init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+    assert sent[:3] == ["CREATE", "SHOW", "CREATE"]
+    assert "DROP" not in sent
+    assert constraints(new_db) >= set(CONSTRAINTS)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["no rows", "an error"],
+)
+def test_a_first_load_keeps_an_index_that_it_cannot_read(
+    new_db,
+    fixture_repo,
+    monkeypatch,
+    answer,
+):
+    """The database shows this user no index, or refuses the question. The
+    load ends with the refusal of the constraint, which names the index."""
+    import neo4j
+    from neo4j.exceptions import ClientError
+
+    name = "graphstage_staged_key"
+    run = neo4j.Session.run
+
+    with new_db.session() as session:
+        session.run(f"CREATE INDEX {name} FOR (n:_Staged) ON (n._key)").consume()
+
+    held = index_called(new_db, name)
+
+    def run_without_the_right_to_read(session, query, *args):
+        if not query.startswith("SHOW INDEXES"):
+            return run(session, query, *args)
+
+        if answer == "an error":
+            raise ClientError("this user may not read the indexes")
+
+        return run(session, query, {"name": "hidden"})
+
+    monkeypatch.setattr(neo4j.Session, "run", run_without_the_right_to_read)
+
+    try:
+        with pytest.raises(ClientError) as refused:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+        monkeypatch.undo()
+
+        assert refused.value.code == "Neo.ClientError.Schema.IndexWithNameAlreadyExists"
+        assert index_called(new_db, name) == held
+        assert snapshot(new_db).is_empty
+    finally:
+        monkeypatch.undo()
+
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
+OTHER_INDEXES = [
+    ("graphstage_staged_key", "INDEX {} FOR (p:Person) ON (p.name)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:Other) ON (n._key)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:_Staged) ON (n.id)"),
+    ("graphstage_staged_key", "INDEX {} FOR (n:_Staged) ON (n._key, n.id)"),
+    ("graphstage_staged_key", "TEXT INDEX {} FOR (n:_Staged) ON (n._key)"),
+    ("graphstage_staged_key", "FULLTEXT INDEX {} FOR (n:_Staged) ON EACH [n._key]"),
+    ("graphstage_staged_key", "INDEX {} FOR ()-[r:_Staged]-() ON (r._key)"),
+    ("graphstage_one_ledger", "INDEX {} FOR (m:_StagingMeta) ON (m.applied_ref)"),
+]
+
+
+@pytest.mark.parametrize("name, index", OTHER_INDEXES)
+def test_a_first_load_keeps_another_index_that_has_the_name_of_a_constraint(
+    new_db,
+    fixture_repo,
+    name,
+    index,
+):
+    """An interrupted load leaves a RANGE index on the nodes of the
+    constraint's label, over its one property, and each of these differs
+    from it. Neo4j refuses the constraint while the index is there, and the
+    load ends with that refusal before it writes."""
+    from neo4j.exceptions import ClientError
+
+    with new_db.session() as session:
+        session.run("CREATE " + index.format(name)).consume()
+
+    held = index_called(new_db, name)
+
+    try:
+        with pytest.raises(ClientError) as refused:
+            init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+
+        assert refused.value.code == "Neo.ClientError.Schema.IndexWithNameAlreadyExists"
+        assert name in refused.value.message
+        assert index_called(new_db, name) == held
+        assert name not in constraints(new_db)
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
+def test_cli_init_names_another_index_that_has_the_name_of_a_constraint(
+    new_db,
+    fixture_repo,
+    capsys,
+):
+    name = "graphstage_staged_key"
+
+    with new_db.session() as session:
+        session.run(f"CREATE TEXT INDEX {name} FOR (p:Person) ON (p.name)").consume()
+
+    held = index_called(new_db, name)
+
+    try:
+        status = main(["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)])
+        printed = capsys.readouterr()
+        (line,) = printed.err.splitlines()
+
+        assert status == 2
+        assert line.startswith("error: database at ")
+        assert "IndexWithNameAlreadyExists" in line and f"'{name}'" in line
+        assert printed.out == ""
+        assert index_called(new_db, name) == held
+        assert snapshot(new_db).is_empty
+    finally:
+        with new_db.session() as session:
+            session.run(f"DROP INDEX {name} IF EXISTS").consume()
+
+
 def twice_at_once(call) -> list[str]:
     """The outcomes of two calls that start at the same moment, sorted: the
     name of the exception, or "done"."""
@@ -1126,6 +1722,18 @@ def constraints(driver) -> set[str]:
         return set(session.run("SHOW CONSTRAINTS YIELD name RETURN collect(name) AS names").single()["names"])
 
 
+def index_called(driver, name: str) -> dict | None:
+    """What SHOW INDEXES tells of the index of this name, or None without one."""
+    with driver.session() as session:
+        found = session.run(
+            "SHOW INDEXES YIELD name, type, entityType, labelsOrTypes, properties, owningConstraint "
+            "WHERE name = $name",
+            {"name": name},
+        ).single()
+
+    return None if found is None else found.data()
+
+
 def test_an_apply_holds_an_older_ledger_to_one_node(older_db, fixture_repo):
     import neo4j
 
@@ -1172,25 +1780,39 @@ def test_a_refused_apply_leaves_an_older_ledger_as_it_was(
     assert "graphstage_one_ledger" not in constraints(older_db)
 
 
+@pytest.mark.parametrize(
+    "name, index",
+    [
+        ("in_the_way", "INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)"),
+        ("graphstage_one_ledger", "TEXT INDEX graphstage_one_ledger FOR (p:Person) ON (p.name)"),
+    ],
+)
 def test_an_older_ledger_moves_on_where_the_constraint_is_refused(
     older_db,
     fixture_repo,
+    name,
+    index,
 ):
     """A user who may not change the schema is refused it. Community Edition
-    has no such users, and an index in the way is refused alike."""
+    has no such users, and an index in the way is refused alike: one over the
+    constraint's property, or another index that has the constraint's name.
+    The index stays."""
     repo = fixture_repo.repo
 
     with older_db.session() as session:
-        session.run("CREATE INDEX in_the_way FOR (m:_StagingMeta) ON (m.singleton)").consume()
+        session.run(f"CREATE {index}").consume()
+
+    held = index_called(older_db, name)
 
     try:
         apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1")))
 
         assert ledger_ref(older_db) == sha(fixture_repo, "A1")
         assert "graphstage_one_ledger" not in constraints(older_db)
+        assert index_called(older_db, name) == held
     finally:
         with older_db.session() as session:
-            session.run("DROP INDEX in_the_way").consume()
+            session.run(f"DROP INDEX {name}").consume()
 
     apply_plan(older_db, build_plan(repo, sha(fixture_repo, "A1"), sha(fixture_repo, "A2")))
 

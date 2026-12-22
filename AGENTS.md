@@ -29,7 +29,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.0"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
 .venv/bin/gse --help
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
@@ -538,6 +538,7 @@ A compile error names its file or manifest, and the fix is a new commit.
 | `... a manifest gave two answers for one file ...` | The manifest the message names keeps state between calls, or reads a clock, the network or randomness | Make `matches` depend on `ctx` alone, commit, and go to step 11, because the loaded graph can differ from what the manifest gives now |
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
+| `database at ...: ClientError` with `There already exists an index called 'graphstage_staged_key'`, or `'graphstage_one_ledger'` | An index of the database has a name that graphstage gives to a constraint | Read it with `SHOW INDEXES`, drop it, and create it under another name if something uses it |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
 | `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |
