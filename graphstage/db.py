@@ -172,7 +172,10 @@ def _refuse_unmanaged_relationships(
 
     `runner` is the open transaction, just before its node deletes, when the
     plan's own edges are gone. With `rolled_back` it is the session after a
-    refused commit. Those edges are back then, and are left out."""
+    refused commit. Those edges are back then, and are left out.
+
+    A relationship that another session deletes while the query runs comes
+    back with a null type, and is left out as well."""
     keys = [
         op.key
         for op in plan.changeset
@@ -193,6 +196,9 @@ def _refuse_unmanaged_relationships(
     doubled: dict[str, set[str]] = {}
 
     for row in rows:
+        if row["type"] is None:
+            continue
+
         if (row["src"], row["type"], row["dst"]) not in restored:
             unmanaged.setdefault(row["key"], set()).add(row["type"])
         elif row["found"] > 1:

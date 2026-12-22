@@ -58,6 +58,7 @@ from graphstage.db import (
     _change_schema,
     _create_constraint,
     _follows_an_error_of,
+    _refuse_unmanaged_relationships,
     _transaction,
     apply_plan,
     cold_start,
@@ -2161,6 +2162,26 @@ def test_more_than_five_held_nodes_are_counted_not_listed(db, fixture_repo):
         apply_plan(db, shrink)
 
     assert "`- (n00004)` still has ANNOTATES; the transaction was rolled back" in str(refused.value)
+
+
+def test_a_relationship_deleted_during_the_look_is_left_out():
+    """Another session deletes a relationship of a node while the query
+    runs, and Neo4j returns its row with a null type. The runner stands in
+    for a transaction that gets such a row."""
+    plan = Plan("a" * 40, "b" * 40, [DeleteNode("a")])
+    gone = {"key": "a", "src": None, "type": None, "dst": None, "found": 1}
+    there = {"key": "a", "src": "x", "type": "ANNOTATES", "dst": "a", "found": 1}
+    runner = MagicMock()
+    runner.run.return_value = [gone]
+
+    _refuse_unmanaged_relationships(runner, plan)
+
+    runner.run.return_value = [gone, there]
+
+    with pytest.raises(ApplyError) as refused:
+        _refuse_unmanaged_relationships(runner, plan)
+
+    assert ": `- (a)` still has ANNOTATES; the transaction was rolled" in str(refused.value)
 
 
 # --- a refusal at commit ------------------------------------------------------------
