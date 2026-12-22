@@ -630,7 +630,7 @@ def test_an_error_that_the_database_did_not_raise_is_rolled_back_at_once(
         with db.session() as other:
             open_now = other.run(
                 "SHOW TRANSACTIONS YIELD currentQuery "
-                "WHERE NOT currentQuery STARTS WITH 'SHOW' RETURN count(*) AS n"
+                "WHERE NOT coalesce(currentQuery, '') STARTS WITH 'SHOW' RETURN count(*) AS n"
             ).single()["n"]
 
         apply_plan(caller, plan)
@@ -983,7 +983,23 @@ def test_a_value_that_a_plan_may_hold_is_stored_as_it_is(db, value):
 
 
 @pytest.mark.parametrize("old, new", [(0.0, -0.0), (-0.0, 0.0)])
-def test_a_change_of_sign_on_a_zero_reaches_the_database(db, old, new):
+def test_a_change_of_sign_on_a_zero_reaches_the_database(
+    db,
+    old,
+    new,
+    request,
+):
+    """Neo4j 2026.11 keeps the sign of the stored zero (SPEC §6), so on a
+    release after Neo4j 5 the test is an expected failure."""
+    with db.session() as session:
+        kernel = session.run(
+            "CALL dbms.components() YIELD name, versions "
+            "WHERE name = 'Neo4j Kernel' RETURN versions[0] AS version"
+        ).single()["version"]
+
+    if not kernel.startswith("5."):
+        request.applymarker(pytest.mark.xfail(reason=f"Neo4j {kernel} keeps the sign of a stored zero"))
+
     cold_start(db, Plan(None, "1" * 40, [CreateNode("a", frozenset({"Thing"}), {"v": old})]))
     apply_plan(db, Plan("1" * 40, "2" * 40, [SetProps("a", {"v": new}, ())]))
 
@@ -1370,10 +1386,16 @@ def test_a_cold_start_creates_both_constraints(new_db, fixture_repo):
     import neo4j
 
     init_ledger(new_db, fixture_repo.repo, sha(fixture_repo, "A1"))
+    same_type = {"NODE_PROPERTY_UNIQUENESS": "UNIQUENESS"}  # as Neo4j 2026 calls it
 
     with new_db.session() as session:
         found = {
-            (row["name"], row["type"], tuple(row["labelsOrTypes"]), tuple(row["properties"]))
+            (
+                row["name"],
+                same_type.get(row["type"], row["type"]),
+                tuple(row["labelsOrTypes"]),
+                tuple(row["properties"]),
+            )
             for row in session.run("SHOW CONSTRAINTS YIELD name, type, labelsOrTypes, properties")
         }
 
@@ -2466,7 +2488,7 @@ def test_a_refusal_at_commit_is_an_apply_error_that_says_nothing_changed(
             ids = [
                 row["transactionId"]
                 for row in other.run("SHOW TRANSACTIONS YIELD transactionId, currentQuery")
-                if not row["currentQuery"].startswith("SHOW TRANSACTIONS")
+                if not (row["currentQuery"] or "").startswith("SHOW TRANSACTIONS")
             ]
             other.run("TERMINATE TRANSACTIONS $ids", ids=ids).consume()
 

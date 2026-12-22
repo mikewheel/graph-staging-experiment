@@ -30,6 +30,8 @@ The database tests run `MATCH (n) DETACH DELETE n` before and after each test, o
 
 Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
 
+On a release after Neo4j 5, such as 2026.11, both cases of `test_a_change_of_sign_on_a_zero_reaches_the_database` are expected failures, because the server keeps the sign of a stored zero (SPEC §6).
+
 ## How results are checked
 
 Most tests write down no expected graph. They build one commit's graph twice and compare:

@@ -287,7 +287,9 @@ def test_the_check_counts_a_node_key_that_is_there_twice(loaded, db):
     """The constraint of a first load rules it out, until someone drops it."""
     folder, _ = loaded
     db.execute_query("DROP CONSTRAINT graphstage_staged_key")
-    db.execute_query("MATCH (n:_Staged {_key: 'person-alice'}) CREATE (twin:_Staged:Person) SET twin = n")
+    db.execute_query(
+        "MATCH (n:_Staged {_key: 'person-alice'}) CREATE (twin:_Staged:Person) SET twin = properties(n)"
+    )
 
     result = run_check(folder)
 
