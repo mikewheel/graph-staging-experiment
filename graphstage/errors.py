@@ -137,8 +137,35 @@ class PlanFormatError(GraphStageError, ValueError):
 
 
 class ApplyError(GraphStageError):
-    """The database refused a statement of a plan, or its commit. The
-    transaction rolled back, so the graph and the ledger are unchanged."""
+    """The database refused a statement inside the transaction of an apply,
+    or its commit, or a node that the plan deletes has a relationship that the
+    plan does not manage. The transaction rolled back, so the graph and the
+    ledger are unchanged.
+
+    For a refusal by the database, `code` is the status code that the
+    database gave, such as `Neo.TransientError.Transaction.DeadlockDetected`,
+    `retryable` is the driver's `is_retryable()` for it, which says whether
+    the same apply can succeed when it is run again, and `__cause__` is the
+    driver's exception. Running an apply again is safe, because the ledger
+    refuses a plan that was applied. Without a driver error behind it, `code`
+    is None and `retryable` is False."""
+
+    code: str | None = None
+    retryable: bool = False
+
+    def __init__(
+        self,
+        *args: object,
+        code: str | None = None,
+        retryable: bool = False,
+    ):
+        super().__init__(*args)
+
+        if code is not None:
+            self.code = code
+
+        if retryable:
+            self.retryable = True
 
 
 class ApplyInterrupted(GraphStageError):

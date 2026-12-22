@@ -11,6 +11,10 @@ is one transaction:
 2. Run the plan's statements in phase order.
 3. Commit, which moves the graph and the ledger together.
 
+A statement that the database refuses inside the transaction raises
+ApplyError, whether it is an op of the plan or a statement of the apply's
+own, and so does a refused commit.
+
 `apply_plan` and `cold_start` take a `stopped` function, call it between
 statements, and roll back when it returns true. The command line uses it for
 Ctrl-C.
@@ -114,6 +118,31 @@ def resolve_settings(
 ROLLED_BACK = "the transaction was rolled back, so the graph and the ledger are unchanged"
 
 
+def _refusal(what: str, exc) -> ApplyError:
+    """The ApplyError for a statement or a commit that the database refused.
+    It carries the database's status code and the driver's answer to whether
+    the apply can succeed when it is run again. `exc` is the driver's
+    Neo4jError, and the caller raises the result from it."""
+    return ApplyError(
+        f"the database refused {what}: {exc.message or exc}; {ROLLED_BACK}",
+        code=exc.code,
+        retryable=exc.is_retryable(),
+    )
+
+
+@contextmanager
+def _own_statement(step: str):
+    """A statement inside the transaction that belongs to the apply and to no
+    op of the plan. A refusal by the database is raised as ApplyError, which
+    names the step."""
+    from neo4j.exceptions import Neo4jError
+
+    try:
+        yield
+    except Neo4jError as exc:
+        raise _refusal(step, exc) from exc
+
+
 def _run_statements(tx, plan: Plan, stopped=None) -> None:
     """Run the plan's statements in phase order. A statement the database
     refuses raises ApplyError naming the op it came from. `stopped` is asked
@@ -133,7 +162,9 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
     for op in ordered:
         if deletes and op is deletes[0]:
             _stop_if_asked(stopped)
-            _refuse_unmanaged_relationships(tx, plan)
+
+            with _own_statement("the look for relationships that the plan does not manage"):
+                _refuse_unmanaged_relationships(tx, plan)
 
         for statement in emit_op(op):
             _stop_if_asked(stopped)
@@ -145,9 +176,7 @@ def _run_statements(tx, plan: Plan, stopped=None) -> None:
                 """
                 tx.run(statement.cypher, statement.params).consume()
             except Neo4jError as exc:
-                raise ApplyError(
-                    f"the database refused `{describe_op(op)}`: {exc.message or exc}; {ROLLED_BACK}"
-                ) from exc
+                raise _refusal(f"`{describe_op(op)}`", exc) from exc
 
     _stop_if_asked(stopped)
 
@@ -306,9 +335,7 @@ def _commit(tx, session, plan: Plan) -> None:
             with suppress(Neo4jError, DriverError):
                 _refuse_unmanaged_relationships(session, plan, rolled_back=True)
 
-        raise ApplyError(
-            f"the database refused the plan at commit: {exc.message or exc}; {ROLLED_BACK}"
-        ) from exc
+        raise _refusal("the plan at commit", exc) from exc
 
 
 def _locked_ledger(tx) -> list[str | None]:
@@ -318,13 +345,17 @@ def _locked_ledger(tx) -> list[str | None]:
     The write comes before the read. Neo4j reads committed data without
     taking a lock, so a transaction that compared `applied_ref` first and
     then waited for the lock would act on the value from before its wait,
-    and two applies from one ref would both go through."""
-    rows = tx.run(
-        "MATCH (m:_StagingMeta) SET m._lock = true "
-        "WITH m RETURN m.applied_ref AS applied_ref"
-    )
+    and two applies from one ref would both go through.
 
-    return [row["applied_ref"] for row in rows]
+    The wait for the lock is where a server with a time limit on locks or
+    transactions refuses an apply that started behind another."""
+    with _own_statement("the lock on the ledger"):
+        rows = tx.run(
+            "MATCH (m:_StagingMeta) SET m._lock = true "
+            "WITH m RETURN m.applied_ref AS applied_ref"
+        )
+
+        return [row["applied_ref"] for row in rows]
 
 
 """
@@ -609,7 +640,10 @@ def cold_start(
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The
-    constraints stay. The driver's exceptions are raised as in `apply_plan`."""
+    constraints stay. A refusal by the database and the driver's exceptions
+    are raised as in `apply_plan`. The statements of a cold start's own that
+    an ApplyError can name are the count of the managed nodes, the read of
+    the ledger and the creation of the ledger."""
     from neo4j.exceptions import ConstraintError
 
     _refuse_unfit(plan)
@@ -626,11 +660,14 @@ def cold_start(
             The nodes are counted first, so that a load which commits between
             these two reads is known by its ledger.
             """
-            managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
-            recorded = [
-                ledger.get("applied_ref")
-                for ledger in _ledgers(tx)
-            ]
+            with _own_statement("the count of the managed nodes"):
+                managed = tx.run("MATCH (n:_Staged) RETURN count(n) AS n").single()["n"]
+
+            with _own_statement("the read of the ledger"):
+                recorded = [
+                    ledger.get("applied_ref")
+                    for ledger in _ledgers(tx)
+                ]
 
             if len(recorded) == 1 and not is_commit_id(recorded[0]):
                 raise _stuck_ledger(recorded[0])
@@ -654,16 +691,17 @@ def cold_start(
                     "(MATCH (n:_Staged) DETACH DELETE n)"
                 )
 
-            try:
-                tx.run(
-                    "CREATE (m:_StagingMeta {singleton: true, applied_ref: $ref})",
-                    {"ref": plan.to_ref},
-                ).consume()
-            except ConstraintError as exc:
-                raise LedgerError(
-                    "another `gse apply --init` created the ledger while this one was "
-                    "starting; nothing was written by this one"
-                ) from exc
+            with _own_statement("the creation of the ledger"):
+                try:
+                    tx.run(
+                        "CREATE (m:_StagingMeta {singleton: true, applied_ref: $ref})",
+                        {"ref": plan.to_ref},
+                    ).consume()
+                except ConstraintError as exc:
+                    raise LedgerError(
+                        "another `gse apply --init` created the ledger while this one was "
+                        "starting; nothing was written by this one"
+                    ) from exc
 
             _run_statements(tx, plan, stopped)
             _commit(tx, session, plan)
@@ -690,12 +728,22 @@ def apply_plan(
     (EmitError), or a ref that is no full commit id (LedgerError), before
     opening a session.
 
+    A statement that the database refuses inside the transaction raises
+    ApplyError, and so does a refused commit. The error names the op of a
+    refused plan statement, or the step of a statement of the apply's own:
+    the lock on the ledger, the move of the ledger, or the look for
+    relationships that the plan does not manage. Its `code` is the
+    database's status code, its `retryable` says whether the same apply can
+    succeed when it is run again, and its `__cause__` is the driver's
+    exception.
+
     A connection lost during the commit raises the driver's IncompleteCommit,
     since the plan may or may not have been applied. Applying it again is
     safe: the ledger refuses a plan that was applied. A connection that cannot
-    be made, or is lost earlier, raises the driver's DriverError or
-    Neo4jError, or a ValueError for an address that it cannot resolve. The
-    graph and the ledger are unchanged then.
+    be made, or is lost earlier, raises the driver's DriverError, or a
+    ValueError for an address that it cannot resolve. What the database
+    refuses before the transaction opens, such as a wrong password, raises
+    the driver's Neo4jError. The graph and the ledger are unchanged then.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""
@@ -737,9 +785,11 @@ def apply_plan(
             if one_ledger:
                 moved["singleton"] = True
 
-            tx.run(
-                "MATCH (m:_StagingMeta) SET m += $moved REMOVE m._lock",
-                {"moved": moved},
-            ).consume()
+            with _own_statement("the move of the ledger"):
+                tx.run(
+                    "MATCH (m:_StagingMeta) SET m += $moved REMOVE m._lock",
+                    {"moved": moved},
+                ).consume()
+
             _run_statements(tx, plan, stopped)
             _commit(tx, session, plan)

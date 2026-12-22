@@ -321,19 +321,29 @@ def _cmd_apply(args: argparse.Namespace) -> int:
         driver.close()
 
 
+"""
+What the command adds to a refusal that the driver calls retryable, such as a
+deadlock or a wait for a lock that ran out.
+"""
+RUN_AGAIN = "; the database reports the cause as temporary, so run the same command again"
+
+
 def _error_text(exc: Exception) -> str:
     """What the command prints for a failure. A message can quote a file
     name or a database's answer, so control characters are spelled out and a
     library error is one line. An ApplyError keeps the line breaks of the
     database's answer, each starting an indented line, which cannot pass for
-    a line of the command's own."""
+    a line of the command's own, and one that is retryable ends with the
+    advice to run the command again."""
     text = str(exc)
 
     if isinstance(exc, _Failure):
         return f"error: {visible_block(text, '')}"
 
     if isinstance(exc, ApplyError):
-        return f"error: {visible_block(text, '  ')}"
+        again = RUN_AGAIN if exc.retryable else ""
+
+        return f"error: {visible_block(text + again, '  ')}"
 
     return f"error: {visible(text)}"
 

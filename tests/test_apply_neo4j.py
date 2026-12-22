@@ -768,8 +768,10 @@ def test_a_refusal_in_the_callers_handler_of_a_driver_error_is_left_as_well():
 
 """
 Run in a process of its own, which is ended if a thread stays stuck. Argument
-1 is "cold" for first loads of an empty database, or "apply" for a plan with
-an op that a constraint of other origin refuses.
+1 is "cold" for first loads of an empty database, "apply" for a plan with an
+op that a constraint of other origin refuses, or "ledger" for applies that
+wait for the ledger, which a second driver holds while it ends every
+transaction that waits for it.
 """
 REFUSALS_AT_ONCE = """
 import os
@@ -784,6 +786,7 @@ from graphstage import ApplyError, CreateNode, LedgerError, Plan
 from graphstage.db import apply_plan, cold_start, resolve_settings
 
 settings = resolve_settings()
+auth = (settings.user, settings.password)
 first = Plan(None, "a" * 40, [CreateNode("a", frozenset({"Thing"}), {"name": "a"})])
 refused = Plan("a" * 40, "b" * 40, [CreateNode("b", frozenset({"Taken"}), {"name": "a"})])
 outcomes = []
@@ -800,23 +803,44 @@ def load(driver, start):
 
         outcomes.append("done")
     except (ApplyError, LedgerError) as exc:
-        outcomes.append(type(exc).__name__)
+        step = " at the lock" if "the lock on the ledger" in str(exc) else ""
+        outcomes.append(type(exc).__name__ + step)
 
 
-with neo4j.GraphDatabase.driver(
-    settings.uri,
-    auth=(settings.user, settings.password),
-    max_connection_pool_size=8,
-) as driver:
+def end_the_waits(session, threads, deadline):
+    while time.monotonic() < deadline and any(thread.is_alive() for thread in threads):
+        waiting = session.run(
+            "SHOW TRANSACTIONS YIELD transactionId, currentQuery "
+            "WHERE currentQuery STARTS WITH 'MATCH (m:_StagingMeta) SET m._lock = true WITH m' "
+            "RETURN collect(transactionId) AS ids"
+        ).single()["ids"]
+
+        if waiting:
+            session.run("TERMINATE TRANSACTIONS $ids", ids=waiting).consume()
+
+        time.sleep(0.05)
+
+
+with (
+    neo4j.GraphDatabase.driver(settings.uri, auth=auth, max_connection_pool_size=8) as driver,
+    neo4j.GraphDatabase.driver(settings.uri, auth=auth) as other,
+    other.session() as holding,
+    other.session() as ending,
+):
     for _ in range(3):
         with driver.session() as session:
             session.run("MATCH (n) DETACH DELETE n").consume()
 
-        if sys.argv[1] == "apply":
+        if sys.argv[1] != "cold":
             cold_start(driver, first)
 
+        if sys.argv[1] == "apply":
             with driver.session() as session:
                 session.run("CREATE (:Taken {name: 'a'})").consume()
+
+        if sys.argv[1] == "ledger":
+            holder = holding.begin_transaction()
+            holder.run("MATCH (m:_StagingMeta) SET m._lock = true").consume()
 
         start = threading.Barrier(32)
         threads = [
@@ -828,6 +852,9 @@ with neo4j.GraphDatabase.driver(
             thread.start()
 
         deadline = time.monotonic() + 20
+
+        if sys.argv[1] == "ledger":
+            end_the_waits(ending, threads, deadline)
 
         for thread in threads:
             thread.join(max(0, deadline - time.monotonic()))
@@ -842,6 +869,9 @@ with neo4j.GraphDatabase.driver(
             sys.stdout.flush()
             os._exit(3)
 
+        if sys.argv[1] == "ledger":
+            holder.rollback()
+
     print(sorted(Counter(outcomes).items()))
 """
 
@@ -851,8 +881,9 @@ with neo4j.GraphDatabase.driver(
     [
         ("cold", "[('LedgerError', 93), ('done', 3)]"),
         ("apply", "[('ApplyError', 96)]"),
+        ("ledger", "[('ApplyError at the lock', 96)]"),
     ],
-    ids=["cold", "apply"],
+    ids=["cold", "apply", "ledger"],
 )
 def test_refusals_in_many_threads_of_one_driver_leave_no_thread_waiting(
     db,
@@ -861,7 +892,8 @@ def test_refusals_in_many_threads_of_one_driver_leave_no_thread_waiting(
 ):
     """32 threads share a driver with 8 connections, three times over. A
     connection that one thread gives back after a refusal goes to the next
-    thread at once."""
+    thread at once. The refusal is of an op of the plan, of a second ledger,
+    or of the lock on the ledger."""
     taken = "CONSTRAINT foreign_taken_name IF EXISTS"
 
     with db.session() as session:
@@ -2444,6 +2476,441 @@ def test_a_refusal_at_commit_is_an_apply_error_that_says_nothing_changed(
     assert "the database refused the plan at commit: " in str(refused.value)
     assert "rolled back, so the graph and the ledger are unchanged" in str(refused.value)
     assert snapshot(db) == before
+
+
+# --- a refusal inside the transaction, whatever the statement ---------------------
+
+UNCHANGED = "; the transaction was rolled back, so the graph and the ledger are unchanged"
+RUN_AGAIN = "; the database reports the cause as temporary, so run the same command again"
+LEDGER_LOCK = "MATCH (m:_StagingMeta) SET m._lock = true WITH m"
+WANT_THE_LEDGER = "MATCH (m:_StagingMeta) SET m.wanted = true"
+
+
+def server_error(code: str):
+    """The error that the driver builds from a failure the server sends with
+    this status code."""
+    from neo4j.exceptions import Neo4jError
+
+    build = getattr(Neo4jError, "_hydrate_neo4j", None) or Neo4jError.hydrate
+
+    return build(code=code, message="the server's reason")
+
+
+class Rows(list):
+    """The rows of a statement, as far as an apply reads its result."""
+
+    def single(self):
+        return self[0] if self else None
+
+    def consume(self) -> None:
+        return None
+
+
+def session_that_refuses(
+    statement: str,
+    error: Exception,
+    ledger: str | None,
+):
+    """A session double whose transaction raises `error` for the statement
+    that starts with `statement`, or for the commit when that is "COMMIT".
+    Every other statement gets the answer of a database that holds one ledger
+    at `ledger`, or none, and nothing else."""
+    session = MagicMock()
+    session.run.return_value = Rows()
+    tx = session.begin_transaction.return_value
+    tx.closed.return_value = False
+
+    def run(query, *args):
+        if query.startswith(statement):
+            raise error
+
+        if query.startswith("MATCH (n:_Staged) RETURN count(n)"):
+            return Rows([{"n": 0}])
+
+        if query.startswith(LEDGER_LOCK) and ledger:
+            return Rows([{"applied_ref": ledger}])
+
+        return Rows()
+
+    tx.run.side_effect = run
+
+    if statement == "COMMIT":
+        tx.commit.side_effect = error
+
+    return session
+
+
+REFUSED_IN_TURN = [
+    (apply_plan, LEDGER_LOCK, "the lock on the ledger"),
+    (apply_plan, "MATCH (m:_StagingMeta) SET m += $moved", "the move of the ledger"),
+    (
+        apply_plan,
+        "UNWIND $keys AS key MATCH (n:_Staged",
+        "the look for relationships that the plan does not manage",
+    ),
+    (apply_plan, "MATCH (n:_Staged {_key: $key}) DELETE n", "`- (a)`"),
+    (apply_plan, "COMMIT", "the plan at commit"),
+    (cold_start, "MATCH (n:_Staged) RETURN count(n)", "the count of the managed nodes"),
+    (cold_start, "MATCH (m:_StagingMeta) RETURN properties(m)", "the read of the ledger"),
+    (cold_start, "CREATE (m:_StagingMeta", "the creation of the ledger"),
+    (cold_start, "MERGE (n:_Staged {_key: $key})", "`+ (a :Thing) props: id`"),
+    (cold_start, "COMMIT", "the plan at commit"),
+]
+
+
+@pytest.mark.parametrize(
+    "code, retryable",
+    [
+        ("Neo.TransientError.Transaction.LockAcquisitionTimeout", True),
+        ("Neo.ClientError.Security.Forbidden", False),
+    ],
+    ids=["retryable", "final"],
+)
+@pytest.mark.parametrize(
+    "call, statement, step",
+    REFUSED_IN_TURN,
+    ids=[
+        f"{call.__name__}: {step}"
+        for call, _, step in REFUSED_IN_TURN
+    ],
+)
+def test_a_refusal_inside_the_transaction_is_an_apply_error_whatever_the_statement(
+    call,
+    statement,
+    step,
+    code,
+    retryable,
+):
+    """Each statement of an apply and of a first load is refused in turn, and
+    then the commit: once with a wait for a lock that ran out, and once with
+    a permission that the user lacks. The error names the op or the step, and
+    carries the database's code, the driver's answer to whether another try
+    can pass, and the driver's error. The refused transaction is left to the
+    driver."""
+    error = server_error(code)
+    first_load = call is cold_start
+    start = None if first_load else "a" * 40
+    op = CreateNode("a", {"Thing"}, {"id": "a"}) if first_load else DeleteNode("a")
+    session = session_that_refuses(statement, error, start)
+    tx = session.begin_transaction.return_value
+
+    with pytest.raises(ApplyError) as refused:
+        call(KeptSession(session), Plan(start, "b" * 40, [op]))
+
+    assert type(refused.value) is ApplyError
+    assert str(refused.value) == f"the database refused {step}: the server's reason{UNCHANGED}"
+    assert (refused.value.code, refused.value.retryable) == (code, retryable)
+    assert refused.value.__cause__ is error
+    assert error.is_retryable() is retryable
+    assert (tx.rollback.call_count, tx.close.call_count) == (0, 0)
+
+
+def test_a_refused_look_after_a_refused_commit_leaves_the_refusal_of_the_commit():
+    """The commit is refused for a node that still has a relationship, and
+    the database then refuses the query that would name the relationship."""
+    commit = server_error("Neo.ClientError.Schema.ConstraintValidationFailed")
+    session = session_that_refuses("COMMIT", commit, "a" * 40)
+    looks = []
+
+    def run(query, *args):
+        if not query.startswith("UNWIND $keys"):
+            return Rows()
+
+        looks.append(query)
+
+        raise server_error("Neo.TransientError.Transaction.LockAcquisitionTimeout")
+
+    session.run.side_effect = run
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(KeptSession(session), Plan("a" * 40, "b" * 40, [DeleteNode("a")]))
+
+    assert len(looks) == 1
+    assert str(refused.value) == f"the database refused the plan at commit: the server's reason{UNCHANGED}"
+    assert (refused.value.code, refused.value.retryable) == (commit.code, False)
+    assert refused.value.__cause__ is commit
+
+
+def test_an_apply_error_with_a_message_alone_has_no_code_and_is_not_retryable():
+    """Other projects subclass ApplyError and raise it with a message alone,
+    and a subclass can give itself a code. The code and the answer to whether
+    to try again are keyword arguments, and come through a copy made by
+    pickling."""
+    import pickle
+
+    class Theirs(ApplyError):
+        pass
+
+    class Unchained(ApplyError):
+        def __init__(self, message: str):
+            Exception.__init__(self, message)
+
+    class CodeInTheBody(ApplyError):
+        code = "THEIRS"
+
+    class CodeAsAProperty(ApplyError):
+        @property
+        def code(self):
+            return "THEIRS"
+
+    class CodeSetFirst(ApplyError):
+        def __init__(self, message: str):
+            self.code = "THEIRS"
+            super().__init__(message)
+
+    for error in (
+        ApplyError("refused"),
+        Theirs("refused"),
+        Unchained("refused"),
+        ApplyError(),
+        ApplyError("refused", "twice"),
+    ):
+        assert (error.code, error.retryable) == (None, False)
+
+    for error in (CodeInTheBody("refused"), CodeAsAProperty("refused"), CodeSetFirst("refused")):
+        assert (error.code, error.retryable) == ("THEIRS", False)
+
+    assert vars(ApplyError("refused")) == {}
+    assert str(Theirs("refused")) == "refused"
+    assert ApplyError("refused", "twice").args == ("refused", "twice")
+
+    carried = ApplyError("refused", code="Neo.TransientError.Transaction.DeadlockDetected", retryable=True)
+    copied = pickle.loads(pickle.dumps(carried))
+
+    assert (str(copied), copied.code, copied.retryable) == (
+        "refused",
+        "Neo.TransientError.Transaction.DeadlockDetected",
+        True,
+    )
+    assert (Theirs("refused", retryable=True).code, Theirs("refused", retryable=True).retryable) == (None, True)
+
+
+def transactions_blocked_in(driver, query_start: str) -> list[str]:
+    """The ids of the transactions that wait for a lock in a query that
+    starts with the given text, once there is one."""
+    deadline = time.monotonic() + 30
+
+    while time.monotonic() < deadline:
+        with driver.session() as session:
+            ids = session.run(
+                "SHOW TRANSACTIONS YIELD transactionId, currentQuery, status "
+                "WHERE currentQuery STARTS WITH $start AND status STARTS WITH 'Blocked' "
+                "RETURN collect(transactionId) AS ids",
+                start=query_start,
+            ).single()["ids"]
+
+        if ids:
+            return ids
+
+        time.sleep(0.01)
+
+    pytest.fail(f"no transaction came to wait for a lock in {query_start!r}")
+
+
+def test_an_apply_whose_wait_for_the_ledger_is_ended_says_that_nothing_changed(
+    db,
+    fixture_repo,
+):
+    """One session holds the ledger, and another ends the transaction of the
+    apply that waits for it, as an operator can. Neo4j refuses the lock."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A0"))
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    outcome: list[BaseException | None] = []
+
+    def apply_behind_the_holder() -> None:
+        try:
+            apply_plan(db, plan)
+            outcome.append(None)
+        except BaseException as exc:
+            outcome.append(exc)
+
+    waiting = threading.Thread(target=apply_behind_the_holder)
+
+    with db.session() as session, session.begin_transaction() as holder:
+        holder.run("MATCH (m:_StagingMeta) SET m._lock = true").consume()
+        waiting.start()
+        ids = transactions_blocked_in(db, LEDGER_LOCK)
+
+        with db.session() as other:
+            other.run("TERMINATE TRANSACTIONS $ids", ids=ids).consume()
+
+        waiting.join(timeout=30)
+        holder.rollback()
+
+    (refused,) = outcome
+
+    assert type(refused) is ApplyError
+    assert str(refused).startswith("the database refused the lock on the ledger: ")
+    assert str(refused).endswith(UNCHANGED)
+    assert refused.code.startswith("Neo.ClientError.Transaction.")
+    assert refused.retryable is False
+    assert isinstance(refused.__cause__, neo4j.exceptions.ClientError)
+    assert snapshot(db) == before
+
+    apply_plan(db, plan)
+
+    assert ledger_ref(db) == plan.to_ref
+
+
+class Rival:
+    """Another transaction, for a deadlock with an apply. It takes a lock that
+    the apply will need, and then waits in a thread for one that the apply
+    holds. The apply closes the circle, and Neo4j ends it."""
+
+    def __init__(self, driver):
+        self.driver = driver
+        self.session = driver.session()
+        self.tx = self.session.begin_transaction()
+        self.waiting: threading.Thread | None = None
+
+    def write(self, cypher: str) -> None:
+        self.tx.run(cypher).consume()
+
+    def wait_to_write(self, cypher: str) -> None:
+        """Start the write in a thread, the first time only, and return once
+        the database has it waiting for a lock."""
+        if self.waiting is None:
+            self.waiting = threading.Thread(target=self.write, args=(cypher,))
+            self.waiting.start()
+            transactions_blocked_in(self.driver, cypher)
+
+    def close(self) -> None:
+        """Roll back, once the write that waited has gone through."""
+        if self.waiting is not None:
+            self.waiting.join(timeout=30)
+
+        self.session.close()
+
+
+@pytest.fixture()
+def rival(db):
+    other = Rival(db)
+    yield other
+    other.close()
+
+
+def test_an_apply_that_neo4j_ends_in_a_deadlock_can_be_run_again(
+    db,
+    fixture_repo,
+    rival,
+):
+    """The rival holds alice's node, and comes to wait for the ledger while
+    the apply holds it. The apply then needs the node for A4, which changes
+    alice's name."""
+    repo = fixture_repo.repo
+    init_ledger(db, repo, sha(fixture_repo, "A3"))
+    before = snapshot(db)
+    plan = build_plan(repo, sha(fixture_repo, "A3"), sha(fixture_repo, "A4"))
+    rival.write("MATCH (n:_Staged {_key: 'alice'}) SET n.held = true")
+
+    def stopped() -> bool:
+        rival.wait_to_write(WANT_THE_LEDGER)
+
+        return False
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(db, plan, stopped=stopped)
+
+    rival.close()
+
+    assert str(refused.value).startswith("the database refused `~ (alice) set: name`: ")
+    assert str(refused.value).endswith(UNCHANGED)
+    assert refused.value.code == "Neo.TransientError.Transaction.DeadlockDetected"
+    assert refused.value.retryable is True
+    assert snapshot(db) == before
+
+    apply_plan(db, plan)
+
+    assert ledger_ref(db) == plan.to_ref
+
+
+def test_a_move_of_the_ledger_that_neo4j_ends_in_a_deadlock_can_be_run_again(
+    older_db,
+    fixture_repo,
+    rival,
+    monkeypatch,
+):
+    """The apply gives an older ledger its `singleton`, which the constraint
+    holds to one node. The rival holds that value through a ledger node of its
+    own that it has not committed, and comes to wait for the ledger while the
+    apply holds it."""
+    import neo4j
+
+    repo = fixture_repo.repo
+    before = snapshot(older_db)
+    plan = build_plan(repo, sha(fixture_repo, "A0"), sha(fixture_repo, "A1"))
+    run = neo4j.Transaction.run
+
+    def run_behind_the_rival(tx, query, *args):
+        if query.startswith("MATCH (m:_StagingMeta) SET m += $moved"):
+            rival.write("CREATE (:_StagingMeta {singleton: true})")
+            rival.wait_to_write(WANT_THE_LEDGER)
+
+        return run(tx, query, *args)
+
+    monkeypatch.setattr(neo4j.Transaction, "run", run_behind_the_rival)
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(older_db, plan)
+
+    monkeypatch.undo()
+    rival.close()
+
+    assert str(refused.value).startswith("the database refused the move of the ledger: ")
+    assert str(refused.value).endswith(UNCHANGED)
+    assert refused.value.code == "Neo.TransientError.Transaction.DeadlockDetected"
+    assert refused.value.retryable is True
+    assert snapshot(older_db) == before
+
+    apply_plan(older_db, plan)
+
+    assert snapshot(older_db) == expected_db(
+        materialize(repo, sha(fixture_repo, "A1")),
+        sha(fixture_repo, "A1"),
+    )
+
+
+def test_cli_apply_says_to_run_the_command_again_after_a_deadlock(
+    db,
+    fixture_repo,
+    tmp_path,
+    rival,
+    monkeypatch,
+    capsys,
+):
+    """The driver calls a deadlock retryable. The exit status is 2, as for
+    every refusal, and the second run applies the plan."""
+    init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A3"))
+    before = snapshot(db)
+    plan_file = plan_file_for(fixture_repo, tmp_path, "A3", "A4")
+    rival.write("MATCH (n:_Staged {_key: 'alice'}) SET n.held = true")
+    emit_module = sys.modules["graphstage.emit"]
+    emit_op = emit_module.emit_op
+
+    def emit_op_behind_the_rival(op):
+        rival.wait_to_write(WANT_THE_LEDGER)
+
+        return emit_op(op)
+
+    monkeypatch.setattr(emit_module, "emit_op", emit_op_behind_the_rival)
+    status = main(["apply", str(plan_file)])
+    rival.close()
+    printed = capsys.readouterr()
+    first, *rest = printed.err.splitlines()
+
+    assert status == 2
+    assert first.startswith("error: the database refused `~ (alice) set: name`: ")
+    assert all(line.startswith("  ") for line in rest)
+    assert printed.err.endswith(UNCHANGED + RUN_AGAIN + "\n")
+    assert printed.out == ""
+    assert snapshot(db) == before
+
+    assert main(["apply", str(plan_file)]) == 0
+    assert ledger_ref(db) == sha(fixture_repo, "A4")
 
 
 # --- `gse apply` end to end ---------------------------------------------------

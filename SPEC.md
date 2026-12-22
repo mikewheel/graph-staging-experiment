@@ -345,11 +345,28 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, or holds another constraint under that name, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
+| The database refuses a statement inside the transaction, or the commit | `ApplyError`, which names the op of a refused plan statement or the step of a statement of the apply's own; the transaction is rolled back |
 | The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
-| The connection cannot be made, or is lost before the commit | The driver's `DriverError` or `Neo4jError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
+| The database refuses the user, the database name or a statement before the transaction opens, as with a wrong password | The driver's `Neo4jError`. The graph and the ledger are unchanged |
+| The connection cannot be made, or is lost before the commit | The driver's `DriverError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
+
+An `ApplyError` for a refusal by the database reads `the database refused <op or step>: <the database's message>; the transaction was rolled back, so the graph and the ledger are unchanged`.
+
+| Call | Steps of its own that the message can name |
+|---|---|
+| `apply_plan` | `the lock on the ledger`, `the move of the ledger`, `the look for relationships that the plan does not manage` |
+| `cold_start` | `the count of the managed nodes`, `the read of the ledger`, `the creation of the ledger` |
+| Both | `the plan at commit` |
+
+| On an `ApplyError` | For a refusal by the database | Otherwise, as for a relationship the plan does not manage |
+|---|---|---|
+| `code` | The database's status code, such as `Neo.TransientError.Transaction.DeadlockDetected` | `None` |
+| `retryable` | The driver's `is_retryable()` for the refusal. True for a deadlock and for a wait that ran past the server's time limit on locks, where the same call can succeed when it is made again. False for a transaction that an operator or a time limit on transactions ended, and for a permission that the user lacks | `False` |
+| `__cause__` | The driver's exception | `None` |
+
+Making the call again is safe, because the ledger refuses a plan that was applied. After a wait behind another apply, the second call usually gets `StalePlanError`, since that apply has moved the ledger.
 
 `cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
 
