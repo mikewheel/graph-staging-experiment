@@ -222,3 +222,4 @@ __marimo__/
 fixtures/
 # The built docs site; rebuild with `just docs`.
 docs/_build/
+neo4j-driver-report-draft.md
