@@ -25,6 +25,7 @@ The Sphinx source directory is the repository root and the configuration is `doc
 |---|---|
 | Landing page | `docs/index.md` |
 | Tutorial, glossary | `docs/tutorial.md`, `docs/glossary.md` |
+| Shared manifest code | `docs/shared-manifest-code.md` |
 | Overview and setup | `README.md` |
 | Agent guide | `AGENTS.md` |
 | Reference | `SPEC.md` |

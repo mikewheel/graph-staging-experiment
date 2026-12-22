@@ -153,10 +153,12 @@ One field gives at most one edge per rule. A relationship that needs properties 
 | Rule | Detail |
 |---|---|
 | Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
-| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. A class that a call makes from a class of another compile of the module, which a package has kept, is a `MANIFEST_LOAD_ERROR`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
+| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
 | A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
 | Imports | The standard library, graphstage and installed packages. An `import` statement that is relative, or that reads a module from the repository's working directory, is refused. `importlib` is not checked |
-| Code that manifest modules share | A manifest module can give itself a second name, `sys.modules["shared_rules"] = sys.modules[__name__]`, and the modules after it in path order import it under that name. A class that one of its functions makes for another module belongs to the module with the function. The other module subclasses it: `class Things(folder("Thing", "things/")): pass`. A top-level name bound to a class with a `label` that no manifest of the module, or of a module before it, extends is a `MANIFEST_LOAD_ERROR`: dropped, the class would leave its label out of the graph. The second name stays in `sys.modules` while the process runs, so the module sets it each time it runs. A commit that does not set the name finds the module of an earlier compile of the process under it |
+| Code that manifest modules share | A manifest module can give itself a second name, `sys.modules["shared_rules"] = sys.modules[__name__]`, and the modules after it in path order import it under that name, with an `import` statement at the top of the module. The name lasts until the manifests of the commit have loaded: the loader removes it then, or when the load fails, so `setdefault` does what the assignment does, and a commit that imports the name before one of its own modules has set it has a `MANIFEST_LOAD_ERROR` with Python's `ModuleNotFoundError`. An `import` of the name inside `matches` or `key` runs when the name is gone, and is a `MANIFEST_LOAD_ERROR` that names the method. The name is for the module itself: another object that a module puts in `sys.modules` stays there for the later compiles of the process. [docs/shared-manifest-code.md](docs/shared-manifest-code.md) shows the rules for shared code on examples |
+| A class that shared code makes | A class that a function of the shared module makes for another module belongs to the module with the function. The other module subclasses it: `class Things(folder("Thing", "things/")): pass`. A top-level name bound to such a class with a `label` is a `MANIFEST_LOAD_ERROR`, because the class would leave its label out of the graph when dropped. The name is left alone when a manifest of the module, or of a module before it, extends the class, gives the same `label` and inherits `matches`. A subclass that overrides an attribute which `matches` reads is such a manifest. A subclass that replaces the `label`, or that widens `matches` with `super().matches(ctx) or ...`, is not such a manifest, even where the class is meant only as its base; `del Base` after the subclass removes the name |
+| Code of another compile | A compile takes its rules from the manifest modules that it ran. Each of these is a `MANIFEST_LOAD_ERROR`: an `import` statement that leads to a manifest module of another compile; a `class` statement that builds a manifest class in a function of another compile, which a package, the builtins or an object in `sys.modules` has kept; a class on a base that a `class` statement of another compile built; a top-level name for a class with a `label` that a `type(...)` call of another compile made. Two threads that compile at once, and share code under one name with `import` statements, each get the graph of their own commit or a `MANIFEST_LOAD_ERROR`. Not checked: a top-level name for a kept class that a `class` statement built, also one that a factory such as `folder` returned, which drops the class without an error, or stops a module with no other manifest with `defines no NodeManifest subclass`; a class that a `type(...)` call of another compile of the same module made from the code of packages alone; a `class` statement on a base that a `type(...)` call of another compile made, also one that a kept function makes with `type(...)`, which gives the class that compile's `label` and `matches`; a kept function that builds no class; a module read with `importlib` or from `sys.modules` |
 | Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
 | No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
 
@@ -197,7 +199,7 @@ Full refresh applies the delete policy, and for a commit that compiles it gives 
 
 `compile_delta` reports errors as `CompileError` ops inside the changeset. A changeset with an error has no state ops. Errors arrive in rounds, and a round is reported once the one before it is clear:
 
-1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`. A manifest module that does not load, and manifest code that raises on a file, end the compile and are reported alone.
+1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`. A manifest module that does not load, and manifest code that raises on a file, end the compile and are reported alone. Where the compiler runs the rules of one commit over the version of a file in the other, to tell whether a rules change moved a key or which policy governs a delete (§3.3, §3.5), a rule that raises counts as one that does not match the file and gives it no key.
 2. Problems between nodes: `DANGLING_REF` and `BLOCKED_DELETE`. Full refresh reports `DANGLING_REF`, `REIDENTIFICATION_UNSUPPORTED` and `BLOCKED_DELETE` one kind at a time, in that order.
 
 `materialize` raises the errors of round 1, or else the `DANGLING_REF` errors.
@@ -321,7 +323,7 @@ DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
 ```
 
 - Keys, property names and values are parameters. A removed property is a `null` in `$set`.
-- A `SetProps` that sets a property to `0.0` or `-0.0` removes it first, in one statement: `SET n += $zeros, n += $set`. Neo4j takes the two as equal and skips a write of one over the other.
+- A `SetProps` that sets a property to `0.0` or `-0.0` removes it first, in one statement: `SET n += $zeros, n += $set`. Neo4j takes the two as equal and skips a write of one over the other. On Neo4j 2026.11 the removal does not help: an apply that changes `0.0` to `-0.0`, or back, leaves the old value, and the database differs from the commit until a first load writes the node again.
 - Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, which is why one that holds a backtick or a backslash is refused (§4).
 - `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
 
@@ -343,13 +345,42 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | An op breaks the rules of §4, or two ops do not go together (§4) | `EmitError`, before any connection |
 | A ref of the plan is not a full commit id | `LedgerError`, before any connection |
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
-| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, the plan is applied without either, and the next apply tries again |
+| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, or holds another constraint under that name, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement or the commit | `ApplyError`, which names the op of a refused statement; the transaction is rolled back |
-| The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
-| The connection cannot be made, or is lost before the commit | The driver's `DriverError` or `Neo4jError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
+| The database refuses a statement inside the transaction, or refuses the commit with an error that the driver files under `ClientError`, or with a temporary error of the transaction, whose code starts with `Neo.TransientError.Transaction.` | `ApplyError`, which names the op of a refused plan statement or the step of a statement of the apply's own; the transaction is rolled back |
+| The connection is lost during the commit, the commit returns without a new bookmark, or the database answers the commit with another error, such as `DatabaseUnavailable`, or a cluster's `NotALeader`, which the driver files under `TransientError` | The driver's `IncompleteCommit`, raised from the database's error where there is one. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
+| The database refuses the user, the database name or a statement before the transaction opens, as with a wrong password | The driver's `Neo4jError`. The graph and the ledger are unchanged |
+| The connection cannot be made, or is lost before the commit | The driver's `DriverError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
 | The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
+
+An `ApplyError` for a refusal by the database reads `the database refused <op or step>: <the database's message>; the transaction was rolled back, so the graph and the ledger are unchanged`.
+
+| Call | Steps of its own that the message can name |
+|---|---|
+| `apply_plan` | `the lock on the ledger`, `the move of the ledger`, `the look for relationships that the plan does not manage` |
+| `cold_start` | `the count of the managed nodes`, `the read of the ledger`, `the creation of the ledger` |
+| Both | `the plan at commit` |
+
+| On an `ApplyError` | For a refusal by the database | Otherwise, as for a relationship the plan does not manage |
+|---|---|---|
+| `code` | The database's status code, such as `Neo.TransientError.Transaction.DeadlockDetected` | `None` |
+| `retryable` | The driver's `is_retryable()` for the refusal. True for a deadlock and for a wait that ran past the server's time limit on locks, where the same call can succeed when it is made again. False for a transaction that an operator or a time limit on transactions ended, and for a permission that the user lacks | `False` |
+| `__cause__` | The driver's exception | `None` |
+
+Making the call again is safe, because the ledger refuses a plan that was applied. After a wait behind another apply, the second call usually gets `StalePlanError`, since that apply has moved the ledger.
+
+Neo4j answers a commit that changed the database with a new bookmark, a string that names the newest transaction of the database, and the driver keeps the latest one on the session. `apply_plan` and `cold_start` compare the session's bookmarks before the commit with those after it:
+
+| The driver's commit returns | Result |
+|---|---|
+| With a new bookmark | The call returns |
+| Without one | The driver's `IncompleteCommit`, since the server has not confirmed the commit |
+| Without one, for a plan whose `from_ref` equals its `to_ref` | The call returns. A plan that `gse plan` compiles from a commit to itself changes nothing, and a commit that changed nothing brings no new bookmark on Neo4j 5 |
+
+On Neo4j 5.2 to 5.5 and 5.11 and later, a commit returns without a new bookmark when the server has closed the connection after its answer to the last statement and before the commit arrives, as `CALL dbms.killConnection` and a shutdown make it do: the server has rolled the transaction back, and still sends an answer that the driver takes for one to the commit. Neo4j 5.6 to 5.10 close the socket there, and the driver raises. Neo4j 5.1 carries the commit out after `dbms.killConnection`.
+
+A server that is shutting down when the commit arrives carries the commit out and answers `DatabaseUnavailable`.
 
 `cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
 
@@ -359,6 +390,15 @@ Neo4j builds the index of a constraint first, under the constraint's name, and r
 |---|---|
 | A RANGE index on the nodes of the constraint's label, over its one property, as an interrupted load can leave behind | Dropped, and the constraint is created |
 | Any other index, and one that the database does not let the user read with `SHOW INDEXES` | Kept. `cold_start` raises the driver's `ClientError` with the code `Neo.ClientError.Schema.IndexWithNameAlreadyExists`, whose message names the index, before it writes the ledger or a node. `apply_plan` goes on without the constraint |
+
+`CREATE CONSTRAINT ... IF NOT EXISTS` goes by the name, so Neo4j keeps another constraint that has one of the two names and reports no error. Each constraint is read back with `SHOW CONSTRAINTS` once it is created:
+
+| Constraint of the name `graphstage_staged_key` or `graphstage_one_ledger` | Result |
+|---|---|
+| On the nodes of the constraint's label, over its one property, with an index that it owns: a uniqueness constraint or a node key | The load goes on |
+| Any other: on another label or property, on more than one property, on relationships, or one that owns no index | Kept. `cold_start` raises `LedgerError`, whose message quotes the constraint and gives the statement that drops it, before it writes the ledger or a node. `apply_plan` goes on without the constraint of its own, and leaves the ledger without `singleton` |
+| None, where a constraint of another name already holds the property unique and Neo4j creates no second | The load goes on |
+| One that the database does not let the user read | The load goes on |
 
 Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
 

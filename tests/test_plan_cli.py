@@ -23,6 +23,7 @@ import pygit2
 import pytest
 
 from graphstage import (
+    ApplyError,
     CompileError,
     CompileFailed,
     CompileWarning,
@@ -694,6 +695,51 @@ def test_cli_apply_reports_a_host_that_the_driver_cannot_resolve(
     assert status == 2
     assert line.startswith("error: database at bolt://nosuchhost.invalid:7687 (user ")
     assert line.endswith(": ValueError: Cannot resolve address nosuchhost.invalid:7687")
+
+
+@pytest.mark.parametrize("init", [False, True], ids=["a plan file", "a first load"])
+@pytest.mark.parametrize("retryable", [True, False], ids=["retryable", "final"])
+def test_cli_apply_says_to_run_again_after_a_refusal_that_the_driver_calls_retryable(
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    retryable,
+    init,
+):
+    """A wait for a lock that ran out is retryable, and the line then ends
+    with what to do. The exit status is 2 for every refusal."""
+    pytest.importorskip("neo4j")
+    refusal = (
+        "the database refused the lock on the ledger: no lock within 2000 millis; the "
+        "transaction was rolled back, so the graph and the ledger are unchanged"
+    )
+    again = "; the database reports the cause as temporary, so run the same command again"
+
+    def refuse(driver, plan, **options):
+        raise ApplyError(
+            refusal,
+            code="Neo.TransientError.Transaction.LockAcquisitionTimeout",
+            retryable=retryable,
+        )
+
+    monkeypatch.setattr("graphstage.db.apply_plan", refuse)
+    monkeypatch.setattr("graphstage.db.cold_start", refuse)
+
+    for name, value in NO_DATABASE.items():
+        monkeypatch.setenv(name, value)
+
+    if init:
+        command = ["apply", "--init", sha(fixture_repo, "A1"), "--repo", str(fixture_repo.path)]
+    else:
+        command = ["apply", str(planned(fixture_repo, tmp_path))]
+
+    status = cli.main(command)
+    printed = capsys.readouterr()
+
+    assert status == 2
+    assert printed.out == ""
+    assert printed.err == f"error: {refusal}{again if retryable else ''}\n"
 
 
 @pytest.mark.parametrize(

@@ -65,6 +65,14 @@ TONES = {
     "plain": ("#f6f8fa", BORDER),
 }
 
+# The pale fill of a box whose border has one of these colours.
+FILLS = {
+    EDGE_ORANGE: "#fff1e5",
+    RED: "#ffebe9",
+    GREEN: "#dafbe1",
+    MUTED: "#eef1f4",
+}
+
 Point = tuple[float, float]
 
 
@@ -367,6 +375,119 @@ class Diagram:
             anchor="start",
             mono=True,
         )
+
+    def no_node(
+        self,
+        cx: float,
+        cy: float,
+        key: str,
+        radius: float = 36,
+    ) -> None:
+        """A data file that became no node: a dashed red circle around its key."""
+        self.box(
+            cx - radius,
+            cy - radius,
+            2 * radius,
+            2 * radius,
+            stroke=RED,
+            radius=radius,
+            dashed=True,
+        )
+        self.small(cx, cy + 4, key, weight=600, mono=True)
+        self.small(cx + radius + 8, cy + 4, "no node", color=RED, weight=600, anchor="start")
+
+    def code(
+        self,
+        x: float,
+        y: float,
+        content: str,
+        color: str = INK,
+    ) -> None:
+        """One line of code in small print, starting at x. A coloured line is
+        bold, as in a file card."""
+        self.small(
+            x,
+            y,
+            content,
+            color=color,
+            weight=400 if color == INK else 600,
+            anchor="start",
+            mono=True,
+        )
+
+    def module_row(
+        self,
+        x: float,
+        y: float,
+        path: str,
+        lines: list[str | tuple[str, str]],
+    ) -> None:
+        """A Python module without a card: the logo and the path on the
+        baseline y, and the lines of code under the path. A line given as
+        (text, colour) is drawn in that colour."""
+        self.icon("python", x, y - 15, size=20)
+        self.small(x + 28, y, path, color=INK, weight=600, anchor="start", mono=True)
+
+        for index, line in enumerate(lines):
+            content, color = line if isinstance(line, tuple) else (line, INK)
+            self.code(x + 28, y + 20 + 17 * index, content, color)
+
+    def entry(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        name: str,
+        note: str,
+        color: str = EDGE_ORANGE,
+    ) -> None:
+        """An entry of Python's table of modules: a bar 42 high that holds
+        the name over a line of small print. A MUTED bar is one of the
+        loader's own names, written in INK."""
+        self.box(x, y, w, 42, fill=FILLS[color], stroke=color, radius=8)
+        self.small(
+            x + 12,
+            y + 18,
+            name,
+            color=INK if color == MUTED else color,
+            weight=600,
+            anchor="start",
+            mono=True,
+        )
+        self.small(x + 12, y + 34, note, anchor="start")
+
+    def note(
+        self,
+        x: float,
+        y: float,
+        icon: str,
+        content: str,
+        color: str = INK,
+    ) -> None:
+        """A line of text on the baseline y, after an icon in its colour."""
+        self.icon(icon, x, y - 14, size=18, color=color)
+        self.text(x + 26, y, content, color=color, anchor="start")
+
+    def badges(
+        self,
+        number: int,
+        followed: bool,
+        cy: float = 40,
+    ) -> None:
+        """The number of a design option in the top-right corner, and for the
+        option that the loader follows, a green chip to its left. Drawn last,
+        so that no zone paints over them."""
+        chips = [(f"option {number}", FILLS[MUTED], INK)]
+
+        if followed:
+            chips.append(("what the loader does", FILLS[GREEN], GREEN))
+
+        right = self.width - 36
+
+        for content, fill, color in chips:
+            w = 16 + 7.3 * len(content)
+            self.chip(right - w / 2, cy, content, fill=fill, color=color)
+            right -= w + 8
 
     def svg(self) -> str:
         symbols = "".join(
@@ -945,6 +1066,1146 @@ def docs_site() -> Diagram:
     return d
 
 
+"""
+The diagrams of docs/shared-manifest-code.md. A manifest module shares code by
+entering itself in sys.modules under a second name, shared_rules, which the
+modules after it import. The first seven diagrams follow the steps of the
+page, and the rest draw the designs for its two questions, one diagram per
+option.
+"""
+
+ASSIGNMENT = ('sys.modules["shared_rules"] = …', EDGE_ORANGE)
+IMPORT_NAME = ("from shared_rules import folder", EDGE_ORANGE)
+
+
+def shared_code_second_name() -> Diagram:
+    d = Diagram(
+        "shared-code-second-name",
+        980,
+        444,
+        "While a commit loads, manifests/shared.py runs first and enters itself in sys.modules "
+        "a second time as shared_rules, and manifests/things.py runs next and imports folder "
+        "under that name; the loader's own name for each module lasts while that module runs.",
+    )
+
+    d.zone(20, 20, 940, 200, "The load of one commit", tone="repo", icon="git")
+    d.file_card(
+        40,
+        60,
+        420,
+        "manifests/shared.py",
+        "python",
+        [
+            "import sys",
+            ('sys.modules["shared_rules"] = sys.modules[__name__]', EDGE_ORANGE),
+            "def folder(name, prefix):",
+            "    class Folder(NodeManifest): ...",
+            'class Parts(folder("Part", "parts/")): pass',
+        ],
+    )
+    d.small(448, 84, "runs first", anchor="end")
+    d.file_card(
+        520,
+        60,
+        400,
+        "manifests/things.py",
+        "python",
+        [
+            IMPORT_NAME,
+            'class Things(folder("Thing", "things/")): pass',
+        ],
+    )
+    d.small(908, 84, "runs next", anchor="end")
+    d.arrow([(460, 104), (518, 104)])
+
+    d.zone(20, 240, 940, 184, "sys.modules while the load runs", tone="tool", icon="table")
+    d.entry(
+        300,
+        284,
+        620,
+        "shared_rules",
+        "the second name of shared.py, at least until the load ends",
+    )
+    d.entry(
+        40,
+        336,
+        440,
+        "graphstage_manifests.shared",
+        "the loader's name for shared.py, while it runs",
+        color=MUTED,
+    )
+    d.entry(
+        500,
+        336,
+        420,
+        "graphstage_manifests.things",
+        "the loader's name for things.py, while it runs",
+        color=MUTED,
+    )
+    d.arrow([(316, 199), (316, 282)], label="writes", label_at=(346, 234), color=EDGE_ORANGE)
+    d.arrow([(600, 284), (600, 150)], label="reads", label_at=(626, 234), color=EDGE_ORANGE)
+
+    d.line([(40, 394), (920, 394)], color=LINE, width=1)
+    moments = [
+        (40, "shared.py starts", "start"),
+        (300, "shared.py has set its second name", "middle"),
+        (500, "things.py starts", "middle"),
+        (920, "the load ends", "end"),
+    ]
+
+    for x, moment, anchor in moments:
+        d.line([(x, 389), (x, 399)], color=LINE, width=1)
+        d.small(x, 414, moment, anchor=anchor)
+
+    return d
+
+
+def shared_code_one_process() -> Diagram:
+    d = Diagram(
+        "shared-code-one-process",
+        980,
+        284,
+        "gse plan A B compiles commit A, then commit B, and A again when manifests/ changed, "
+        "all in one Python process with one sys.modules; gse apply --init B compiles B alone "
+        "in a new process.",
+    )
+    fill, stroke = TONES["tool"]
+
+    d.zone(20, 20, 620, 244, "gse plan A B", tone="plain", icon="cpu", mono=True)
+    d.small(170, 47, "one Python process", anchor="start")
+    d.box(344, 56, 132, 134, dashed=True)
+    steps = [
+        (100, "cog", "compile A", ("load commit A,", "then match files")),
+        (250, "cog", "compile B", ("load commit B,", "then match files")),
+        (410, "cog", "compile A again", ("only when a file", "under manifests/", "changed")),
+        (565, "json", "plan.json", ("the changes", "from A to B")),
+    ]
+
+    for cx, icon, label, notes in steps:
+        d.tile(cx, 64, icon, label, notes, color=INK)
+
+    for (cx, *_), (next_cx, *_) in zip(steps, steps[1:]):
+        d.arrow([(cx + 30, 86), (next_cx - 30, 86)])
+
+    d.box(40, 204, 580, 44, fill=fill, stroke=stroke)
+    d.icon("table", 56, 214, size=24, color=INK)
+    d.text(
+        92,
+        231,
+        "sys.modules: one table, which every compile of the process reads and writes",
+        anchor="start",
+    )
+
+    for cx, top in ((100, 170), (250, 170), (410, 190)):
+        d.line([(cx, top), (cx, 204)], color=LINE, width=1.25)
+
+    d.zone(660, 20, 300, 244, "gse apply --init B", tone="plain", icon="cpu", mono=True)
+    d.small(856, 47, "a new process", anchor="start")
+    d.tile(740, 64, "cog", "compile B", ("load commit B,", "then match files"), color=INK)
+    d.tile(880, 64, "neo4j", "Neo4j", ("an empty", "database"))
+    d.arrow([(770, 86), (850, 86)])
+    d.box(680, 204, 260, 44, fill=fill, stroke=stroke)
+    d.icon("table", 696, 214, size=24, color=INK)
+    d.text(732, 231, "sys.modules: a new table", anchor="start")
+    d.line([(740, 170), (740, 204)], color=LINE, width=1.25)
+
+    return d
+
+
+def _name_lifetime(
+    removed: bool,
+    summary: str,
+) -> Diagram:
+    """gse plan A B over the pair of commits of step 6 of the page, in which
+    B changes the label that folder gives. The load of A is on the left, the
+    load of B in the middle, and sys.modules runs across both. Release 0.2.1
+    kept the second name of A for the load of B; release 0.2.2 removes it
+    when the load of A ends. The line under the frame happens outside the
+    process of the plan, or concerns another process."""
+    d = Diagram(
+        "shared-code-name-removed" if removed else "shared-code-name-kept",
+        980,
+        436,
+        summary,
+    )
+
+    d.zone(20, 20, 940, 362, "gse plan A B", tone="plain", icon="cpu", mono=True)
+    d.small(170, 47, "one Python process, one sys.modules", anchor="start")
+    loads = [
+        (40, "A", "label = name"),
+        (380, "B", 'label = name + "2"'),
+    ]
+
+    for x0, commit, label in loads:
+        d.zone(x0, 64, 320, 298, f"Load of commit {commit}", tone="repo", icon="git")
+        d.module_row(
+            x0 + 16,
+            117,
+            "manifests/shared.py",
+            [
+                ('setdefault("shared_rules", …)', EDGE_ORANGE),
+                (label, LABEL_PURPLE),
+            ],
+        )
+        d.module_row(x0 + 16, 288, "manifests/things.py", [IMPORT_NAME])
+        d.small(x0 + 44, 328, "Things gets the label", anchor="start")
+
+    fill, stroke = TONES["tool"]
+    d.box(40, 196, 660, 60, fill=fill, stroke=stroke)
+    d.icon("table", 52, 216, size=20, color=INK)
+    d.text(80, 231, "sys.modules", weight=600, anchor="start")
+    d.arrow([(240, 163), (240, 203)], label="writes", label_at=(268, 186), color=EDGE_ORANGE)
+    d.arrow([(280, 249), (280, 296)], label="reads", label_at=(306, 276), color=EDGE_ORANGE)
+    d.code(216, 328, "Thing", LABEL_PURPLE)
+
+    if removed:
+        d.entry(200, 205, 160, "shared_rules", "→ shared.py of A")
+        d.icon("trash-2", 330, 216, size=20, color=GREEN)
+        d.small(392, 222, "removed when", color=GREEN, anchor="start")
+        d.small(392, 238, "the load of A ended", color=GREEN, anchor="start")
+        d.entry(520, 205, 160, "shared_rules", "→ shared.py of B")
+        d.icon("trash-2", 650, 216, size=20, color=GREEN)
+        d.arrow([(560, 163), (560, 203)], label="writes", label_at=(588, 186), color=EDGE_ORANGE)
+        d.arrow([(600, 249), (600, 296)], label="reads", label_at=(626, 276), color=EDGE_ORANGE)
+        d.code(556, 328, "Thing2", LABEL_PURPLE)
+    else:
+        d.entry(200, 205, 492, "shared_rules", "→ shared.py of A")
+        d.icon("triangle-alert", 392, 210, size=18, color=RED)
+        d.small(418, 222, "still in the table when B loads:", color=RED, anchor="start")
+        d.small(418, 238, "the load of A left it there", color=RED, anchor="start")
+        d.arrow(
+            [(470, 163), (470, 203)],
+            label="finds it, writes nothing",
+            label_at=(552, 186),
+            dashed=True,
+            color=EDGE_ORANGE,
+        )
+        d.arrow([(600, 249), (600, 296)], label="A's folder", label_at=(644, 276), color=RED)
+        d.code(556, 328, "Thing", RED)
+        d.small(424, 345, "where B's code gives Thing2", color=RED, anchor="start")
+
+    d.zone(720, 64, 220, 298, "The plan", tone="graph", icon="json")
+    graphs = [
+        (118, "graph of A", ":Thing", LABEL_PURPLE),
+        (166, "graph of B", ":Thing2" if removed else ":Thing", LABEL_PURPLE if removed else RED),
+    ]
+
+    for y, caption, label, color in graphs:
+        d.small(736, y, caption, anchor="start")
+        d.code(736, y + 18, "things/one.yaml")
+        d.code(852, y + 18, label, color)
+
+    d.small(736, 214, "plan", anchor="start")
+
+    if removed:
+        d.code(736, 232, "- :Thing", GREEN)
+        d.code(736, 249, "+ :Thing2", GREEN)
+        d.icon("circle-check-big", 736, 272, size=18, color=GREEN)
+        d.small(762, 285, "what a process of", color=GREEN, anchor="start")
+        d.small(762, 301, "its own gives", color=GREEN, anchor="start")
+        d.note(
+            40,
+            418,
+            "ban",
+            "An import that leads to a manifest module of another compile is refused",
+            color=RED,
+        )
+    else:
+        d.code(736, 232, "(no state changes)", RED)
+        d.small(736, 249, "exit status 0", color=RED, anchor="start")
+        d.icon("triangle-alert", 736, 272, size=18, color=RED)
+        d.small(762, 285, "a process of its own", color=RED, anchor="start")
+        d.small(762, 301, "gives B :Thing2", color=RED, anchor="start")
+        d.note(
+            40,
+            418,
+            "bookmark-check",
+            "gse apply moves the ledger to B and leaves :Thing, and the check script exits "
+            "with status 1",
+        )
+
+    """
+    Which release the drawing shows, in the top-right corner of the frame,
+    where the design options carry their number.
+    """
+    release = "release 0.2.2" if removed else "release 0.2.1"
+    fill, color = (FILLS[GREEN], GREEN) if removed else (FILLS[MUTED], INK)
+    d.chip(944 - (16 + 7.3 * len(release)) / 2, 40, release, fill=fill, color=color)
+
+    return d
+
+
+def shared_code_name_kept() -> Diagram:
+    return _name_lifetime(
+        False,
+        "In release 0.2.1 the name shared_rules that the load of commit A set was still in "
+        "sys.modules when commit B loaded, so B's things.py ran A's folder, things/one.yaml "
+        "kept the label Thing where B gives Thing2, and the plan showed no change.",
+    )
+
+
+def shared_code_name_removed() -> Diagram:
+    return _name_lifetime(
+        True,
+        "In release 0.2.2 the loader removes shared_rules from sys.modules when each load "
+        "ends, so commit B's things.py imports folder from B and the plan replaces Thing with "
+        "Thing2; an import that leads to a manifest module of another compile is refused.",
+    )
+
+
+def shared_code_class_owner() -> Diagram:
+    d = Diagram(
+        "shared-code-class-owner",
+        980,
+        360,
+        "A class belongs to the module whose class statement built it: class "
+        "Things(folder(...)): pass in things.py builds a manifest of things.py, and Things = "
+        "folder(...) names a class that the class statement inside folder, in shared.py, built.",
+    )
+
+    d.zone(20, 20, 470, 320, "Two ways to write manifests/things.py", tone="repo", icon="git")
+    d.file_card(
+        36,
+        60,
+        438,
+        "manifests/things.py",
+        "python",
+        [
+            "from shared_rules import folder",
+            ('class Things(folder("Thing", "things/")):', GREEN),
+            "    pass",
+        ],
+    )
+    d.small(462, 84, "a class statement", anchor="end")
+    d.file_card(
+        36,
+        196,
+        438,
+        "manifests/things.py",
+        "python",
+        [
+            "from shared_rules import folder",
+            ('Things = folder("Thing", "things/")', RED),
+        ],
+    )
+    d.small(462, 220, "a plain name", anchor="end")
+    d.icon("ban", 36, 300, size=18, color=RED)
+    d.small(
+        62,
+        313,
+        "No manifest of things.py: MANIFEST_LOAD_ERROR",
+        color=RED,
+        weight=600,
+        anchor="start",
+    )
+
+    d.box(540, 60, 400, 106, fill=FILLS[GREEN], stroke=GREEN)
+    d.icon("circle-check-big", 558, 78, size=24, color=GREEN)
+    d.text(594, 95, "The manifest things.Things", weight=600, anchor="start")
+    d.small(594, 117, "built by the class statement of things.py,", anchor="start")
+    d.small(594, 133, "on top of the class that folder returns", anchor="start")
+    d.arrow([(474, 131), (538, 113)], color=GREEN)
+
+    d.file_card(
+        540,
+        196,
+        400,
+        "manifests/shared.py",
+        "python",
+        [
+            "def folder(name, prefix):",
+            ("    class Folder(NodeManifest):", EDGE_ORANGE),
+            "        label = name",
+            "    return Folder",
+        ],
+    )
+    d.small(928, 220, "the statement that built it", anchor="end")
+    d.arrow([(474, 267), (538, 267)], color=RED)
+
+    return d
+
+
+def shared_code_subclass_only() -> Diagram:
+    d = Diagram(
+        "shared-code-subclass-only",
+        980,
+        340,
+        "manifests/things.py names Things = folder(Thing, things/) and subclasses it as "
+        "Special with its own label and matches: the author expects things/one.yaml as a "
+        "Thing and things/special/two.yaml as a Thing and a Special, and release 0.2.1 "
+        "loaded Special alone, so one.yaml became no node and two.yaml lost Thing.",
+    )
+
+    d.zone(20, 20, 420, 300, "The commit", tone="repo", icon="git")
+    d.file_card(
+        36,
+        60,
+        388,
+        "manifests/things.py",
+        "python",
+        [
+            "from shared_rules import folder",
+            ('Things = folder("Thing", "things/")', EDGE_ORANGE),
+            "class Special(Things):",
+            ('    label = "Special"', LABEL_PURPLE),
+            "    def matches(self, ctx):",
+            "        return ctx.path.startswith(",
+            '            "things/special/")',
+        ],
+    )
+    d.icon("yaml", 36, 272, size=18)
+    d.code(60, 286, "things/one.yaml")
+    d.icon("yaml", 196, 272, size=18)
+    d.code(220, 286, "things/special/two.yaml")
+
+    d.zone(460, 20, 230, 300, "The author expects", tone="graph", icon="neo4j")
+    d.node(520, 120, "one.yaml", ":Thing")
+    d.node(520, 236, "two.yaml", ":Special:Thing")
+
+    d.zone(710, 20, 250, 300, "Release 0.2.1 loaded", tone="graph", icon="neo4j")
+    d.no_node(770, 120, "one.yaml")
+    d.node(770, 236, "two.yaml", ":Special")
+    d.small(814, 256, "lost :Thing", color=RED, anchor="start")
+    d.icon("triangle-alert", 726, 288, size=18, color=RED)
+    d.small(752, 301, "exit status 0, no error", color=RED, anchor="start")
+
+    return d
+
+
+def shared_code_stands_for() -> Diagram:
+    d = Diagram(
+        "shared-code-stands-for",
+        980,
+        456,
+        "The loader leaves a name for a class with a label that another module made alone "
+        "only when a manifest is the class or extends it, gives the same label and inherits "
+        "matches; otherwise the module is a MANIFEST_LOAD_ERROR.",
+    )
+
+    d.zone(
+        20,
+        20,
+        940,
+        170,
+        "After a module runs, for a name that leads to a class with a label that an earlier "
+        "module made",
+        tone="tool",
+        icon="cog",
+    )
+    d.chip(150, 104, "Things = folder(...)", color=EDGE_ORANGE)
+    d.small(150, 134, "a top-level name for a class")
+    d.small(150, 150, "that manifests/shared.py made")
+    d.arrow([(240, 104), (300, 104)])
+    d.box(300, 60, 340, 110)
+    d.text(318, 84, "Does a manifest stand for the class?", weight=600, anchor="start")
+    tests = [
+        "it is the class, or extends it",
+        "it gives the same label",
+        "it inherits matches from the class",
+    ]
+
+    for index, test in enumerate(tests):
+        y = 108 + 20 * index
+        d.dot(326, y - 4, radius=3, fill=INK, stroke=INK)
+        d.text(338, y, test, anchor="start")
+
+    d.arrow([(640, 90), (700, 82)], label="yes", label_at=(668, 76), color=GREEN)
+    d.icon("circle-check-big", 708, 66, size=22, color=GREEN)
+    d.text(740, 83, "the name is left alone", color=GREEN, weight=600, anchor="start")
+    d.arrow([(640, 140), (700, 148)], label="no", label_at=(668, 160), color=RED)
+    d.icon("ban", 708, 136, size=22, color=RED)
+    d.text(740, 153, "MANIFEST_LOAD_ERROR", color=RED, weight=600, anchor="start")
+
+    d.zone(
+        20,
+        210,
+        940,
+        226,
+        "Two modules that import folder from shared_rules",
+        tone="repo",
+        icon="python",
+    )
+    modules = [
+        (
+            36,
+            [
+                ('Base = folder("Thing", "things/")', EDGE_ORANGE),
+                "class Things(Base):",
+                '    on_delete = "cascade"',
+            ],
+            "circle-check-big",
+            GREEN,
+            ("Things stands for Base,", "so the name Base is left alone"),
+        ),
+        (
+            498,
+            [
+                ('Things = folder("Thing", "things/")', EDGE_ORANGE),
+                "class Special(Things):",
+                ('    label = "Special"', LABEL_PURPLE),
+                "    def matches(self, ctx): ...",
+            ],
+            "ban",
+            RED,
+            ("No manifest stands for Things:", "MANIFEST_LOAD_ERROR"),
+        ),
+    ]
+
+    for x, lines, icon, color, verdict in modules:
+        d.file_card(x, 250, 446, "manifests/things.py", "python", lines)
+        d.icon(icon, x, 384, size=18, color=color)
+
+        for index, line in enumerate(verdict):
+            d.small(x + 26, 397 + 17 * index, line, color=color, weight=600, anchor="start")
+
+    return d
+
+
+def _option_notes(
+    d: Diagram,
+    number: int,
+    x: float,
+    y: float,
+    notes: list[tuple[str, str, str]],
+    cy: float,
+) -> None:
+    """The lines under the drawing of a design option, 26 apart from the
+    baseline y, each an (icon, text, colour), and the option's badges. The
+    loader follows option 2 of each question."""
+    for index, (icon, content, color) in enumerate(notes):
+        d.note(x, y + 26 * index, icon, content, color)
+
+    d.badges(number, followed=number == 2, cy=cy)
+
+
+def _names_frame(
+    d: Diagram,
+    shared: list[str | tuple[str, str]],
+    things: list[str | tuple[str, str]],
+    middle: str = "sys.modules",
+) -> None:
+    """The frame of a design for the first question: gse plan A B as one
+    process, with the load of commit A on the left, the load of commit B on
+    the right and the table of modules between them. shared and things are
+    the lines of code of manifests/shared.py and manifests/things.py, the same
+    in both commits."""
+    d.zone(20, 20, 940, 230, "gse plan A B", tone="plain", icon="cpu", mono=True)
+    d.small(170, 47, "one Python process", anchor="start")
+
+    for x0, commit in ((40, "A"), (640, "B")):
+        d.zone(x0, 64, 300, 166, f"Load of commit {commit}", tone="repo", icon="git")
+        d.module_row(x0 + 16, 115, "manifests/shared.py", shared)
+        d.module_row(x0 + 16, 177, "manifests/things.py", things)
+
+    d.zone(360, 64, 260, 166, middle, tone="tool", icon="table")
+
+
+def _second_name_arrows(d: Diagram) -> None:
+    """The load of A writes the upper entry and reads it back, and the load
+    of B does the same with the lower one."""
+    d.arrow([(318, 130), (374, 118)], color=EDGE_ORANGE)
+    d.arrow([(374, 132), (318, 190)], color=EDGE_ORANGE)
+    d.arrow([(662, 130), (606, 168)], color=EDGE_ORANGE)
+    d.arrow([(606, 182), (662, 190)], color=EDGE_ORANGE)
+
+
+def shared_code_names_option_1() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-1",
+        980,
+        356,
+        "Option 1 of the first question: the code stays as in release 0.2.1, the name "
+        "shared_rules from the load of A stays in sys.modules for the load of B, and two "
+        "rules in SPEC rule out the commits for which that gives a wrong plan.",
+    )
+
+    _names_frame(d, [ASSIGNMENT], [IMPORT_NAME])
+    d.entry(376, 100, 228, "shared_rules", "→ shared.py of A, kept after its load")
+    d.entry(376, 156, 228, "shared_rules", "→ shared.py of B, replacing A's entry")
+    _second_name_arrows(d)
+    _option_notes(
+        d,
+        1,
+        40,
+        286,
+        [
+            (
+                "file-text",
+                "SPEC §2.4: set the name with an assignment, and sort the sharing module first",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "Every commit compiles as it did",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "A commit that breaks a rule gets a plan with 0 errors, and after the apply the "
+                "database differs from its commit",
+                RED,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+def shared_code_names_option_2() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-2",
+        980,
+        356,
+        "Option 2 of the first question, which the loader follows: each load removes its "
+        "second names from sys.modules when it ends, and an import that leads to a manifest "
+        "module of another compile is refused.",
+    )
+
+    _names_frame(d, [ASSIGNMENT], [IMPORT_NAME])
+    d.entry(376, 100, 228, "shared_rules", "→ shared.py of A, while A loads")
+    d.entry(376, 156, 228, "shared_rules", "→ shared.py of B, while B loads")
+    d.icon("trash-2", 574, 111, size=20, color=GREEN)
+    d.icon("trash-2", 574, 167, size=20, color=GREEN)
+    _second_name_arrows(d)
+    _option_notes(
+        d,
+        2,
+        40,
+        286,
+        [
+            (
+                "trash-2",
+                "Each load removes the names that lead to its modules when it ends, and refuses "
+                "an import of another compile's module",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "A plan gives for the target commit what a process of its own gives",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "Threads that compile at once and share code can get an error for a valid "
+                "commit, and an import inside a method fails",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+def shared_code_names_option_3() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-3",
+        980,
+        356,
+        "Option 3 of the first question: the loader refuses a module that enters itself in "
+        "sys.modules under a second name, and shared code moves to an installed package "
+        "outside the commit.",
+    )
+
+    _names_frame(
+        d,
+        [('sys.modules["shared_rules"] = …', RED)],
+        [("from shared_pkg import folder", EDGE_ORANGE)],
+    )
+    d.entry(376, 100, 228, "shared_rules", "refused: MANIFEST_LOAD_ERROR", color=RED)
+    d.entry(376, 156, 228, "shared_pkg", "an installed package", color=MUTED)
+    d.icon("package", 574, 167, size=20, color=INK)
+
+    for start, end, cx in (((318, 130), (374, 121), 345), ((662, 130), (606, 121), 635)):
+        d.arrow([start, end], color=RED)
+        d.dot(cx, 124, radius=7, fill=PAPER, stroke=PAPER)
+        d.icon("ban", cx - 8, 116, size=16, color=RED)
+
+    d.arrow([(374, 185), (304, 190)], color=EDGE_ORANGE)
+    d.arrow([(606, 185), (662, 190)], color=EDGE_ORANGE)
+    _option_notes(
+        d,
+        3,
+        40,
+        286,
+        [
+            (
+                "package",
+                "A module that enters itself under a second name is a MANIFEST_LOAD_ERROR, and "
+                "shared code moves to an installed package",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "A plan and a process of its own agree, and the second question has no case left",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "The package is outside the commit and its history, and commits that set a "
+                "second name stop compiling",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+def shared_code_names_option_4() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-4",
+        980,
+        356,
+        "Option 4 of the first question: the loader moves each load's second names out of "
+        "sys.modules into a table of that load, and answers that load's imports from it.",
+    )
+
+    _names_frame(d, [ASSIGNMENT], [IMPORT_NAME], middle="A table for each load")
+    d.entry(376, 100, 228, "shared_rules", "in the table of load A")
+    d.entry(376, 156, 228, "shared_rules", "in the table of load B")
+    d.small(490, 220, "sys.modules keeps no second name")
+    _second_name_arrows(d)
+    _option_notes(
+        d,
+        4,
+        40,
+        286,
+        [
+            (
+                "table",
+                "After each module runs, the loader moves its second names into a table of the "
+                "load",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "Each load answers its imports from its own table, also in threads and inside "
+                "methods",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "A few days in the loader, and importlib.import_module stops finding the module "
+                "once it has run",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+def shared_code_names_option_5() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-5",
+        980,
+        356,
+        "Option 5 of the first question: from . import shared in things.py runs "
+        "manifests/shared.py of the same commit, and manifest modules stop writing to "
+        "sys.modules.",
+    )
+
+    _names_frame(
+        d,
+        ["def folder(name, prefix): …"],
+        [("from . import shared", EDGE_ORANGE)],
+    )
+    d.small(490, 132, "manifest modules")
+    d.small(490, 148, "write nothing here")
+
+    for x0 in (40, 640):
+        d.arrow(
+            [(x0 + 196, 193), (x0 + 262, 193), (x0 + 262, 131), (x0 + 246, 131)],
+            color=EDGE_ORANGE,
+        )
+        d.small(
+            x0 + 44,
+            216,
+            "runs shared.py of this commit",
+            color=EDGE_ORANGE,
+            anchor="start",
+        )
+
+    _option_notes(
+        d,
+        5,
+        40,
+        286,
+        [
+            (
+                "python",
+                "from . import shared runs manifests/shared.py of the same commit, ahead of its "
+                "turn if need be",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "Path order, earlier compiles and threads stop mattering",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "A few days to a week of work, a public surface to keep, and commits that set a "
+                "second name stop compiling",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+def shared_code_names_option_6() -> Diagram:
+    d = Diagram(
+        "shared-code-names-option-6",
+        980,
+        356,
+        "Option 6 of the first question: gse plan compiles commit A and commit B in two child "
+        "processes, each with a sys.modules of its own, and compares the two graphs.",
+    )
+
+    d.zone(20, 20, 940, 230, "gse plan A B", tone="plain", icon="square-terminal", mono=True)
+    d.small(170, 47, "compares the graphs of two child processes", anchor="start")
+
+    for x0, commit in ((40, "A"), (560, "B")):
+        d.zone(x0, 64, 380, 166, f"Child process: commit {commit}", tone="repo", icon="cpu")
+        d.icon("table", x0 + 216, 84, size=18, color=INK)
+        d.entry(x0 + 240, 72, 124, "shared_rules", f"→ shared.py of {commit}")
+        d.module_row(x0 + 16, 135, "manifests/shared.py", [ASSIGNMENT])
+        d.module_row(x0 + 16, 190, "manifests/things.py", [IMPORT_NAME])
+        d.arrow([(x0 + 282, 148), (x0 + 300, 116)], color=EDGE_ORANGE)
+        d.arrow([(x0 + 340, 116), (x0 + 340, 205), (x0 + 278, 205)], color=EDGE_ORANGE)
+
+    d.tile(490, 92, "git-compare", "compare", ("the graphs",), color=INK)
+    d.arrow([(420, 114), (466, 114)])
+    d.arrow([(560, 114), (514, 114)])
+    _option_notes(
+        d,
+        6,
+        40,
+        286,
+        [
+            (
+                "cpu",
+                "Each commit compiles in a new interpreter, with a sys.modules of its own",
+                INK,
+            ),
+            (
+                "circle-check-big",
+                "Code that a commit leaves in a package or the builtins stays in its child",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "The comparison of rules across the two commits has to be rebuilt around the "
+                "children, and each adds about 0.1 s",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=40,
+    )
+
+    return d
+
+
+# The two modules in the diagram of every design for the second question.
+TWO_MANIFESTS = [
+    ('Things = folder("Thing", "things/")', EDGE_ORANGE),
+    "class Special(Things):",
+    ('    label = "Special"', LABEL_PURPLE),
+    "    def matches(self, ctx):",
+    "        return ctx.path.startswith(",
+    '            "things/special/")',
+]
+ONE_MANIFEST = [
+    ('Base = folder("Thing", "things/")', EDGE_ORANGE),
+    "class Things(Base):",
+    '    on_delete = "cascade"',
+]
+
+
+def _class_rows(
+    d: Diagram,
+    first: tuple[str, ...],
+    second: tuple[str, ...],
+) -> None:
+    """The two modules of a design for the second question, one to a row,
+    each with arrows through the loader to the zone of its result. first and
+    second are the loader's notes on what it does with each module."""
+    rows = [
+        (56, "The author means two manifests", TWO_MANIFESTS, first),
+        (222, "The author means one manifest", ONE_MANIFEST, second),
+    ]
+
+    for y, title, lines, verdict in rows:
+        d.zone(20, y, 320, 150, title, tone="repo", icon="python")
+
+        for index, line in enumerate(lines):
+            content, color = line if isinstance(line, tuple) else (line, INK)
+            d.code(36, y + 50 + 17 * index, content, color)
+
+        d.tile(460, y + 16, "cog", "the loader", verdict, color=INK)
+        d.arrow([(342, y + 38), (432, y + 38)])
+        d.arrow([(488, y + 38), (578, y + 38)])
+
+
+def _graph_result(
+    d: Diagram,
+    y: float,
+) -> None:
+    """The zone of the result for a module that loads, at the top y of its row."""
+    d.zone(580, y, 380, 150, "The graph", tone="graph", icon="neo4j")
+
+
+def _refused_result(
+    d: Diagram,
+    y: float,
+    name: str,
+) -> None:
+    """The zone of the result for a module that the loader refuses."""
+    d.zone(580, y, 380, 150, "The plan", tone="plain", icon="json")
+    d.icon("ban", 600, y + 52, size=32, color=RED)
+    d.text(646, y + 66, "MANIFEST_LOAD_ERROR", color=RED, weight=600, anchor="start", mono=True)
+    d.small(646, y + 88, f"{name} is a class that", anchor="start")
+    d.small(646, y + 104, "manifests/shared.py made", anchor="start")
+
+
+def _special_alone(d: Diagram) -> None:
+    """The graph of the first module as release 0.2.1 loaded it."""
+    d.no_node(640, 146, "one.yaml")
+    d.node(790, 146, "two.yaml", ":Special")
+    d.small(834, 166, "lost :Thing", color=RED, anchor="start")
+
+
+def shared_code_class_option_1() -> Diagram:
+    d = Diagram(
+        "shared-code-class-option-1",
+        980,
+        444,
+        "Option 1 of the second question: the loader leaves Things = folder(...) alone "
+        "because Special extends it, and loads Special alone, so things/one.yaml is no node "
+        "and two.yaml has only the label Special, with exit status 0; a module whose Things "
+        "extends a named Base loads one.yaml as a Thing.",
+    )
+
+    _class_rows(
+        d,
+        ("Special extends Things,", "so the name is left alone,", "and Special loads alone"),
+        ("Things extends Base,", "so the name is left alone"),
+    )
+    _graph_result(d, 56)
+    _special_alone(d)
+    _graph_result(d, 222)
+    d.node(640, 312, "one.yaml", ":Thing")
+    _option_notes(
+        d,
+        1,
+        20,
+        398,
+        [
+            (
+                "circle-check-big",
+                "Every commit that compiles keeps compiling to the same graph",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "The first module loads with exit status 0, and the check script shows nothing "
+                "for the lost label",
+                RED,
+            ),
+        ],
+        cy=36,
+    )
+
+    return d
+
+
+def shared_code_class_option_2() -> Diagram:
+    d = Diagram(
+        "shared-code-class-option-2",
+        980,
+        444,
+        "Option 2 of the second question, which the loader follows: Special extends Things "
+        "with another label and its own matches, so no manifest stands for Things and the "
+        "module is a MANIFEST_LOAD_ERROR, while a module whose Things keeps the label and "
+        "matches of a named Base still loads.",
+    )
+
+    _class_rows(
+        d,
+        ("Special replaces label and", "matches, so no manifest", "stands for Things"),
+        ("Things keeps the label and", "matches of Base, so it", "stands for Base"),
+    )
+    _refused_result(d, 56, "Things")
+    _graph_result(d, 222)
+    d.node(640, 312, "one.yaml", ":Thing")
+    _option_notes(
+        d,
+        2,
+        20,
+        398,
+        [
+            (
+                "circle-check-big",
+                "The first module is an error before anything reaches the database, and the "
+                "second module loads",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "A subclass that replaces the label or matches of a named base is refused too: "
+                "del Base corrects it",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=36,
+    )
+
+    return d
+
+
+def shared_code_class_option_3() -> Diagram:
+    d = Diagram(
+        "shared-code-class-option-3",
+        980,
+        444,
+        "Option 3 of the second question: any top-level name for a class that another "
+        "manifest module built is a MANIFEST_LOAD_ERROR, also a named base that a subclass "
+        "keeps whole.",
+    )
+
+    _class_rows(
+        d,
+        ("Things names a class that", "another manifest module made"),
+        ("Base names a class that", "another manifest module made"),
+    )
+    _refused_result(d, 56, "Things")
+    _refused_result(d, 222, "Base")
+    _option_notes(
+        d,
+        3,
+        20,
+        398,
+        [
+            (
+                "circle-check-big",
+                "Every form of the mistake is an error, the one that option 2 still loads "
+                "included",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "The second module is refused too: its author writes the call inside the class "
+                "statement, or adds del Base",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=36,
+    )
+
+    return d
+
+
+def shared_code_class_option_4() -> Diagram:
+    d = Diagram(
+        "shared-code-class-option-4",
+        980,
+        444,
+        "Option 4 of the second question: the module that names Things and subclasses it as "
+        "Special loads as in release 0.2.1, and the plan carries a warning about the name, "
+        "with exit status 0; a module whose Things stands for a named Base loads with no "
+        "warning.",
+    )
+
+    _class_rows(
+        d,
+        ("the name is left alone,", "and the plan carries", "a warning"),
+        ("Things stands for Base,", "so no warning"),
+    )
+    _graph_result(d, 56)
+    _special_alone(d)
+    d.icon("triangle-alert", 820, 68, size=18, color=EDGE_ORANGE)
+    d.small(846, 81, "plan: 1 warning", color=EDGE_ORANGE, weight=600, anchor="start")
+    _graph_result(d, 222)
+    d.node(640, 312, "one.yaml", ":Thing")
+    _option_notes(
+        d,
+        4,
+        20,
+        398,
+        [
+            (
+                "circle-check-big",
+                "No correct module stops loading, and the warning shows in what gse plan prints "
+                "and in plan.json",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "Exit status 0: gse apply applies the plan, and the check script passes",
+                RED,
+            ),
+        ],
+        cy=36,
+    )
+
+    return d
+
+
+def shared_code_class_option_5() -> Diagram:
+    d = Diagram(
+        "shared-code-class-option-5",
+        980,
+        444,
+        "Option 5 of the second question: Things = folder(...) becomes a manifest of "
+        "things.py, so things/one.yaml is a Thing and two.yaml a Thing and a Special, and a "
+        "named Base beside its subclass becomes a second manifest.",
+    )
+
+    _class_rows(
+        d,
+        ("Things becomes a manifest", "of things.py"),
+        ("Base becomes a manifest", "of things.py"),
+    )
+    _graph_result(d, 56)
+    d.node(640, 146, "one.yaml", ":Thing")
+    d.node(790, 146, "two.yaml", ":Special:Thing")
+    _graph_result(d, 222)
+    d.node(640, 312, "one.yaml", ":Thing")
+    d.icon("triangle-alert", 746, 280, size=18, color=EDGE_ORANGE)
+    d.small(772, 293, "two manifests: Things,", color=EDGE_ORANGE, anchor="start")
+    d.small(772, 309, "and Base, whose on_delete", color=EDGE_ORANGE, anchor="start")
+    d.small(772, 325, "is the default, block", color=EDGE_ORANGE, anchor="start")
+    _option_notes(
+        d,
+        5,
+        20,
+        398,
+        [
+            (
+                "circle-check-big",
+                "The first module gives the graph that its author expects",
+                GREEN,
+            ),
+            (
+                "triangle-alert",
+                "The second module changes meaning without an error: deletes that its cascade "
+                "allowed are refused",
+                EDGE_ORANGE,
+            ),
+        ],
+        cy=36,
+    )
+
+    return d
+
+
 DIAGRAMS = [
     overview,
     files_to_graph,
@@ -956,6 +2217,24 @@ DIAGRAMS = [
     fixture_history,
     compile_modes,
     docs_site,
+    shared_code_second_name,
+    shared_code_one_process,
+    shared_code_name_kept,
+    shared_code_name_removed,
+    shared_code_class_owner,
+    shared_code_subclass_only,
+    shared_code_stands_for,
+    shared_code_names_option_1,
+    shared_code_names_option_2,
+    shared_code_names_option_3,
+    shared_code_names_option_4,
+    shared_code_names_option_5,
+    shared_code_names_option_6,
+    shared_code_class_option_1,
+    shared_code_class_option_2,
+    shared_code_class_option_3,
+    shared_code_class_option_4,
+    shared_code_class_option_5,
 ]
 
 

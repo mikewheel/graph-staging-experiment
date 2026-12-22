@@ -11,7 +11,9 @@ raise instead:
 - `apply_changeset` and the database apply raise `PlanUnappliable` for a
   plan that holds an error.
 
-A failure of the connection to the database is raised as the driver gives it
+A failure of the connection to the database is raised as the driver gives it.
+The database apply raises the driver's `IncompleteCommit` itself for a commit
+that brought no new bookmark and for an error at commit that is no refusal
 (SPEC §7).
 
 `DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
@@ -115,9 +117,10 @@ class StalePlanError(GraphStageError):
 
 class LedgerError(GraphStageError):
     """The ledger node is missing or duplicated or at no full commit id, a cold
-    start found a ledger or managed nodes in the database, or a plan has refs
-    that do not suit the call: one for `cold_start` given to `apply_plan`, the
-    other way round, or a ref that is no full commit id."""
+    start found a ledger or managed nodes in the database, or another
+    constraint under one of the names that it gives to its own, or a plan has
+    refs that do not suit the call: one for `cold_start` given to `apply_plan`,
+    the other way round, or a ref that is no full commit id."""
 
 
 class UnknownRefError(GraphStageError):
@@ -136,8 +139,35 @@ class PlanFormatError(GraphStageError, ValueError):
 
 
 class ApplyError(GraphStageError):
-    """The database refused a statement of a plan, or its commit. The
-    transaction rolled back, so the graph and the ledger are unchanged."""
+    """The database refused a statement inside the transaction of an apply,
+    or its commit, or a node that the plan deletes has a relationship that the
+    plan does not manage. The transaction rolled back, so the graph and the
+    ledger are unchanged.
+
+    For a refusal by the database, `code` is the status code that the
+    database gave, such as `Neo.TransientError.Transaction.DeadlockDetected`,
+    `retryable` is the driver's `is_retryable()` for it, which says whether
+    the same apply can succeed when it is run again, and `__cause__` is the
+    driver's exception. Running an apply again is safe, because the ledger
+    refuses a plan that was applied. Without a driver error behind it, `code`
+    is None and `retryable` is False."""
+
+    code: str | None = None
+    retryable: bool = False
+
+    def __init__(
+        self,
+        *args: object,
+        code: str | None = None,
+        retryable: bool = False,
+    ):
+        super().__init__(*args)
+
+        if code is not None:
+            self.code = code
+
+        if retryable:
+            self.retryable = True
 
 
 class ApplyInterrupted(GraphStageError):

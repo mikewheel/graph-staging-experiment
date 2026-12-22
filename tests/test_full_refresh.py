@@ -529,3 +529,119 @@ def test_a_rules_change_plans_from_a_state_the_old_tree_does_not_explain(
     cs = compile_delta(Snapshot.empty(), repo, old, new, git_delta(repo, old, new))
 
     assert cs == [CreateNode("a", frozenset({"Thing"}), {"id": "a"})]
+
+
+# --- rules that import shared code while they read a file of the old commit ----
+
+SHARED = '''\
+import sys
+
+from graphstage import NodeManifest
+
+sys.modules["shared_rules"] = sys.modules[__name__]
+
+PREFIX = "{prefix}"
+LEGACY_FOLDER = "{legacy_folder}"
+
+
+class Parts(NodeManifest):
+    label = "Part"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("parts/")
+'''
+
+# Things keyed by "t-" and the id, which refer to each other and block a delete.
+LINKED = '''\
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class Prefixed(FieldIdentity):
+    def key(self, ctx):
+{key}
+
+
+class Things(NodeManifest):
+    label = "Thing"
+    identity = Prefixed("id")
+    on_delete = "{on_delete}"
+    edges = [EdgeRule(field="part_of", type="PART_OF", target="things", on_missing="defer")]
+
+    def matches(self, ctx):
+{matches}
+'''
+
+KEY = '        return "t-" + super().key(ctx)'
+IN_THINGS = '        return ctx.path.startswith("things/")'
+KEY_WITH_AN_IMPORT = '''\
+        if "legacy" in ctx.data():
+            from shared_rules import PREFIX
+
+            return PREFIX + super().key(ctx)
+
+''' + KEY
+MATCHES_WITH_AN_IMPORT = '''\
+        if "legacy" in ctx.data():
+            from shared_rules import LEGACY_FOLDER
+
+            return ctx.path.startswith(LEGACY_FOLDER)
+
+''' + IN_THINGS
+
+
+def test_a_key_edit_is_warned_about_when_the_new_rules_import_shared_code_for_the_old_file(
+    tmp_path,
+):
+    """The new strategy imports a prefix under a second name for a file with
+    `legacy`, which only the old version has. The import fails once the
+    manifests have loaded, so the new rules give the old version no key and
+    the old rules settle that the edit moved it. The import used to find the
+    module of the old commit, whose prefix made the edit a change of rules."""
+    parent = {
+        "manifests/shared.py": SHARED.format(prefix="old-", legacy_folder="things/"),
+        "manifests/things.py": LINKED.format(key=KEY, on_delete="block", matches=IN_THINGS),
+        "things/a.yaml": "id: a\nlegacy: true\n",
+    }
+    child = {
+        "manifests/shared.py": SHARED.format(prefix="t-", legacy_folder="things/"),
+        "manifests/things.py": LINKED.format(
+            key=KEY_WITH_AN_IMPORT, on_delete="block", matches=IN_THINGS
+        ),
+        "things/a.yaml": "id: b\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    cs = compile_and_check(repo, old, new)
+
+    assert compile_errors(cs) == []
+    (warning,) = compile_warnings(cs)
+    assert warning.code == "REIDENTIFICATION"
+    assert "'t-a' -> 't-b'" in warning.detail
+
+
+def test_a_delete_stays_blocked_when_the_new_rules_import_shared_code_for_the_old_file(
+    tmp_path,
+):
+    """The new rules say `cascade`, and claim a file with `legacy` by a
+    folder that they import under a second name. The deleted file is the only
+    one with `legacy`. The import fails once the manifests have loaded, so
+    the rules that last claimed the file govern its delete. The import used
+    to find the module of the old commit, whose folder let the delete pass."""
+    parent = {
+        "manifests/shared.py": SHARED.format(prefix="t-", legacy_folder="things/"),
+        "manifests/things.py": LINKED.format(key=KEY, on_delete="block", matches=IN_THINGS),
+        "things/a.yaml": "id: a\nlegacy: true\n",
+        "things/b.yaml": "id: b\npart_of: t-a\n",
+    }
+    child = {
+        "manifests/shared.py": SHARED.format(prefix="t-", legacy_folder="nowhere/"),
+        "manifests/things.py": LINKED.format(
+            key=KEY, on_delete="cascade", matches=MATCHES_WITH_AN_IMPORT
+        ),
+        "things/b.yaml": "id: b\npart_of: t-a\n",
+    }
+    repo, old, new = mini_repo(tmp_path, child, parent_files=parent)
+
+    (error,) = compile_errors(compile_pair(repo, old, new))
+
+    assert (error.code, error.subject) == ("BLOCKED_DELETE", "t-a")

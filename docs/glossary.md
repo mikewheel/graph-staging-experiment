@@ -4,6 +4,8 @@
 |---|---|
 | Data file | A `.yaml`, `.yml` or `.json` file outside `manifests/`. One file is one node, and its top-level fields are the node's properties |
 | Manifest | A `NodeManifest` subclass in a Python file under `manifests/` of the data repository. It says which files it matches, the label their nodes get, how a node is keyed and which fields are references |
+| Manifest module | A `.py` file under `manifests/`. The loader runs each one from the commit being compiled, in sorted path order |
+| Second name | An entry of Python's `sys.modules` that a manifest module writes for itself, under which the modules after it [import its code](shared-manifest-code.md). It lasts until the manifest modules of the commit have loaded |
 | Dataset | The files that the manifests of one module govern. An `EdgeRule` names its target dataset by module name: `target="teams"` is `manifests/teams.py` |
 | Key | The string that identifies a node across commits. All keys share one namespace |
 | Identity | How a manifest derives a key: `FieldIdentity("id")` reads a field of the file, and `PathIdentity()` uses the file's path |

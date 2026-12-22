@@ -29,7 +29,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.2"
 .venv/bin/gse --help
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
@@ -539,11 +539,14 @@ A compile error names its file or manifest, and the fix is a new commit.
 | `database at ...: ServiceUnavailable` | Nothing answers at the address | Start the database, or correct `.env` |
 | `database at ...: AuthError` | Wrong user or password | Correct `.env` |
 | `database at ...: ClientError` with `There already exists an index called 'graphstage_staged_key'`, or `'graphstage_one_ledger'` | An index of the database has a name that graphstage gives to a constraint | Read it with `SHOW INDEXES`, drop it, and create it under another name if something uses it |
+| `this database has another constraint under the name graphstage_staged_key`, or `graphstage_one_ledger` | A constraint of the database has a name that graphstage gives to one of its own. The message quotes it | Drop it with the statement the message gives, and create it under another name if something uses it |
 | `this database has no ledger` | The first load has not happened | `gse apply --init HEAD` |
 | `a (:_StagingMeta) ledger already exists` | The database is loaded | Use step 10, or step 11 to rebuild |
 | `the (:_StagingMeta) ledger ..., so no plan can start from it` | The ledger node was edited by hand and holds no full commit id | Step 11 |
 | `the ledger is at ... and this plan starts from ...` | The plan was compiled from another commit than the database is at | Plan again from the commit the message names |
-| `... the connection was lost during the commit ...` | The plan may or may not have been applied | Run the same command again. If it is refused with the ledger at the plan's target commit, the plan was applied. With the ledger at another commit, plan again from there |
+| `... the connection was lost during the commit ...`, or `... the database answered the commit with ...` | The plan may or may not have been applied | Run the same command again once the database answers. If it is refused with the ledger at the plan's target commit, the plan was applied. With the ledger at another commit, plan again from there |
+| `the database refused ...: <reason>; the transaction was rolled back ...` | The database refused a statement of the apply, or its commit, and nothing was written. The message names the plan line or the step, such as `the lock on the ledger`, and the database's reason | Correct what the reason names, such as a constraint that something else put on the graph or a permission that the user lacks, and run the command again |
+| The same, ending in `the database reports the cause as temporary ...` | A deadlock, or a wait for another apply that ran past the server's time limit on locks | Run the same command again. If it is then refused with `the ledger is at ...`, the other apply has moved the graph: plan again from the commit that message names |
 | `the plan deletes a node that has relationships the plan does not manage` | Someone added a relationship to a managed node | Delete that relationship. Step 11 deletes it too |
 
 An apply that fails or is interrupted rolls back and leaves the database as it was, unless its message says that the commit may have gone through. Running it again is safe either way, because the ledger refuses a plan that was applied.

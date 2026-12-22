@@ -112,7 +112,7 @@ The demo repository has the same commit ids on every machine. The [tutorial](doc
 ### 5. Use it on another repository
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.1"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.2.2"
 gse plan <from> <to> --repo path/to/data-repository
 ```
 
@@ -132,8 +132,9 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | `just shell` | Opens a shell in the container |
 | `just test`, `test-diff`, `test-compiler`, `test-neo4j` | Run the tests; extra arguments go to pytest |
 | `just fixture` | Rebuilds the demo repositories under `fixtures/` |
-| `just neo4j`, `just neo4j-down` | Start and remove the bundled Neo4j |
+| `just neo4j`, `just neo4j-down` | Start and remove the bundled Neo4j. After `just neo4j-down`, `just neo4j 5.1.0` starts that release |
 | `just check-neo4j` | Checks the connection to the database named in `.env` |
+| `just driver-wait` | Shows whether the installed neo4j driver leaves a thread waiting after a refused statement |
 | `just hello` | Prints what git reports for each demo commit |
 | `just notebook`, `just nb-exec` | Start Jupyter Lab on port 8888; run the notebook and save its outputs |
 | `just docs` | Builds the docs site into `docs/_build/html` |
@@ -165,7 +166,7 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | [graphstage/](graphstage/README.md) | The package: the compiler, the planner, the database apply and the `gse` command |
 | [tests/](tests/README.md) | The test suite, the demo repository it is built on, and the golden plans |
 | [tools/](tools/README.md) | Generators for the demo repository, the golden plans and the diagrams, and the layout checker |
-| [scripts/](scripts/README.md) | Two programs to run by hand |
+| [scripts/](scripts/README.md) | Three programs to run by hand |
 | [notebooks/](notebooks/README.md) | A notebook on the diff records git produces |
 | [docs/](docs/README.md) | The docs site: tutorial, glossary, API reference and diagrams |
 | [SPEC.md](SPEC.md) | The reference for what the compiler accepts and produces |

@@ -18,7 +18,19 @@ Arguments after the recipe name go to pytest, as in `just test -k rekey -x`.
 
 The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer or refuses the password.
 
+`just neo4j` takes a Neo4j release as its argument and serves it at the same address with the same password, so `.env` stays as it is:
+
+| Commands | Server |
+|---|---|
+| `just neo4j` | The image `neo4j:5`, which is the 5.26 line |
+| `just neo4j-down`, then `just neo4j 5.1.0` | The oldest Neo4j 5 image, with an empty database |
+| `just neo4j-down`, then `just neo4j` | `neo4j:5` again, with an empty database |
+
+`just neo4j-down` comes first because an older release cannot open the data of a newer one. The releases differ in what they do to an apply whose connection they close before its commit, and `test_apply_neo4j.py` holds each of them to the same result.
+
 Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
+
+On a release after Neo4j 5, such as 2026.11, both cases of `test_a_change_of_sign_on_a_zero_reaches_the_database` are expected failures, because the server keeps the sign of a stored zero (SPEC §6).
 
 ## How results are checked
 
@@ -45,7 +57,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
 | `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
 | `test_scalar_types.py` | `compiler` | Property values compared with their types, lists included |
-| `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module and what a manifest may import |
+| `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module, what a manifest may import, and the code that manifest modules share within one compile |
 | `test_tree_entries.py` | `compiler` | Symbolic links, submodules, objects missing from the repository |
 | `test_ir_and_ordering.py` | `compiler` | The five phases, one node op per key, determinism of the order |
 | `test_emit.py` | `compiler` | The Cypher text and parameters of every op |
@@ -53,11 +65,11 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_changeset_rules.py` | `compiler` | Which ops a changeset may hold for one key or one edge, refused alike by the plan writer, the plan reader and the apply, and passed by every range of the demo repository |
 | `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
 | `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
-| `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start, apply, the ledger, rollback, other data in the database, Ctrl-C |
+| `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start and its constraints, apply, the ledger, rollback, refusals by the database, commits that the server did not confirm, other data in the database, Ctrl-C |
 | `test_neo4j_connectivity.py` | `neo4j` for the round trip | One round trip to the database, and the skip when `LOCAL_NEO4J_URI` is not set |
 | `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
 | `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |
-| `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1` |
+| `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1`, and the `neo4j` recipe names the release of the bundled Neo4j through the variable that the file reads |
 | `test_package.py` | none | The version in the install lines and the release notes, the exported names, and the patterns of `manifest.py` |
 | `test_quoted_output.py` | `compiler`, `neo4j` for the applies | The output quoted in the tutorial and the README, against what the commands print |
 | `test_docs_site.py` | none | Every markdown file that a page of the docs site links to is a page of it |
