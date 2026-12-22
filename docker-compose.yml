@@ -3,8 +3,10 @@ services:
   # Start it with `just neo4j` (docker compose --profile db up -d neo4j).
   # Point .env at it with LOCAL_NEO4J_URI=neo4j://neo4j:7687 (the address
   # inside the dev container) and LOCAL_NEO4J_PASSWORD=graphstage.
+  # `just neo4j 5.1.0` starts that release of Neo4j. Run `just neo4j-down` before
+  # a change of release, because an older one cannot open the data of a newer.
   neo4j:
-    image: neo4j:5
+    image: neo4j:${NEO4J_TAG:-5}
     profiles: ["db"]
     environment:
       NEO4J_AUTH: neo4j/graphstage

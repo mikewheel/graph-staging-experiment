@@ -132,7 +132,7 @@ The `apply` extra adds the Neo4j driver, which only `gse apply` needs. `gse appl
 | `just shell` | Opens a shell in the container |
 | `just test`, `test-diff`, `test-compiler`, `test-neo4j` | Run the tests; extra arguments go to pytest |
 | `just fixture` | Rebuilds the demo repositories under `fixtures/` |
-| `just neo4j`, `just neo4j-down` | Start and remove the bundled Neo4j |
+| `just neo4j`, `just neo4j-down` | Start and remove the bundled Neo4j. After `just neo4j-down`, `just neo4j 5.1.0` starts that release |
 | `just check-neo4j` | Checks the connection to the database named in `.env` |
 | `just hello` | Prints what git reports for each demo commit |
 | `just notebook`, `just nb-exec` | Start Jupyter Lab on port 8888; run the notebook and save its outputs |

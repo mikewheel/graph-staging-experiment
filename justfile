@@ -45,9 +45,9 @@ hello:
 check-neo4j:
     {{ run }} python scripts/check_neo4j.py
 
-# Start the bundled empty Neo4j
-neo4j:
-    {{ compose }} --profile db up -d --wait neo4j
+# Start the bundled empty Neo4j; after `just neo4j-down`, `just neo4j 5.1.0` starts that release
+neo4j tag="5":
+    NEO4J_TAG={{ tag }} {{ compose }} --profile db up -d --wait neo4j
 
 # Stop the bundled Neo4j and discard its data
 neo4j-down:

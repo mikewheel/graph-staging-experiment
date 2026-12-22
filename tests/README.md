@@ -18,6 +18,16 @@ Arguments after the recipe name go to pytest, as in `just test -k rekey -x`.
 
 The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer or refuses the password.
 
+`just neo4j` takes a Neo4j release as its argument and serves it at the same address with the same password, so `.env` stays as it is:
+
+| Commands | Server |
+|---|---|
+| `just neo4j` | The image `neo4j:5`, which is the 5.26 line |
+| `just neo4j-down`, then `just neo4j 5.1.0` | The oldest Neo4j 5 image, with an empty database |
+| `just neo4j-down`, then `just neo4j` | `neo4j:5` again, with an empty database |
+
+`just neo4j-down` comes first because an older release cannot open the data of a newer one. The releases differ in what they do to an apply whose connection they close before its commit, and `test_apply_neo4j.py` holds each of them to the same result.
+
 Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
 
 ## How results are checked
@@ -57,7 +67,7 @@ The left side folds the compiled changesets from the first commit on, and the ri
 | `test_neo4j_connectivity.py` | `neo4j` for the round trip | One round trip to the database, and the skip when `LOCAL_NEO4J_URI` is not set |
 | `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
 | `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |
-| `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1` |
+| `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1`, and the `neo4j` recipe names the release of the bundled Neo4j through the variable that the file reads |
 | `test_package.py` | none | The version in the install lines and the release notes, the exported names, and the patterns of `manifest.py` |
 | `test_quoted_output.py` | `compiler`, `neo4j` for the applies | The output quoted in the tutorial and the README, against what the commands print |
 | `test_docs_site.py` | none | Every markdown file that a page of the docs site links to is a page of it |
