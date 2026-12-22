@@ -523,10 +523,11 @@ def test_a_refused_statement_leaves_the_transaction_to_its_session(
     first_load,
 ):
     """The driver's session has given the connection back by then, and
-    another thread of the caller may hold it. With version 6.4 of the driver,
-    closing the transaction reads from that connection. A KeyboardInterrupt
-    that arrives while the refusal is worded has the refusal as its context
-    only."""
+    another thread of the caller may hold it. With releases 6.4.0, 6.4.1,
+    5.28.7 and 5.28.8 of the driver, closing the transaction reads from that
+    connection (https://github.com/neo4j/neo4j-python-driver/issues/1388). A
+    KeyboardInterrupt that arrives while the refusal is worded has the
+    refusal as its context only."""
     import neo4j
 
     repo = fixture_repo.repo
@@ -1416,8 +1417,9 @@ def test_the_constraints_are_created_outside_a_transaction_function(
     fixture_repo,
     monkeypatch,
 ):
-    """With version 6.4 of the driver, a statement that is refused inside one
-    can leave another thread of the caller waiting for good."""
+    """With releases 6.4.0, 6.4.1, 5.28.7 and 5.28.8 of the driver, a statement
+    that is refused inside one can leave another thread of the caller waiting
+    for good (https://github.com/neo4j/neo4j-python-driver/issues/1388)."""
     import neo4j
 
     monkeypatch.delattr(neo4j.Session, "execute_write")

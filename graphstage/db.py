@@ -269,11 +269,12 @@ def _transaction(session):
     An error of the database or the driver leaves the transaction to the
     driver. When the database refuses a statement, the driver resets the
     connection, which rolls the transaction back, and its session gives the
-    connection back to the pool. Version 6.4 of the driver reads from that
-    connection as it closes the transaction. Another thread of the caller
-    may hold the connection by then, and either thread can wait for good.
-    After an error that leaves the session its connection, the session rolls
-    the transaction back as it closes.
+    connection back to the pool. Releases 6.4.0, 6.4.1, 5.28.7 and 5.28.8 of
+    the driver read from that connection as they close the transaction
+    (https://github.com/neo4j/neo4j-python-driver/issues/1388). Another
+    thread of the caller may hold the connection by then, and either thread
+    can wait for good. After an error that leaves the session its connection,
+    the session rolls the transaction back as it closes.
 
     Python closes the generator, where it would resume it, when an
     interruption keeps the `with` statement from handling the error of its
@@ -438,8 +439,10 @@ def _change_schema(session, statement: str) -> None:
     the same time can deadlock, and the one that Neo4j ends tries again.
 
     `execute_write` would try again by itself. After a refused statement it
-    reads from a connection that it has given back, though, and with version
-    6.4 of the driver that can leave another thread waiting for good."""
+    reads from a connection that it has given back, though, and with releases
+    6.4.0, 6.4.1, 5.28.7 and 5.28.8 of the driver that can leave another
+    thread waiting for good
+    (https://github.com/neo4j/neo4j-python-driver/issues/1388)."""
     from neo4j.exceptions import Neo4jError
 
     for wait in (0.1, 0.2, 0.4, 0.8, 1.6, None):
