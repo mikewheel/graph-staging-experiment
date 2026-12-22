@@ -13,7 +13,11 @@ is one transaction:
 
 A statement that the database refuses inside the transaction raises
 ApplyError, whether it is an op of the plan or a statement of the apply's
-own, and so does a refused commit.
+own, and so does a refused commit. A commit that brings the session no new
+bookmark raises the driver's IncompleteCommit, as a connection lost during
+the commit does: the server has not confirmed it. A plan from a commit to
+itself is exempt from that check. An error of the database at commit that
+is no refusal, such as DatabaseUnavailable, raises IncompleteCommit as well.
 
 `apply_plan` and `cold_start` take a `stopped` function, call it between
 statements, and roll back when it returns true. The command line uses it for
@@ -325,17 +329,70 @@ def _commit(tx, session, plan: Plan) -> None:
 
     One of them is that a deleted node has no relationships. Another writer
     can add one after `_refuse_unmanaged_relationships` has looked, so a
-    refused commit looks again."""
-    from neo4j.exceptions import ConstraintError, DriverError, Neo4jError
+    refused commit looks again.
+
+    Any other error of the database at commit raises the driver's
+    IncompleteCommit, because the commit may have been carried out. A server
+    that is shutting down when COMMIT arrives carries it out and answers
+    DatabaseUnavailable.
+
+    A commit that the driver reports as done, and that brought the session no
+    new bookmark, raises IncompleteCommit as well. Neo4j answers every commit
+    that changed the database with a bookmark of its own. A server that
+    closes the connection between its answer to the last statement and the
+    arrival of COMMIT, as `CALL dbms.killConnection` and a shutdown make
+    Neo4j 5.2 and later do, rolls the transaction back. Neo4j 5.2 to 5.5 and
+    5.11 and later still send an answer that the driver takes for one to
+    COMMIT, such as IGNORED on 5.3 and a success message for no request of
+    the driver on 5.11 and later. Neither carries a bookmark, and the
+    driver's commit returns.
+
+    A plan from a commit to itself is exempt, because a commit that changed
+    nothing brings no new bookmark on Neo4j 5."""
+    from neo4j.exceptions import ConstraintError, DriverError, IncompleteCommit, Neo4jError
+
+    known = session.last_bookmarks().raw_values
+    settle = (
+        "apply it again, and if that is refused with the ledger at "
+        f"{plan.to_ref[:7]}, the plan was applied"
+    )
 
     try:
         tx.commit()
     except Neo4jError as exc:
+        if not _refused(exc):
+            raise IncompleteCommit(
+                f"the database answered the commit with {exc.code}: {exc.message or exc}, so "
+                f"the plan may or may not have been applied; {settle}"
+            ) from exc
+
         if isinstance(exc, ConstraintError):
             with suppress(Neo4jError, DriverError):
                 _refuse_unmanaged_relationships(session, plan, rolled_back=True)
 
         raise _refusal("the plan at commit", exc) from exc
+
+    if plan.from_ref != plan.to_ref and session.last_bookmarks().raw_values == known:
+        raise IncompleteCommit(
+            "the commit returned without a new bookmark, as it does when the server has closed "
+            "the connection before the commit arrived, so the plan may or may not have been "
+            f"applied; {settle}"
+        )
+
+
+def _refused(exc) -> bool:
+    """Whether an error of the database at commit is a refusal, after which
+    the database has rolled the transaction back: an error that the driver
+    files under ClientError, or a temporary error of the transaction, such as
+    a deadlock. The driver files a transaction that was ended under
+    ClientError, and a cluster's NotALeader under TransientError: a commit
+    that a leader had passed on to the cluster before it stepped down can
+    still be stored."""
+    from neo4j.exceptions import ClientError
+
+    code = exc.code or ""
+
+    return isinstance(exc, ClientError) or code.startswith("Neo.TransientError.Transaction.")
 
 
 def _locked_ledger(tx) -> list[str | None]:
@@ -640,10 +697,11 @@ def cold_start(
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised. The
-    constraints stay. A refusal by the database and the driver's exceptions
-    are raised as in `apply_plan`. The statements of a cold start's own that
-    an ApplyError can name are the count of the managed nodes, the read of
-    the ledger and the creation of the ledger."""
+    constraints stay. A refusal by the database and the driver's exceptions,
+    IncompleteCommit among them, are raised as in `apply_plan`. The
+    statements of a cold start's own that an ApplyError can name are the
+    count of the managed nodes, the read of the ledger and the creation of
+    the ledger."""
     from neo4j.exceptions import ConstraintError
 
     _refuse_unfit(plan)
@@ -738,12 +796,17 @@ def apply_plan(
     exception.
 
     A connection lost during the commit raises the driver's IncompleteCommit,
-    since the plan may or may not have been applied. Applying it again is
-    safe: the ledger refuses a plan that was applied. A connection that cannot
-    be made, or is lost earlier, raises the driver's DriverError, or a
-    ValueError for an address that it cannot resolve. What the database
-    refuses before the transaction opens, such as a wrong password, raises
-    the driver's Neo4jError. The graph and the ledger are unchanged then.
+    since the plan may or may not have been applied. So does a commit that
+    the driver reports as done and that brought the session no new bookmark,
+    unless the plan leads from a commit to itself. An error of the database
+    at commit that is no refusal, such as DatabaseUnavailable from a server
+    that is shutting down, raises it as well, with that error as its
+    `__cause__`. Applying the plan again is safe: the ledger refuses a plan
+    that was applied. A connection that cannot be made, or is lost earlier,
+    raises the driver's DriverError, or a ValueError for an address that it
+    cannot resolve. What the database refuses before the transaction opens,
+    such as a wrong password, raises the driver's Neo4jError. The graph and
+    the ledger are unchanged then.
 
     `stopped`, if given, is called between statements. When it returns true
     the transaction is rolled back and ApplyInterrupted raised."""

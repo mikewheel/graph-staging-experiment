@@ -345,8 +345,8 @@ The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holdin
 | No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
 | The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, or holds another constraint under that name, the plan is applied without either, and the next apply tries again |
 | Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement inside the transaction, or the commit | `ApplyError`, which names the op of a refused plan statement or the step of a statement of the apply's own; the transaction is rolled back |
-| The connection is lost during the commit | The driver's `IncompleteCommit`. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
+| The database refuses a statement inside the transaction, or refuses the commit with an error that the driver files under `ClientError`, or with a temporary error of the transaction, whose code starts with `Neo.TransientError.Transaction.` | `ApplyError`, which names the op of a refused plan statement or the step of a statement of the apply's own; the transaction is rolled back |
+| The connection is lost during the commit, the commit returns without a new bookmark, or the database answers the commit with another error, such as `DatabaseUnavailable`, or a cluster's `NotALeader`, which the driver files under `TransientError` | The driver's `IncompleteCommit`, raised from the database's error where there is one. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
 | The database refuses the user, the database name or a statement before the transaction opens, as with a wrong password | The driver's `Neo4jError`. The graph and the ledger are unchanged |
 | The connection cannot be made, or is lost before the commit | The driver's `DriverError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
 | A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
@@ -367,6 +367,18 @@ An `ApplyError` for a refusal by the database reads `the database refused <op or
 | `__cause__` | The driver's exception | `None` |
 
 Making the call again is safe, because the ledger refuses a plan that was applied. After a wait behind another apply, the second call usually gets `StalePlanError`, since that apply has moved the ledger.
+
+Neo4j answers a commit that changed the database with a new bookmark, a string that names the newest transaction of the database, and the driver keeps the latest one on the session. `apply_plan` and `cold_start` compare the session's bookmarks before the commit with those after it:
+
+| The driver's commit returns | Result |
+|---|---|
+| With a new bookmark | The call returns |
+| Without one | The driver's `IncompleteCommit`, since the server has not confirmed the commit |
+| Without one, for a plan whose `from_ref` equals its `to_ref` | The call returns. A plan that `gse plan` compiles from a commit to itself changes nothing, and a commit that changed nothing brings no new bookmark on Neo4j 5 |
+
+On Neo4j 5.2 to 5.5 and 5.11 and later, a commit returns without a new bookmark when the server has closed the connection after its answer to the last statement and before the commit arrives, as `CALL dbms.killConnection` and a shutdown make it do: the server has rolled the transaction back, and still sends an answer that the driver takes for one to the commit. Neo4j 5.6 to 5.10 close the socket there, and the driver raises. Neo4j 5.1 carries the commit out after `dbms.killConnection`.
+
+A server that is shutting down when the commit arrives carries the commit out and answers `DatabaseUnavailable`.
 
 `cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
 

@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -45,6 +46,7 @@ from graphstage import (
     Snapshot,
     StalePlanError,
     apply_changeset,
+    build_init_plan,
     build_plan,
     emit,
     materialize,
@@ -2631,6 +2633,45 @@ def test_a_refused_look_after_a_refused_commit_leaves_the_refusal_of_the_commit(
     assert refused.value.__cause__ is commit
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "Neo.TransientError.General.DatabaseUnavailable",
+        "Neo.DatabaseError.Transaction.TransactionCommitFailed",
+    ],
+)
+@pytest.mark.parametrize("call", [apply_plan, cold_start], ids=["apply", "cold"])
+def test_an_error_at_commit_that_is_no_refusal_leaves_open_whether_the_plan_was_applied(
+    call,
+    code,
+):
+    """Neo4j that is shutting down when COMMIT arrives carries the commit out
+    and answers DatabaseUnavailable. An error at commit that is neither a
+    ClientError nor a temporary error of the transaction raises the driver's
+    IncompleteCommit from the database's error, and the transaction is left
+    to the driver."""
+    from neo4j.exceptions import IncompleteCommit
+
+    error = server_error(code)
+    first_load = call is cold_start
+    start = None if first_load else "a" * 40
+    op = CreateNode("a", {"Thing"}, {"id": "a"}) if first_load else DeleteNode("a")
+    session = session_that_refuses("COMMIT", error, start)
+    tx = session.begin_transaction.return_value
+
+    with pytest.raises(IncompleteCommit) as unsettled:
+        call(KeptSession(session), Plan(start, "b" * 40, [op]))
+
+    assert type(unsettled.value) is IncompleteCommit
+    assert str(unsettled.value) == (
+        f"the database answered the commit with {code}: the server's reason, so the plan may "
+        "or may not have been applied; apply it again, and if that is refused with the ledger "
+        "at bbbbbbb, the plan was applied"
+    )
+    assert unsettled.value.__cause__ is error
+    assert (tx.rollback.call_count, tx.close.call_count) == (0, 0)
+
+
 def test_an_apply_error_with_a_message_alone_has_no_code_and_is_not_retryable():
     """Other projects subclass ApplyError and raise it with a message alone,
     and a subclass can give itself a code. The code and the answer to whether
@@ -2913,6 +2954,225 @@ def test_cli_apply_says_to_run_the_command_again_after_a_deadlock(
     assert ledger_ref(db) == sha(fixture_repo, "A4")
 
 
+# --- a commit that brings no new bookmark -----------------------------------------
+
+
+def session_whose_commit_brings(
+    before: set[str],
+    after: set[str],
+    ledger: str | None,
+):
+    """A session double whose transaction runs every statement and commits
+    without an error. The session's bookmarks are `before` until the commit
+    and `after` from then on."""
+    import neo4j
+
+    session = session_that_refuses("a statement that no load sends", RuntimeError(), ledger)
+    tx = session.begin_transaction.return_value
+    session.last_bookmarks.side_effect = lambda: neo4j.Bookmarks.from_raw_values(
+        after if tx.commit.called else before
+    )
+
+    return session
+
+
+@pytest.mark.parametrize(
+    "start, before, after, incomplete",
+    [
+        ("a" * 40, {"FB:1"}, {"FB:1"}, True),
+        (None, {"FB:1"}, {"FB:1"}, True),
+        (None, set(), set(), True),
+        ("a" * 40, {"FB:1"}, {"FB:2"}, False),
+        (None, set(), {"FB:1"}, False),
+        ("b" * 40, {"FB:1"}, {"FB:1"}, False),
+    ],
+    ids=[
+        "apply, the bookmark from before",
+        "cold, the bookmark from before",
+        "cold, no bookmark at all",
+        "apply, a new bookmark",
+        "cold, a first bookmark",
+        "apply from the commit to itself, the bookmark from before",
+    ],
+)
+def test_a_commit_without_a_new_bookmark_is_incomplete_unless_the_plan_stays_at_its_commit(
+    start,
+    before,
+    after,
+    incomplete,
+):
+    """The driver's commit returns each time. The load goes by the session's
+    bookmarks: a commit that changed the database brings a new one, and a
+    plan from a commit to itself changes nothing."""
+    from neo4j.exceptions import IncompleteCommit
+
+    target = "b" * 40
+    call = cold_start if start is None else apply_plan
+    session = session_whose_commit_brings(before, after, start)
+    tx = session.begin_transaction.return_value
+    plan = Plan(start, target, [CreateNode("a", {"Thing"}, {"id": "a"})])
+
+    if incomplete:
+        with pytest.raises(IncompleteCommit) as unsettled:
+            call(KeptSession(session), plan)
+
+        assert type(unsettled.value) is IncompleteCommit
+        assert "so the plan may or may not have been applied; apply it again" in str(unsettled.value)
+        assert f"refused with the ledger at {target[:7]}" in str(unsettled.value)
+    else:
+        call(KeptSession(session), plan)
+
+    assert (tx.commit.call_count, tx.rollback.call_count) == (1, 0)
+
+
+@pytest.fixture()
+def lone_driver(db):
+    """A driver that the test has to itself, so that a connection which the
+    server has closed stays out of the pool that the other tests share."""
+    import neo4j
+
+    settings = resolve_settings()
+
+    with neo4j.GraphDatabase.driver(
+        settings.uri,
+        auth=(settings.user, settings.password),
+    ) as driver:
+        yield driver
+
+
+def kill_before_the_commit(
+    db,
+    plan: Plan,
+    killed: list,
+):
+    """A `stopped` function that never stops the load. Asked for the last
+    time, after the last statement of a plan that deletes no node, it has
+    another session close the connection of every open transaction, as an
+    administrator does with `CALL dbms.killConnection`. The ids of the
+    connections go into `killed`."""
+    last = len(emit(order_state_ops(plan.changeset))) + 1
+    asked = []
+
+    def stopped() -> bool:
+        asked.append(None)
+
+        if len(asked) == last:
+            with db.session() as other:
+                connections = [
+                    row["connectionId"]
+                    for row in other.run("SHOW TRANSACTIONS YIELD currentQuery, connectionId")
+                    if not (row["currentQuery"] or "").startswith("SHOW TRANSACTIONS")
+                ]
+                other.run("CALL dbms.killConnections($ids)", ids=connections).consume()
+
+            killed.extend(connections)
+
+        return False
+
+    return stopped
+
+
+def recorded_commits(patch) -> list[str]:
+    """What each commit of the driver itself does from here on: "returned",
+    or the name of the error it raised."""
+    import neo4j
+
+    commit = neo4j.Transaction.commit
+    outcomes = []
+
+    def recorded(tx):
+        try:
+            commit(tx)
+        except BaseException as exc:
+            outcomes.append(type(exc).__name__)
+
+            raise
+
+        outcomes.append("returned")
+
+    patch.setattr(neo4j.Transaction, "commit", recorded)
+
+    return outcomes
+
+
+@pytest.mark.parametrize("first_load", [False, True], ids=["apply", "cold"])
+def test_a_load_that_returns_after_its_connection_was_killed_has_stored_the_plan(
+    db,
+    lone_driver,
+    fixture_repo,
+    monkeypatch,
+    first_load,
+):
+    """Neo4j 5.1 still carries the commit out. Neo4j 5.6 to 5.10 close the
+    socket, and the driver raises. Neo4j 5.2 to 5.5 and 5.11 and later,
+    `neo4j:5` among them, roll back and send an answer without a bookmark, on
+    which the driver's commit returns. Now and then such a server closes the
+    socket ahead of that answer, and the driver raises there as well."""
+    from neo4j.exceptions import DriverError, IncompleteCommit
+
+    repo = fixture_repo.repo
+    target = sha(fixture_repo, "A3")
+
+    if first_load:
+        plan = build_init_plan(repo, target)
+    else:
+        init_ledger(db, repo, sha(fixture_repo, "A0"))
+        plan = build_plan(repo, sha(fixture_repo, "A0"), target)
+
+    before = snapshot(db)
+    applied = expected_db(materialize(repo, target), target)
+    load = cold_start if first_load else apply_plan
+    killed = []
+    raised = None
+
+    with monkeypatch.context() as patch:
+        commits = recorded_commits(patch)
+
+        try:
+            load(lone_driver, plan, stopped=kill_before_the_commit(db, plan, killed))
+        except DriverError as exc:
+            raised = exc
+
+    assert len(killed) == 1
+
+    if raised is None:
+        assert snapshot(db) == applied
+    else:
+        assert snapshot(db) == before
+
+        if commits == ["returned"]:
+            assert type(raised) is IncompleteCommit
+
+        load(db, plan)
+
+        assert snapshot(db) == applied
+
+
+@pytest.mark.parametrize("ops", ["none", "one that changes nothing"])
+def test_a_plan_from_a_commit_to_itself_is_applied(
+    db,
+    fixture_repo,
+    ops,
+):
+    """`gse plan HEAD HEAD` compiles to no ops. A commit that changed nothing
+    brings no new bookmark on Neo4j 5, and an op that repeats what the graph
+    holds changes nothing."""
+    repo = fixture_repo.repo
+    ref = sha(fixture_repo, "A3")
+    init_ledger(db, repo, ref)
+    before = snapshot(db)
+    plan = build_plan(repo, ref, ref)
+
+    if ops != "none":
+        team = materialize(repo, ref).nodes["analytics"]
+        plan = Plan(ref, ref, [SetProps("analytics", dict(team.props), ())])
+
+    apply_plan(db, plan)
+
+    assert len(plan.changeset) == (0 if ops == "none" else 1)
+    assert snapshot(db) == before
+
+
 # --- `gse apply` end to end ---------------------------------------------------
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -3022,11 +3282,7 @@ def test_cli_apply_says_when_the_commit_got_no_answer(
     (line,) = capsys.readouterr().err.splitlines()
 
     assert status == 2
-    assert line.endswith(
-        ": the connection was lost during the commit, so the plan may or may not have been "
-        f"applied; run the same command again, and if it is refused with the ledger at {target[:7]}, "
-        "the plan was applied"
-    )
+    assert line.endswith(unsettled_commit(target))
 
     again = main(command)
     printed = capsys.readouterr()
@@ -3034,6 +3290,122 @@ def test_cli_apply_says_when_the_commit_got_no_answer(
     assert again == (2 if committed else 0)
     assert (f"at {target[:7]}" in printed.err) is committed
     assert snapshot(db) == expected_db(materialize(fixture_repo.repo, target), target)
+
+
+@pytest.mark.parametrize("init", [False, True])
+def test_cli_apply_names_the_answer_to_a_commit_that_may_have_been_carried_out(
+    db,
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    init,
+):
+    """The database carries the commit out and answers DatabaseUnavailable,
+    as Neo4j does when it is shutting down. The command names the answer and
+    says that the plan may have been applied, and the same command is then
+    refused with the ledger at the plan's commit."""
+    import neo4j
+
+    target = sha(fixture_repo, "A0" if init else "A1")
+
+    if init:
+        command = ["apply", "--init", target, "--repo", str(fixture_repo.path)]
+    else:
+        init_ledger(db, fixture_repo.repo, sha(fixture_repo, "A0"))
+        command = ["apply", str(plan_file_for(fixture_repo, tmp_path, "A0", "A1"))]
+
+    commit = neo4j.Transaction.commit
+
+    def commit_while_shutting_down(tx):
+        commit(tx)
+
+        raise server_error("Neo.TransientError.General.DatabaseUnavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(neo4j.Transaction, "commit", commit_while_shutting_down)
+        status = main(command)
+
+    (line,) = capsys.readouterr().err.splitlines()
+
+    assert status == 2
+    assert line.endswith(
+        ": the database answered the commit with Neo.TransientError.General.DatabaseUnavailable: "
+        "the server's reason, so the plan may or may not have been applied; run the same "
+        f"command again, and if it is refused with the ledger at {target[:7]}, the plan was applied"
+    )
+
+    assert main(command) == 2
+    assert f"at {target[:7]}" in capsys.readouterr().err
+    assert snapshot(db) == expected_db(materialize(fixture_repo.repo, target), target)
+
+
+def unsettled_commit(target: str) -> str:
+    """The end of the line that `gse apply` prints when it cannot tell whether
+    the database carried the commit out."""
+    return (
+        ": the connection was lost during the commit, so the plan may or may not have been "
+        f"applied; run the same command again, and if it is refused with the ledger at {target[:7]}, "
+        "the plan was applied"
+    )
+
+
+@pytest.mark.parametrize("init", [False, True])
+def test_cli_apply_says_applied_after_a_killed_connection_only_if_the_plan_was_stored(
+    db,
+    fixture_repo,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    init,
+):
+    """The server closes the connection after the last statement. The command
+    then fails and leaves the graph as it was, and the same command applies
+    the plan, or it has applied the plan. Where the driver's own commit
+    returned with nothing stored, as it does on `neo4j:5`, the command prints
+    its line for a commit that got no answer."""
+    repo = fixture_repo.repo
+    target = sha(fixture_repo, "A3")
+
+    if init:
+        plan = build_init_plan(repo, target)
+        command = ["apply", "--init", target, "--repo", str(fixture_repo.path)]
+    else:
+        init_ledger(db, repo, sha(fixture_repo, "A0"))
+        plan = build_plan(repo, sha(fixture_repo, "A0"), target)
+        command = ["apply", str(plan_file_for(fixture_repo, tmp_path, "A0", "A3"))]
+
+    before = snapshot(db)
+    applied = expected_db(materialize(repo, target), target)
+    killed = []
+
+    @contextmanager
+    def held_interrupt():
+        yield kill_before_the_commit(db, plan, killed)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("graphstage.__main__._held_interrupt", held_interrupt)
+        commits = recorded_commits(patch)
+        status = main(command)
+
+    printed = capsys.readouterr()
+
+    assert len(killed) == 1
+
+    if status == 0:
+        assert printed.err == ""
+        assert snapshot(db) == applied
+    else:
+        assert status == 2
+        assert printed.out == ""
+        assert len(printed.err.splitlines()) == 1
+        assert snapshot(db) == before
+
+        if commits == ["returned"]:
+            assert printed.err.endswith(unsettled_commit(target) + "\n")
+
+        assert main(command) == 0
+        assert snapshot(db) == applied
 
 
 def test_cli_apply_reports_a_password_the_database_refuses(

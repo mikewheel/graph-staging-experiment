@@ -11,7 +11,9 @@ raise instead:
 - `apply_changeset` and the database apply raise `PlanUnappliable` for a
   plan that holds an error.
 
-A failure of the connection to the database is raised as the driver gives it
+A failure of the connection to the database is raised as the driver gives it.
+The database apply raises the driver's `IncompleteCommit` itself for a commit
+that brought no new bookmark and for an error at commit that is no refusal
 (SPEC §7).
 
 `DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
