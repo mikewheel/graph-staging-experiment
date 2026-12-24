@@ -2536,8 +2536,8 @@ def complete_use_pipeline() -> Diagram:
         "layout and project, facts per source, plan format 2, the rules id and compile "
         "version on the ledger, and gse apply and gse check for a graph that graphstage alone "
         "writes; the second brings the walk of two trees, the move to the next commit, gse "
-        "load, the load mark, the other writer and the check beside it; the store and gse "
-        "prune come with the second or the next.",
+        "load, the load mark, the mark on relationships and the rule for another program's "
+        "relationships; the store and gse prune come with the second or the next.",
     )
 
     d.zone(20, 20, 940, 208, "gse plan <from> <to>", tone="plain", icon="terminal", mono=True)
@@ -2720,7 +2720,7 @@ def complete_use_pipeline() -> Diagram:
         (
             ("the loaded graph against", FIRST_RELEASE),
             ("the ledger's commit", FIRST_RELEASE),
-            ("beside other writers", SECOND_RELEASE),
+            ("relationships by their mark", SECOND_RELEASE),
         ),
     )
     d.arrow([(662, 316), (722, 316)], label="reads")
@@ -2729,10 +2729,10 @@ def complete_use_pipeline() -> Diagram:
         730,
         390,
         "cpu",
-        "Other writer",
+        "Other programs",
         (
-            ("another program that", SECOND_RELEASE),
-            ("also writes the database", SECOND_RELEASE),
+            ("nodes and relationships", SECOND_RELEASE),
+            ("of their own", SECOND_RELEASE),
         ),
         mono=False,
     )
@@ -2746,12 +2746,12 @@ def complete_use_pipeline() -> Diagram:
         "as in 0.2.2, apart from the fixes for every repository.",
         anchor="start",
     )
-    d.icon("key-round", 40, 538, size=24, color=INK)
+    d.icon("cog", 40, 538, size=24, color=INK)
     d.small(
         76,
         555,
-        "The first release compiles and plans a commit that declares a lookup or other writers, "
-        "and loads none: the shared database comes with the second.",
+        "Another program adds nodes and relationships of its own. What it changes on a staged "
+        "node or relationship is drift, which gse check reports.",
         anchor="start",
     )
     d.icon("database-zap", 40, 572, size=24, color=INK)
@@ -2788,14 +2788,13 @@ def shared_database() -> Diagram:
         "shared-database",
         980,
         560,
-        "gse load, on a commit of the data repository, and another program write to one Neo4j "
-        "database, where every writer finds a node by the lookup label Entity and the lookup "
-        "property id: graphstage writes the node refuge-quillbrook with the labels Entity, "
-        "_Staged and Refuge, the relationship MANAGED_BY with _staged: true and the ledger with "
-        "its commit and load mark, and the other writer writes the declared properties "
-        "grid_cell and region_ids on that node and the relationship NEAR with derived: true. A "
-        "load deletes another writer's node under a key that gets a source, and a relationship "
-        "that carries neither mark on a node that a load deletes stops the load.",
+        "gse load, on a commit of the data repository, writes staged nodes with the label "
+        "_Staged and staged relationships with _staged: true into a Neo4j database, with a "
+        "ledger that holds the commit. Another program reads them and adds nodes and "
+        "relationships of its own, also to and from staged nodes. A change that it makes to a "
+        "staged node or relationship is drift, which the check reports and a repair removes, "
+        "and its relationships on a node that a load deletes stop the load or go with the "
+        "node, as the repository declares.",
     )
 
     d.zone(20, 20, 210, 404, "graphstage", tone="tool", icon="terminal")
@@ -2811,49 +2810,39 @@ def shared_database() -> Diagram:
     )
     d.arrow([(114, 132), (154, 132)])
 
-    d.zone(764, 20, 196, 404, "The other writer", tone="repo")
-    d.tile(862, 110, "cog", "Another program", ("writes what it computes",), color=EDGE_ORANGE)
+    d.zone(764, 20, 196, 404, "After staging", tone="repo")
+    d.tile(862, 110, "cog", "Another program", ("shapes the staged data",), color=EDGE_ORANGE)
 
     d.zone(250, 20, 494, 404, "One Neo4j database", tone="graph", icon="neo4j")
-    d.icon("key-round", 468, 33, size=18, color=INK)
-    d.code(494, 47, 'lookup = Lookup("Entity", "id")')
+    d.code(468, 47, 'foreign_relationships = "fail"')
 
     d.box(266, 62, 462, 148, fill=SKY, stroke=KEY_BLUE, radius=14)
     d.dot(287, 80, radius=6, fill=SKY, stroke=KEY_BLUE)
-    d.text(301, 85, "A node of graphstage's", weight=600, anchor="start")
+    d.text(301, 85, "A staged node", weight=600, anchor="start")
     rows = [
-        (108, ":Entity"),
-        (125, ":_Staged"),
-        (142, ":Refuge"),
-        (165, 'id: "refuge-quillbrook"'),
-        (182, '_key: "refuge-quillbrook"'),
-        (199, 'name: "Quillbrook Preserve"'),
+        (108, ":_Staged"),
+        (125, ":Refuge"),
+        (165, '_key: "refuge-quillbrook"'),
+        (182, 'name: "Quillbrook Preserve"'),
     ]
 
     for y, line in rows:
         d.code(280, y, line, KEY_BLUE)
 
-    for x, y, part in ((352, 108, "lookup label"), (458, 165, "lookup property")):
-        d.icon("key-round", x, y - 13, size=16, color=INK)
-        d.small(x + 20, y, part, anchor="start")
-
-    d.small(352, 125, "on every node that graphstage makes", anchor="start")
-    d.small(352, 142, "label of its manifest", anchor="start")
-
-    d.box(586, 92, 130, 106, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=8)
-    d.code(600, 116, "grid_cell: …", EDGE_ORANGE)
-    d.code(600, 133, "region_ids: …", EDGE_ORANGE)
-    d.small(600, 164, "declared in", anchor="start")
-    d.code(600, 181, "OtherWriters")
+    d.small(352, 108, "on every node that graphstage makes", anchor="start")
+    d.small(352, 125, "label of its manifest", anchor="start")
+    d.small(500, 165, "Closed to change: a label or a", anchor="start")
+    d.small(500, 182, "property that another program", anchor="start")
+    d.small(500, 199, "writes here is drift.", anchor="start")
 
     d.arrow([(206, 132), (264, 132)], color=KEY_BLUE)
     d.arrow([(240, 132), (240, 362), (264, 362)], color=KEY_BLUE)
     d.arrow([(240, 228), (338, 228)], color=KEY_BLUE)
-    d.arrow([(836, 132), (718, 132)], color=EDGE_ORANGE)
-    d.arrow([(754, 132), (754, 228), (653, 228)], color=EDGE_ORANGE)
+    d.arrow([(730, 122), (836, 122)], color=EDGE_ORANGE, label="reads")
+    d.arrow([(836, 144), (754, 144), (754, 228), (653, 228)], color=EDGE_ORANGE)
 
-    for x, y, color in ((240, 132, KEY_BLUE), (240, 228, KEY_BLUE), (754, 132, EDGE_ORANGE)):
-        d.dot(x, y, radius=2, fill=color, stroke=color)
+    for x, y in ((240, 132), (240, 228)):
+        d.dot(x, y, radius=2, fill=KEY_BLUE, stroke=KEY_BLUE)
 
     d.arrow([(340, 210), (340, 264)], color=KEY_BLUE)
     d.code(350, 232, "MANAGED_BY", KEY_BLUE)
@@ -2861,9 +2850,10 @@ def shared_database() -> Diagram:
     _bar_node(d, 340, 266, "agency-fernhollow")
 
     d.arrow([(651, 210), (651, 264)], color=EDGE_ORANGE)
-    d.small(641, 232, "NEAR", color=EDGE_ORANGE, weight=600, anchor="end", mono=True)
-    d.chip(586, 250, "derived: true", fill=FILLS[EDGE_ORANGE], color=EDGE_ORANGE)
-    _bar_node(d, 651, 266, "track-otter-loop")
+    d.small(641, 232, "IN_REGION", color=EDGE_ORANGE, weight=600, anchor="end", mono=True)
+    d.small(641, 250, "no mark", anchor="end")
+    d.box(611, 266, 80, 32, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=16)
+    d.small(651, 286, ":Region", color=EDGE_ORANGE, weight=600, mono=True)
 
     d.box(266, 316, 462, 92, fill=SKY, stroke=KEY_BLUE)
     d.icon("bookmark-check", 280, 326, size=22, color=KEY_BLUE)
@@ -2893,28 +2883,28 @@ def shared_database() -> Diagram:
     d.small(62, 379, "the ledger", anchor="start")
 
     d.dot(786, 256, radius=5, fill=EDGE_ORANGE, stroke=EDGE_ORANGE)
-    d.small(798, 260, "The other writer writes", color=EDGE_ORANGE, weight=600, anchor="start")
-    d.box(780, 278, 16, 12, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=3)
-    d.small(806, 288, "its declared properties", anchor="start")
+    d.small(798, 260, "Another program writes", color=EDGE_ORANGE, weight=600, anchor="start")
+    d.box(780, 278, 16, 12, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=6)
+    d.small(806, 288, "nodes of its own", anchor="start")
     d.arrow([(780, 312), (797, 312)], color=EDGE_ORANGE)
-    d.small(806, 316, "its relationships, marked", anchor="start")
-    d.code(806, 333, "derived: true", EDGE_ORANGE)
+    d.small(806, 316, "relationships of its own,", anchor="start")
+    d.small(806, 333, "also at staged nodes", anchor="start")
 
     notes = [
         (
-            "key-round",
-            "Every writer finds a node by the lookup label and property: every node carries "
-            "Entity and holds its key in id, as text.",
+            "ban",
+            "A change that another program makes to a staged node or relationship is drift: the "
+            "check reports it and a plan from the graph removes it.",
+        ),
+        (
+            "cog",
+            "No statement of graphstage's matches a node without _Staged or a relationship "
+            "without _staged: true, and the check leaves both out.",
         ),
         (
             "trash-2",
-            "A load deletes another writer's node under a key that gets a source, and that writer "
-            "writes again what it still knows.",
-        ),
-        (
-            "ban",
-            "A relationship that carries neither mark, on a node that a load deletes, stops the "
-            "load with ForeignRelationships, which lists it as data.",
+            "Another program's relationships on a node that a load deletes stop the load "
+            'under "fail" and go with the node under "detach".',
         ),
     ]
 
