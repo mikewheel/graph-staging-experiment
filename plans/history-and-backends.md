@@ -7,6 +7,8 @@
 
 ## History shapes
 
+For a repository that declares `GraphRules`, `load()` of [Loading in one call](loading.md#loading-in-one-call) refuses a rewind, an empty target and a count of deletes above a limit, unless the caller allows each by name, and a plan of [format 2](engine.md#plan-format-2) says in `forward` whether its from commit is its to commit or one of its ancestors.
+
 ### Today
 
 - A plan is a function of the trees of two commits. The compiler reads no parents and no merge base, so a range across a merge, an octopus merge, a rollback, or two commits on different branches compiles like any other.
@@ -49,6 +51,8 @@ A, B and C. A pins what the compiler already does, B catches the wrong ref where
 - Whether a rollback needs a flag at all. A rollback is an ordinary plan, and the delete policy can refuse it: 18 of 201 backward pairs in one test repository were refused though the target compiles.
 
 ## Amazon Neptune
+
+[The statements](shared-database.md#the-statements) for a shared database rest on a uniqueness constraint and on Neo4j's lock rules, and by its documentation Neptune has neither.
 
 ### Today
 

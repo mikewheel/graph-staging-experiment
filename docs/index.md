@@ -51,6 +51,13 @@ Docs site <README>
 :caption: Plans
 
 Overview <../plans/README>
+Complete use <../plans/complete-use>
+Sources <../plans/sources>
+Projection <../plans/projection>
+Shared database <../plans/shared-database>
+Stubs <../plans/stubs>
+Engine <../plans/engine>
+Loading <../plans/loading>
 Operations <../plans/operations>
 Trust <../plans/trust>
 Data model <../plans/data-model>

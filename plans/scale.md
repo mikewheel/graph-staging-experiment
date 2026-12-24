@@ -26,14 +26,18 @@ Measured on an M1 Max laptop with Python 3.14 and Neo4j 5.26 in Docker, on files
 | Parsing | About 0.95 µs per byte in PyYAML's Python reader, which is 85% of a plan. A 125-byte file takes 0.16 ms and a 3.4 kB file 2.9 ms |
 | Files parsed per plan | Every file of both commits, so 2N for a data change over N files. A manifest edit evaluates three trees |
 | Apply | One statement per op, each awaited: about 1 ms per op on a local server, and one network round trip per op on a remote one |
-| Transaction | One per plan. Its heap grows by about 4 kB per node |
-| Memory | About 6 kB per file |
+| Transaction | One per plan. Its heap grows by about 4 kB per node of the synthetic shape. On Neo4j 5.26 the data repository measured what a node holds at the commit: 8.0 kB with 4 properties, 20.4 kB with 20, and 14 to 16 kB a node for its own load, relationships included |
+| Memory | About 6 kB per file of 125 bytes. A prototype of [the engine](engine.md#the-store-and-memory) that holds every property in memory takes 14.8 kB for each further record of 2 kB |
 
 ## Measure the real repository
+
+The data repository's records are 31,466 YAML files of 2 kB on average, 63.9 MB in all, and it estimates about 210,000 once its agents have run. [The store and memory](engine.md#the-store-and-memory) and [Loads in several transactions](loading.md#loads-in-several-transactions) have the measurements on that shape.
 
 The measurements come from one synthetic shape. With its files of 125 bytes, the parse cache is the largest gain. With files of 2 to 3 kB the first parse of each file dominates, and the choice among a process pool, a cache on disk and libyaml becomes the main decision. Count the files, the entries of the largest folder and the file sizes of the real repository before fixing the order.
 
 ## Rule queries
+
+For a repository that declares `GraphRules`, [One engine](engine.md#one-engine) keeps the answers of `exists()` and `children()` beside what each source compiles to, and asks again only the sources whose answers a commit can change.
 
 ### Today
 
@@ -57,6 +61,8 @@ The measurements come from one synthetic shape. With its files of 125 bytes, the
 A, with a guard test that runs a rule query on a folder of more than 100 entries and counts tree reads.
 
 ## Parse each file once
+
+For a repository that declares `GraphRules`, [The store and memory](engine.md#the-store-and-memory) takes this over: what a source compiles to is kept under a signature of everything it depends on, in memory and in a sqlite file on disk.
 
 ### Today
 
@@ -84,6 +90,8 @@ A and B. C when a warm plan must take under a second, and after CI compares plan
 5. Tests: plan bytes are equal with the cache on and off, warnings included; a one-file plan over N files parses at most N plus a small constant.
 
 ## Apply in batches
+
+For a graph with a declared lookup ([The lookup](shared-database.md#the-lookup)), [Batches](loading.md#batches) and [Loads in several transactions](loading.md#loads-in-several-transactions) build options A and C, with the rows of one statement text brought together over a whole phase. A graph without a lookup keeps one statement an op in one transaction.
 
 ### Today
 
@@ -113,7 +121,7 @@ Parts of A:
 
 ### Recommended
 
-A with the row count and the schema check. C only when a plan passes the server's transaction memory, which an estimate from the heap per node puts at 128,000 nodes for a limit of 512 MB.
+A with the row count and the schema check. C only when a plan passes the server's transaction memory. A server with a 512 MB heap gives its transactions 358 MB together: measured there, 20,000 nodes of 20 properties were written in one transaction and 30,000 were refused, and 30,000 nodes of 8 properties were written.
 
 ### Steps
 
@@ -124,6 +132,8 @@ A with the row count and the schema check. C only when a plan passes the server'
 5. `SPEC.md` §6 and §7, which promise one statement per op.
 
 ## Large plans
+
+For a repository that declares `GraphRules`, a plan of [format 2](engine.md#plan-format-2) has no `statements` section and its counts as data. A first-load plan of the data repository's records is 438 bytes per op on disk.
 
 ### Today
 
@@ -137,6 +147,8 @@ A with the row count and the schema check. C only when a plan passes the server'
 | Leave `statements` out of the plan file by default | A 24,336-op plan goes from 12.0 to 5.1 MB |
 
 ## Cold parse
+
+For a repository that declares `GraphRules`, [The reader](sources.md#the-reader) is option B: libyaml with the checks of 0.2.2, which a prototype measured at 4.85 s of processor time for 31,466 records of 2 kB against 64.7 s for the reader of 0.2.2. A process pool on those records made a compile from nothing 2.9 times faster with 8 workers and 1.9 times with 4.
 
 ### Today
 
