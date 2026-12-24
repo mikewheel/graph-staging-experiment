@@ -11,6 +11,8 @@
 
 ## Reading the ledger
 
+[Commands](loading.md#commands) has `gse ledger`, for every repository, and [Loads in several transactions](loading.md#loads-in-several-transactions) lists the fields the ledger gains.
+
 ### Today
 
 - The commit the database is at is the `applied_ref` property of the `(:_StagingMeta)` node. `gse apply` compares it with the plan's starting commit, and no command prints it.
@@ -45,6 +47,8 @@ A. `gse plan` keeps its two refs, so planning needs no credential.
 
 ## First load as a plan file
 
+A first load is a plan from nothing that `gse plan --init` writes and `gse apply` loads ([Loads in several transactions](loading.md#loads-in-several-transactions)), in format 1 for a commit without `GraphRules`. `gse apply --init` stays as the first load in one transaction for a graph without a lookup.
+
 ### Today
 
 - `gse apply --init <ref>` compiles the commit and loads it in one command, so there is no plan to read before the load.
@@ -68,6 +72,8 @@ A. `gse plan` keeps its two refs, so planning needs no credential.
 - Whether `gse apply --init` stays as a short form. Without it, no command both runs manifest code and connects to a database.
 
 ## Checking the database
+
+[Check and repair](loading.md#check-and-repair) builds option A as `gse check`, for every repository, with other writers and relationship properties for a repository that declares `GraphRules`. Option B stays possible, since a plan from nothing lists the whole graph.
 
 ### Today
 
@@ -114,12 +120,14 @@ B, after `gse ledger` and the first load as a plan file. C comes with batched ap
 
 ## Database name and settings
 
+Each command of [Commands](loading.md#commands) that connects takes `--database` and prints its target on standard error.
+
 ### Today
 
 - `cold_start` and `apply_plan` take a `database` argument. The command line never passes one, so every command uses the server's default database.
 - The settings are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, read from the environment and `./.env`. An unset address means `neo4j://127.0.0.1:7687`.
 - Inside a container, a local address is replaced with `host.docker.internal`.
-- `gse apply` names the server only when a connection fails.
+- `gse apply` names the server only when a connection fails. A repository whose `.env` gives `LOCAL_NEO4J_URI` to another Neo4j of its own gets that server as the target of `gse apply --init`, with exit status 0 and no address printed.
 - Neo4j Community has one user database, so a test against a second database needs the Enterprise image.
 
 ### Options

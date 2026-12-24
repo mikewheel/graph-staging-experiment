@@ -10,6 +10,8 @@
 
 ## List values
 
+For a repository that declares `GraphRules`, [`project` and the node builder](projection.md#project-and-the-node-builder) builds option A: a list of one scalar type is a list property, and an empty list is an error that says to leave the field out.
+
 ### Today
 
 - A value in a data file is a string, a 64-bit integer, a finite float or a boolean. A list, a mapping, a null and an unquoted date are each a `PARSE_ERROR`.
@@ -46,6 +48,8 @@ A, with a null still an error. It accepts what Neo4j stores unchanged, and no fi
 - Whether the order of elements is data. For a set, the reader can sort the elements and a reorder stops being a change.
 
 ## Unquoted YAML values
+
+For a repository that declares `GraphRules`, [The reader](sources.md#the-reader) goes further than option B: a plain scalar has one spelling per type, so every whole number reads back as written, and a fraction or a truth value as a key or a reference is an error.
 
 ### Today
 
@@ -92,6 +96,8 @@ An id that already reads differently has the changed reading as its key. Quote s
 
 ## References from a list
 
+For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) builds option B for a field with an `EdgeRule` and the direction of option C as `incoming=True`, with `key=` and `props_from=` on `EdgeRule` for a list of mappings. A list of paths in a field without a rule stays a list of text. Two entries that name one target are one relationship whose properties are joined, and a rule that a list holds at least one entry is the manifest's own check with `node.problem`.
+
 ### Today
 
 - One field gives at most one edge.
@@ -126,6 +132,8 @@ B, after list values. It changes one function, `_resolve_edges`, and adds no op 
 - Whether a rule can require at least one element.
 
 ## Edge properties
+
+For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) puts properties on relationships, written as `props_from=` on `EdgeRule` or as `node.refer(..., props=...)`. It differs from options B and C in four places: `SetEdgeProps` runs in the third phase, two statements that give one relationship different values are `EDGE_CONFLICT`, the marker comes only with a declared lookup ([Ownership](shared-database.md#ownership)), and a plan is format 2 whenever either side declares `GraphRules` ([Plan format 2](engine.md#plan-format-2)).
 
 ### Today
 
@@ -173,6 +181,8 @@ Write speed is a weak reason to build B. Sent one statement at a time, a link as
 - Whether `CreateEdge` replaces a relationship's properties (`SET r = $props`, the database equals the commit) or adds to them (`SET r += $props`, properties set by others survive, as they do on nodes).
 
 ## Smaller gaps
+
+[Plan format 2](engine.md#plan-format-2) closes the first row for a repository that declares `GraphRules`: a reader that does not know the format refuses the file. Under the declaration a text of a default `project` that ends in a data ending and is the path of no file node or marker is listed in the plan's `unused` ([What a plan says about names](projection.md#what-a-plan-says-about-names)), a blank reference is `BAD_REFERENCE`, and a key longer than 4,000 bytes is `BAD_VALUE` ([The reader](sources.md#the-reader)).
 
 | Gap | Today | Change |
 |---|---|---|

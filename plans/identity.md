@@ -76,6 +76,8 @@ A, with the policy per manifest and `"replace"` as its default, so that no repos
 
 ## Pending references
 
+For a repository that declares `GraphRules`, [Pending references](projection.md#pending-references) gives each pending reference of a plan as data, with the file and the place that state it. `gse check`, which serves every repository, prints the count of pending references on a line of its own. The marks of options A and B stay open.
+
 ### Today
 
 - A reference under `on_missing="defer"` whose target is absent is listed as pending, and its edge is created by the commit that adds the target.

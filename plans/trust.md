@@ -9,6 +9,8 @@
 
 ## Manifest code
 
+For a repository that declares `GraphRules`, a rule gets no `ctx.tree` ([Folder nodes](sources.md#folder-nodes)), and `rules_from` compiles a branch under the manifests of another commit ([Rules and the compile version](engine.md#rules-and-the-compile-version)). `gse check`, which serves every repository, and `gse load` compile in the process that connects ([Check and repair](loading.md#check-and-repair)).
+
 ### Today
 
 - A manifest module runs with `exec` in the compiler's process, with the full builtins. It can read the environment and files, open sockets and start processes as the user who compiles.
@@ -57,6 +59,8 @@ In CI, the workflow of [CI for a data repository](operations.md#ci-for-a-data-re
 
 ## Purity
 
+For a repository that declares `GraphRules`, [One engine](engine.md#one-engine) evaluates each source that a compile computes a second time, under a second load of the manifest modules, and one in 256 of the sources that it takes from its store. `gse check --fresh` compiles the commit again in a new process.
+
 ### Today
 
 - A manifest has to give the same answers for the same commit. A predicate that reads the clock, the network or a file, or keeps a counter between calls, compiles one commit to different graphs.
@@ -83,6 +87,8 @@ A, as a step of the data repository's CI, and B beside it.
 4. Tests: a manifest with a counter fails `--verify`, and a manifest that reads the clock fails the two-clock compile.
 
 ## Plan files
+
+For a repository that declares `GraphRules`, a plan of [format 2](engine.md#plan-format-2) carries the rules id and the compile version of each side, and has no `statements` section.
 
 ### Today
 
