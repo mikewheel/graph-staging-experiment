@@ -2206,6 +2206,726 @@ def shared_code_class_option_5() -> Diagram:
     return d
 
 
+def _folder_frame(
+    d: Diagram,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    path: str,
+    nested: bool = False,
+) -> None:
+    """A folder as a frame with the pictogram and the path in its top-left
+    corner. A nested folder has the colour of the relationship that its
+    nesting gives."""
+    d.box(
+        x,
+        y,
+        w,
+        h,
+        fill=FILLS[EDGE_ORANGE] if nested else PAPER,
+        stroke=EDGE_ORANGE if nested else LINE,
+    )
+    d.icon("folder-open", x + 10, y + 8, size=20, color=EDGE_ORANGE if nested else INK)
+    d.small(x + 38, y + 23, path, color=INK, weight=600, anchor="start", mono=True)
+
+
+def _yaml_file(
+    d: Diagram,
+    x: float,
+    y: float,
+    right: float,
+    name: str,
+    role: str,
+    lines: list[str | tuple[str, str]],
+) -> None:
+    """A YAML file without a card: the logo and the name on the baseline y,
+    the role that the layout gives the file as a green chip that ends at
+    right, and the fields under the name. A line given as (text, colour) is
+    drawn in that colour."""
+    w = 16 + 7.3 * len(role)
+    d.icon("yaml", x, y - 14, size=18)
+    d.small(x + 26, y, name, color=INK, weight=600, anchor="start", mono=True)
+    d.chip(right - w / 2, y - 4, role, fill=FILLS[GREEN], color=GREEN)
+
+    for index, line in enumerate(lines):
+        content, color = line if isinstance(line, tuple) else (line, INK)
+        d.code(x + 26, y + 20 + 17 * index, content, color)
+
+
+def _two_line_node(
+    d: Diagram,
+    cx: float,
+    cy: float,
+    key: tuple[str, str],
+    label: str,
+    radius: float = 46,
+) -> None:
+    """A graph node as Diagram.node draws it, with a long key on two lines."""
+    d.dot(cx, cy, radius=radius, fill="#ddf4ff", stroke=KEY_BLUE)
+
+    for index, part in enumerate(key):
+        d.small(cx, cy - 4 + 16 * index, part, color=KEY_BLUE, weight=600, mono=True)
+
+    d.code(cx + radius + 8, cy + 4, label, LABEL_PURPLE)
+
+
+def _note_bracket(
+    d: Diagram,
+    x: float,
+    y: float,
+    rows: int,
+) -> None:
+    """A line that ties a note on the baseline y to the rows above it, which
+    start at x and lie 17 apart."""
+    top = y - 20 - 17 * (rows - 1)
+    d.line([(x - 2, top), (x - 7, top), (x - 7, y - 4), (x + 8, y - 4)], color=LINE, width=1)
+
+    for row in range(1, rows):
+        d.line([(x - 7, top + 17 * row), (x - 2, top + 17 * row)], color=LINE, width=1)
+
+
+def folder_nodes() -> Diagram:
+    d = Diagram(
+        "folder-nodes",
+        980,
+        628,
+        "Under the manifests in manifests/refuges.py, the folder refuges/quillbrook-preserve/ "
+        "with its marker refuge.yaml and its part contact.yaml compiles to one Refuge node, "
+        "refuge-quillbrook, with the fields of both files, where flatten turns the mapping "
+        "address into the properties address_street and address_village and the unquoted "
+        "date of opened is the text 1987-05-02. The folder tracks/otter-loop/ inside it, with "
+        "its marker track.yaml, compiles to the Track node track-otter-loop, and the nesting "
+        "alone gives the CONTAINS relationship from the refuge to the track, which one "
+        "parent_edges line on Tracks names HAS_TRACK.",
+    )
+
+    d.zone(20, 20, 638, 558, "In the repository", tone="repo", icon="git")
+    _folder_frame(d, 34, 60, 258, 394, "refuges/quillbrook-preserve/")
+    _yaml_file(
+        d,
+        46,
+        114,
+        282,
+        "refuge.yaml",
+        "marker",
+        [
+            ("id: refuge-quillbrook", KEY_BLUE),
+            "name: Quillbrook Preserve",
+            "opened: 1987-05-02",
+        ],
+    )
+    _note_bracket(d, 72, 184, 1)
+    d.small(84, 184, "an unquoted date", anchor="start")
+    _yaml_file(
+        d,
+        46,
+        214,
+        282,
+        "contact.yaml",
+        "part",
+        [
+            "phone: 555-0100",
+            "address:",
+            "  street: 4 Pennywhistle Lane",
+            "  village: Larkmoor",
+        ],
+    )
+    _note_bracket(d, 72, 301, 3)
+    d.small(84, 301, "a mapping", anchor="start")
+    _folder_frame(d, 46, 320, 234, 120, "tracks/otter-loop/", nested=True)
+    _yaml_file(
+        d,
+        58,
+        373,
+        270,
+        "track.yaml",
+        "marker",
+        [
+            ("id: track-otter-loop", KEY_BLUE),
+            "name: Otter Loop",
+            "length_km: 2.4",
+        ],
+    )
+
+    d.file_card(
+        304,
+        60,
+        340,
+        "manifests/refuges.py",
+        "python",
+        [
+            "class Graph(GraphRules):",
+            '    """Turns on folder nodes, nested',
+            "    documents and the stricter reader",
+            '    for this repository."""',
+            "",
+            "",
+            "class Refuges(NodeManifest):",
+            ('    label = "Refuge"', LABEL_PURPLE),
+            ('    identity = FieldIdentity("id")', KEY_BLUE),
+            ("    layout = Folder(", GREEN),
+            ('        "refuge.yaml",', GREEN),
+            ('        Part("contact.yaml", optional=True),', GREEN),
+            ("    )", GREEN),
+            '    flatten = ("address",)',
+            "",
+            "",
+            "class Tracks(NodeManifest):",
+            ('    label = "Track"', LABEL_PURPLE),
+            ('    identity = FieldIdentity("id")', KEY_BLUE),
+            ('    layout = Folder("track.yaml")', GREEN),
+        ],
+    )
+
+    legend = (
+        (LABEL_PURPLE, "label", "from each manifest that", "matches the folder"),
+        (KEY_BLUE, "key", "from the field the", "manifest names"),
+        (
+            GREEN,
+            "layout",
+            "a folder that directly holds the marker is one node,",
+            "with the fields of the marker and of each part",
+        ),
+        (
+            EDGE_ORANGE,
+            "relationship",
+            "from the nesting alone: the track's folder",
+            "lies inside the refuge's",
+        ),
+    )
+
+    for index, (color, term, first, second) in enumerate(legend):
+        x, text_x = ((40, 94), (264, 358))[index // 2]
+        y = 490 + 42 * (index % 2)
+        d.dot(x, y - 4, radius=5, fill=color, stroke=color)
+        d.small(x + 14, y, term, color=color, weight=600, anchor="start")
+        d.small(text_x, y, first, anchor="start")
+        d.small(text_x, y + 18, second, anchor="start")
+
+    d.icon("cog", 675, 249, size=24, color=INK)
+    d.arrow([(658, 299), (714, 299)], label="compile", label_at=(687, 289))
+
+    d.zone(716, 20, 244, 558, "In the graph", tone="graph", icon="neo4j")
+    d.line([(808, 122), (808, 178)], color=GREEN, width=1.5)
+    _two_line_node(d, 776, 122, ("refuge-", "quillbrook"), ":Refuge")
+    d.box(788, 178, 160, 151, stroke=GREEN, radius=8)
+    d.small(800, 196, "the fields of both files", color=GREEN, weight=600, anchor="start")
+    d.code(800, 215, "id, name")
+    d.code(800, 232, "opened")
+    _note_bracket(d, 800, 248, 1)
+    d.small(812, 248, "the text", anchor="start")
+    d.code(862, 248, "1987-05-02")
+    d.code(800, 267, "phone")
+    d.code(800, 284, "address_street")
+    d.code(800, 301, "address_village")
+    _note_bracket(d, 800, 317, 2)
+    d.code(812, 317, "flatten")
+    d.small(869, 317, "gives both", anchor="start")
+
+    d.arrow([(776, 168), (776, 405)], color=EDGE_ORANGE)
+    d.code(786, 372, "CONTAINS", EDGE_ORANGE)
+    d.line([(808, 452), (808, 508)], color=GREEN, width=1.5)
+    _two_line_node(d, 776, 452, ("track-", "otter-loop"), ":Track")
+    d.box(788, 508, 160, 44, stroke=GREEN, radius=8)
+    d.small(800, 526, "the fields of the marker", color=GREEN, weight=600, anchor="start")
+    d.code(800, 543, "id, length_km, name")
+
+    d.icon("file-pen-line", 40, 590, size=20, color=INK)
+    d.small(68, 605, "One line on Tracks names the relationship HAS_TRACK:", anchor="start")
+    d.code(390, 605, 'parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]')
+
+    return d
+
+
+"""
+The colours of the releases in complete_use_pipeline. A line of small print
+is given with the colour of the release that brings what it says, and with
+MUTED for what 0.2.2 does already. The underline of an icon repeats the
+colours of its lines.
+"""
+
+FIRST_RELEASE = KEY_BLUE
+SECOND_RELEASE = EDGE_ORANGE
+SECOND_OR_NEXT = LABEL_PURPLE
+
+ReleaseLines = tuple[tuple[str, str], ...]
+
+
+def _release_colors(lines: ReleaseLines) -> list[str]:
+    """The release colours among the lines, each once, in their order."""
+    colors: list[str] = []
+
+    for _, color in lines:
+        if color != MUTED and color not in colors:
+            colors.append(color)
+
+    return colors
+
+
+def _underline(
+    d: Diagram,
+    left: float,
+    y: float,
+    colors: list[str],
+    width: float = 44,
+) -> None:
+    """A thick line from left over the width, in one piece for each colour."""
+    gap = 3
+    each = (width - gap * (len(colors) - 1)) / max(len(colors), 1)
+
+    for index, color in enumerate(colors):
+        start = left + (each + gap) * index
+        d.line([(start, y), (start + each, y)], color=color, width=4)
+
+
+def _part(
+    d: Diagram,
+    cx: float,
+    top: float,
+    icon: str,
+    labels: tuple[str, ...],
+    lines: ReleaseLines,
+    mono: bool = True,
+) -> None:
+    """A part of the compiler or of the database: the icon centred on cx,
+    underlined in the colours of its releases, its name, and the lines of
+    small print."""
+    d.icon(icon, cx - 22, top, size=44, color=INK)
+    _underline(d, cx - 22, top + 51, _release_colors(lines))
+
+    for index, label in enumerate(labels):
+        d.text(cx, top + 73 + 16 * index, label, weight=600, mono=mono)
+
+    for index, (content, color) in enumerate(lines):
+        d.small(cx, top + 75 + 16 * (len(labels) + index), content, color=color)
+
+
+def _beside(
+    d: Diagram,
+    x: float,
+    top: float,
+    icon: str,
+    label: str,
+    lines: ReleaseLines,
+    mono: bool = True,
+) -> None:
+    """A command or a program: the icon at x, underlined in the colours of
+    its releases, and to its right the name on the height of the icon's
+    middle, over the lines of small print."""
+    d.icon(icon, x, top, size=44, color=INK)
+    _underline(d, x, top + 51, _release_colors(lines))
+    d.text(x + 58, top + 27, label, weight=600, anchor="start", mono=mono)
+
+    for index, (content, color) in enumerate(lines):
+        d.small(x + 58, top + 49 + 16 * index, content, color=color, anchor="start")
+
+
+def complete_use_pipeline() -> Diagram:
+    d = Diagram(
+        "complete-use-pipeline",
+        980,
+        620,
+        "Under GraphRules, gse plan takes a commit from the git repository through gitio.py, "
+        "the reader read_document, the finding of sources, the manifests of loader.py and "
+        "manifest.py and the engine with its store to plan.py, which writes plan.json in plan "
+        "format 2; gse apply loads the plan into Neo4j in one transaction, gse load plans and "
+        "applies in batches and several transactions, gse check compares the loaded graph "
+        "with the ledger's commit, and another program also writes the database. Colours give "
+        "the release of each part: the first brings the reader, the sources, GraphRules with "
+        "layout and project, facts per source, plan format 2, the rules id and compile "
+        "version on the ledger, and gse apply and gse check for a graph that graphstage alone "
+        "writes; the second brings the walk of two trees, the move to the next commit, gse "
+        "load, the load mark, the other writer and the check beside it; the store and gse "
+        "prune come with the second or the next.",
+    )
+
+    d.zone(20, 20, 940, 208, "gse plan <from> <to>", tone="plain", icon="terminal", mono=True)
+    d.small(236, 47, "from a commit to a plan, under GraphRules", anchor="start")
+    legend = (
+        (510, FIRST_RELEASE, "First release"),
+        (630, SECOND_RELEASE, "Second release"),
+        (768, SECOND_OR_NEXT, "With the second, or next"),
+    )
+
+    for x, color, term in legend:
+        _underline(d, x, 43, [color], width=20)
+        d.small(x + 26, 47, term, color=color, weight=600, anchor="start")
+
+    compile_row = [
+        (
+            86,
+            "git",
+            ("Git repository",),
+            (
+                ("a commit with", MUTED),
+                ("data files and", MUTED),
+                ("manifests/", MUTED),
+            ),
+            False,
+        ),
+        (
+            201,
+            "git-compare",
+            ("gitio.py",),
+            (
+                ("a commit's tree", MUTED),
+                ("a walk of two", SECOND_RELEASE),
+                ("trees by ids", SECOND_RELEASE),
+            ),
+            True,
+        ),
+        (
+            316,
+            "yaml",
+            ("The reader",),
+            (
+                ("read_document:", FIRST_RELEASE),
+                ("nested documents,", FIRST_RELEASE),
+                ("dates as text", FIRST_RELEASE),
+            ),
+            False,
+        ),
+        (
+            431,
+            "folder-tree",
+            ("Finding sources",),
+            (
+                ("a data file,", FIRST_RELEASE),
+                ("or a folder as", FIRST_RELEASE),
+                ("one node", FIRST_RELEASE),
+            ),
+            False,
+        ),
+        (
+            546,
+            "python",
+            ("loader.py", "manifest.py"),
+            (
+                ("GraphRules,", FIRST_RELEASE),
+                ("layout, project", FIRST_RELEASE),
+            ),
+            True,
+        ),
+        (
+            661,
+            "cog",
+            ("The engine",),
+            (
+                ("facts per source", FIRST_RELEASE),
+                ("the move to the", SECOND_RELEASE),
+                ("next commit", SECOND_RELEASE),
+            ),
+            False,
+        ),
+        (
+            776,
+            "database-zap",
+            ("The store",),
+            (
+                ("in the folder", SECOND_OR_NEXT),
+                ("cache= names", SECOND_OR_NEXT),
+                ("gse prune", SECOND_OR_NEXT),
+            ),
+            False,
+        ),
+        (
+            891,
+            "json",
+            ("plan.py",),
+            (
+                ("plan.json in", FIRST_RELEASE),
+                ("plan format 2", FIRST_RELEASE),
+            ),
+            True,
+        ),
+    ]
+
+    for cx, icon, labels, lines, mono in compile_row:
+        _part(d, cx, 84, icon, labels, lines, mono=mono)
+
+    for (cx, *_), (next_cx, *_) in zip(compile_row[:5], compile_row[1:6]):
+        d.arrow([(cx + 32, 106), (next_cx - 32, 106)])
+
+    d.arrow([(661, 80), (661, 70), (891, 70), (891, 80)])
+    d.arrow([(693, 106), (744, 106)], dashed=True, color=SECOND_OR_NEXT)
+    d.arrow([(808, 106), (859, 106)], dashed=True, color=SECOND_OR_NEXT)
+
+    d.zone(20, 248, 940, 236, "Loading and checking", tone="plain", icon="terminal")
+    d.small(216, 275, "from a plan to the database", anchor="start")
+    _beside(
+        d,
+        40,
+        294,
+        "file-json",
+        "gse apply plan.json",
+        (
+            ("for a graph that", FIRST_RELEASE),
+            ("graphstage alone writes", FIRST_RELEASE),
+        ),
+    )
+    d.arrow([(258, 316), (408, 316)])
+    d.small(333, 308, "one transaction", color=FIRST_RELEASE)
+    _beside(
+        d,
+        40,
+        390,
+        "package",
+        "gse load",
+        (
+            ("one call that plans and applies,", SECOND_RELEASE),
+            ("and finishes an interrupted load", SECOND_RELEASE),
+        ),
+    )
+
+    for y in (396, 408, 420):
+        d.arrow([(172, y), (408, y)])
+
+    d.small(290, 388, "batches, several transactions", color=SECOND_RELEASE)
+
+    d.box(410, 284, 250, 176)
+    _part(
+        d,
+        484,
+        298,
+        "bookmark-check",
+        ("Ledger",),
+        (
+            ("the applied commit", MUTED),
+            ("rules id and", FIRST_RELEASE),
+            ("compile version", FIRST_RELEASE),
+            ("a load mark", SECOND_RELEASE),
+        ),
+        mono=False,
+    )
+    _part(
+        d,
+        604,
+        298,
+        "neo4j",
+        ("Neo4j",),
+        (
+            ("nodes and", MUTED),
+            ("relationships", MUTED),
+        ),
+        mono=False,
+    )
+
+    _beside(
+        d,
+        730,
+        294,
+        "scale",
+        "gse check",
+        (
+            ("the loaded graph against", FIRST_RELEASE),
+            ("the ledger's commit", FIRST_RELEASE),
+            ("beside other writers", SECOND_RELEASE),
+        ),
+    )
+    d.arrow([(662, 316), (722, 316)], label="reads")
+    _beside(
+        d,
+        730,
+        390,
+        "cpu",
+        "Other writer",
+        (
+            ("another program that", SECOND_RELEASE),
+            ("also writes the database", SECOND_RELEASE),
+        ),
+        mono=False,
+    )
+    d.arrow([(722, 412), (662, 412)], label="writes")
+
+    d.icon("shield-check", 40, 504, size=24, color=INK)
+    d.small(
+        76,
+        521,
+        "A repository without a GraphRules class compiles to the same graph and the same plan "
+        "as in 0.2.2, apart from the fixes for every repository.",
+        anchor="start",
+    )
+    d.icon("key-round", 40, 538, size=24, color=INK)
+    d.small(
+        76,
+        555,
+        "The first release compiles and plans a commit that declares a lookup or other writers, "
+        "and loads none: the shared database comes with the second.",
+        anchor="start",
+    )
+    d.icon("database-zap", 40, 572, size=24, color=INK)
+    d.small(
+        76,
+        589,
+        "The store is one sqlite file per cache folder, and with it a new process starts "
+        "without a compile from nothing.",
+        anchor="start",
+    )
+
+    return d
+
+
+# The pale fill of what graphstage writes, which Diagram.node gives a node.
+SKY = "#ddf4ff"
+
+
+def _bar_node(
+    d: Diagram,
+    cx: float,
+    top: float,
+    key: str,
+) -> None:
+    """A graph node whose key is too long for a circle: a rounded bar 32 high
+    that holds the key, centred on cx."""
+    w = 24 + 7.3 * len(key)
+    d.box(cx - w / 2, top, w, 32, fill=SKY, stroke=KEY_BLUE, radius=16)
+    d.small(cx, top + 20, key, color=KEY_BLUE, weight=600, mono=True)
+
+
+def shared_database() -> Diagram:
+    d = Diagram(
+        "shared-database",
+        980,
+        560,
+        "gse load, on a commit of the data repository, and another program write to one Neo4j "
+        "database, where every writer finds a node by the lookup label Entity and the lookup "
+        "property id: graphstage writes the node refuge-quillbrook with the labels Entity, "
+        "_Staged and Refuge, the relationship MANAGED_BY with _staged: true and the ledger with "
+        "its commit and load mark, and the other writer writes the declared properties "
+        "grid_cell and region_ids on that node and the relationship NEAR with derived: true. A "
+        "load deletes another writer's node under a key that gets a source, and a relationship "
+        "that carries neither mark on a node that a load deletes stops the load.",
+    )
+
+    d.zone(20, 20, 210, 404, "graphstage", tone="tool", icon="terminal")
+    d.tile(88, 110, "git", "Data repository", ("a commit",))
+    d.tile(
+        180,
+        110,
+        "square-terminal",
+        "gse load",
+        ("plans and", "applies"),
+        mono=True,
+        color=KEY_BLUE,
+    )
+    d.arrow([(114, 132), (154, 132)])
+
+    d.zone(764, 20, 196, 404, "The other writer", tone="repo")
+    d.tile(862, 110, "cog", "Another program", ("writes what it computes",), color=EDGE_ORANGE)
+
+    d.zone(250, 20, 494, 404, "One Neo4j database", tone="graph", icon="neo4j")
+    d.icon("key-round", 468, 33, size=18, color=INK)
+    d.code(494, 47, 'lookup = Lookup("Entity", "id")')
+
+    d.box(266, 62, 462, 148, fill=SKY, stroke=KEY_BLUE, radius=14)
+    d.dot(287, 80, radius=6, fill=SKY, stroke=KEY_BLUE)
+    d.text(301, 85, "A node of graphstage's", weight=600, anchor="start")
+    rows = [
+        (108, ":Entity"),
+        (125, ":_Staged"),
+        (142, ":Refuge"),
+        (165, 'id: "refuge-quillbrook"'),
+        (182, '_key: "refuge-quillbrook"'),
+        (199, 'name: "Quillbrook Preserve"'),
+    ]
+
+    for y, line in rows:
+        d.code(280, y, line, KEY_BLUE)
+
+    for x, y, part in ((352, 108, "lookup label"), (458, 165, "lookup property")):
+        d.icon("key-round", x, y - 13, size=16, color=INK)
+        d.small(x + 20, y, part, anchor="start")
+
+    d.small(352, 125, "on every node that graphstage makes", anchor="start")
+    d.small(352, 142, "label of its manifest", anchor="start")
+
+    d.box(586, 92, 130, 106, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=8)
+    d.code(600, 116, "grid_cell: …", EDGE_ORANGE)
+    d.code(600, 133, "region_ids: …", EDGE_ORANGE)
+    d.small(600, 164, "declared in", anchor="start")
+    d.code(600, 181, "OtherWriters")
+
+    d.arrow([(206, 132), (264, 132)], color=KEY_BLUE)
+    d.arrow([(240, 132), (240, 362), (264, 362)], color=KEY_BLUE)
+    d.arrow([(240, 228), (338, 228)], color=KEY_BLUE)
+    d.arrow([(836, 132), (718, 132)], color=EDGE_ORANGE)
+    d.arrow([(754, 132), (754, 228), (653, 228)], color=EDGE_ORANGE)
+
+    for x, y, color in ((240, 132, KEY_BLUE), (240, 228, KEY_BLUE), (754, 132, EDGE_ORANGE)):
+        d.dot(x, y, radius=2, fill=color, stroke=color)
+
+    d.arrow([(340, 210), (340, 264)], color=KEY_BLUE)
+    d.code(350, 232, "MANAGED_BY", KEY_BLUE)
+    d.chip(405, 250, "_staged: true", fill=SKY, color=KEY_BLUE)
+    _bar_node(d, 340, 266, "agency-fernhollow")
+
+    d.arrow([(651, 210), (651, 264)], color=EDGE_ORANGE)
+    d.small(641, 232, "NEAR", color=EDGE_ORANGE, weight=600, anchor="end", mono=True)
+    d.chip(586, 250, "derived: true", fill=FILLS[EDGE_ORANGE], color=EDGE_ORANGE)
+    _bar_node(d, 651, 266, "track-otter-loop")
+
+    d.box(266, 316, 462, 92, fill=SKY, stroke=KEY_BLUE)
+    d.icon("bookmark-check", 280, 326, size=22, color=KEY_BLUE)
+    d.text(310, 342, "Ledger", weight=600, anchor="start")
+    d.code(364, 342, ":_StagingMeta", KEY_BLUE)
+    d.code(478, 342, "applied_ref", KEY_BLUE)
+    d.small(566, 342, "the commit it records", anchor="start")
+    d.small(310, 364, "A load in several transactions adds the load mark:", anchor="start")
+    d.small(310, 381, "loading_from, loading_ref, loading_rules,", anchor="start", mono=True)
+    d.small(
+        310,
+        398,
+        "loading_compile_version, loading_id, loading_step",
+        anchor="start",
+        mono=True,
+    )
+
+    d.dot(42, 256, radius=5, fill=KEY_BLUE, stroke=KEY_BLUE)
+    d.small(54, 260, "graphstage writes", color=KEY_BLUE, weight=600, anchor="start")
+    d.dot(44, 284, radius=6, fill=SKY, stroke=KEY_BLUE)
+    d.small(62, 288, "its nodes, marked", anchor="start")
+    d.code(62, 305, "_Staged", KEY_BLUE)
+    d.arrow([(36, 329), (53, 329)], color=KEY_BLUE)
+    d.small(62, 333, "its relationships, marked", anchor="start")
+    d.code(62, 350, "_staged: true", KEY_BLUE)
+    d.icon("bookmark-check", 36, 366, size=16, color=KEY_BLUE)
+    d.small(62, 379, "the ledger", anchor="start")
+
+    d.dot(786, 256, radius=5, fill=EDGE_ORANGE, stroke=EDGE_ORANGE)
+    d.small(798, 260, "The other writer writes", color=EDGE_ORANGE, weight=600, anchor="start")
+    d.box(780, 278, 16, 12, fill=FILLS[EDGE_ORANGE], stroke=EDGE_ORANGE, radius=3)
+    d.small(806, 288, "its declared properties", anchor="start")
+    d.arrow([(780, 312), (797, 312)], color=EDGE_ORANGE)
+    d.small(806, 316, "its relationships, marked", anchor="start")
+    d.code(806, 333, "derived: true", EDGE_ORANGE)
+
+    notes = [
+        (
+            "key-round",
+            "Every writer finds a node by the lookup label and property: every node carries "
+            "Entity and holds its key in id, as text.",
+        ),
+        (
+            "trash-2",
+            "A load deletes another writer's node under a key that gets a source, and that writer "
+            "writes again what it still knows.",
+        ),
+        (
+            "ban",
+            "A relationship that carries neither mark, on a node that a load deletes, stops the "
+            "load with ForeignRelationships, which lists it as data.",
+        ),
+    ]
+
+    for index, (icon, content) in enumerate(notes):
+        y = 444 + 34 * index
+        d.icon(icon, 40, y, size=24, color=INK)
+        d.small(76, y + 17, content, anchor="start")
+
+    return d
+
+
 DIAGRAMS = [
     overview,
     files_to_graph,
@@ -2235,6 +2955,9 @@ DIAGRAMS = [
     shared_code_class_option_3,
     shared_code_class_option_4,
     shared_code_class_option_5,
+    folder_nodes,
+    complete_use_pipeline,
+    shared_database,
 ]
 
 
