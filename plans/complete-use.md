@@ -6,6 +6,8 @@ The data repository, the private repository where the first real graph is built,
 
 A folder with two files and a child folder, the manifests for it, and the three ops of the first load, as a prototype of the engine printed them through an adapter that adds `flatten` and makes the automatic rule for nesting the default. The data is invented.
 
+![Under the manifests in manifests/refuges.py, the folder refuges/quillbrook-preserve/ with its marker refuge.yaml and its part contact.yaml compiles to one Refuge node, refuge-quillbrook, with the fields of both files, where flatten turns the mapping address into the properties address_street and address_village and the unquoted date of opened is the text 1987-05-02. The folder tracks/otter-loop/ inside it, with its marker track.yaml, compiles to the Track node track-otter-loop, and the nesting alone gives the CONTAINS relationship from the refuge to the track, which one parent_edges line on Tracks names HAS_TRACK.](../docs/diagrams/folder-nodes.svg)
+
 ```
 refuges/quillbrook-preserve/
   refuge.yaml            id: refuge-quillbrook, name: Quillbrook Preserve, opened: 1987-05-02
@@ -326,6 +328,8 @@ Dumper.add_implicit_resolver(
 ## What changes inside the compiler
 
 Two modules are new, the reader and the engine. `compile.py`, which holds the two compilers of 0.2.2, stays for a repository without `GraphRules` and goes once the engine equals it. `text.py` is unchanged, and the other twelve modules change.
+
+![Under GraphRules, gse plan takes a commit from the git repository through gitio.py, the reader read_document, the finding of sources, the manifests of loader.py and manifest.py and the engine with its store to plan.py, which writes plan.json in plan format 2; gse apply loads the plan into Neo4j in one transaction, gse load plans and applies in batches and several transactions, gse check compares the loaded graph with the ledger's commit, and another program also writes the database. Colours give the release of each part: the first brings the reader, the sources, GraphRules with layout and project, facts per source, plan format 2, the rules id and compile version on the ledger, and gse apply and gse check for a graph that graphstage alone writes; the second brings the walk of two trees, the move to the next commit, gse load, the load mark, the other writer and the check beside it; the store and gse prune come with the second or the next.](../docs/diagrams/complete-use-pipeline.svg)
 
 | Module | Lines in 0.2.2 | Today | Change |
 |---|---|---|---|
