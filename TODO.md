@@ -345,7 +345,7 @@ Each item waits for a change in how graphstage is used.
 
 ## Done recently
 
-- 2026-12-23: The design for complete use by the data repository: [plans/complete-use.md](plans/complete-use.md) and six pages beside it, with a prototype of the engine and runs of the shared database beside a second writer on Neo4j 5.26.
+- 2026-12-24: The design for complete use by the data repository: [plans/complete-use.md](plans/complete-use.md) and six pages beside it, with a prototype of the engine and runs of the shared database beside a second writer on Neo4j 5.26.
 - 2026-12-22: Release 0.2.2, which finishes the work of "Loading into Neo4j" and "Manifest modules that share code" as it stood:
   - A first load stops with `LedgerError` at a constraint of another shape under one of graphstage's names.
   - An apply or a first load whose commit the server did not confirm raises the driver's `IncompleteCommit`, and `gse apply` exits with status 2. Runs showed the false success after `dbms.killConnection` on Neo4j 5.2 to 5.5, 5.11, 5.20, 5.26 and 2026.11, and after a `docker stop` or restart. An error at commit other than a refusal raises it as well: a server that is shutting down stores the plan and answers `DatabaseUnavailable`, where 0.2.1 said that the transaction was rolled back. `just neo4j <release>` starts another release of Neo4j for the database tests.
