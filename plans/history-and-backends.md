@@ -52,7 +52,7 @@ A, B and C. A pins what the compiler already does, B catches the wrong ref where
 
 ## Amazon Neptune
 
-[The statements](shared-database.md#the-statements) for a shared database rest on a uniqueness constraint and on Neo4j's lock rules, and by its documentation Neptune has neither.
+[The statements](shared-database.md#the-statements) of the second release rest on a uniqueness constraint and on Neo4j's lock rules, and by its documentation Neptune has neither.
 
 ### Today
 

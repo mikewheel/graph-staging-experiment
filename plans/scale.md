@@ -91,7 +91,7 @@ A and B. C when a warm plan must take under a second, and after CI compares plan
 
 ## Apply in batches
 
-For a graph with a declared lookup ([The lookup](shared-database.md#the-lookup)), [Batches](loading.md#batches) and [Loads in several transactions](loading.md#loads-in-several-transactions) build options A and C, with the rows of one statement text brought together over a whole phase. A graph without a lookup keeps one statement an op in one transaction.
+For a plan of format 2, from the second release on, [Batches](loading.md#batches) and [Loads in several transactions](loading.md#loads-in-several-transactions) build options A and C, with the rows of one statement text brought together over a whole phase. The first release, and a plan of format 1, keep one statement an op in one transaction.
 
 ### Today
 

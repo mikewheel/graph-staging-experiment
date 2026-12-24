@@ -133,7 +133,7 @@ B, after list values. It changes one function, `_resolve_edges`, and adds no op 
 
 ## Edge properties
 
-For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) puts properties on relationships, written as `props_from=` on `EdgeRule` or as `node.refer(..., props=...)`. It differs from options B and C in four places: `SetEdgeProps` runs in the third phase, two statements that give one relationship different values are `EDGE_CONFLICT`, the marker comes only with a declared lookup ([Ownership](shared-database.md#ownership)), and a plan is format 2 whenever either side declares `GraphRules` ([Plan format 2](engine.md#plan-format-2)).
+For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) puts properties on relationships, written as `props_from=` on `EdgeRule` or as `node.refer(..., props=...)`. It differs from options B and C in four places: `SetEdgeProps` runs in the third phase, two statements that give one relationship different values are `EDGE_CONFLICT`, the marker comes with the second release ([Ownership](shared-database.md#ownership)), and a plan is format 2 whenever either side declares `GraphRules` ([Plan format 2](engine.md#plan-format-2)).
 
 ### Today
 
