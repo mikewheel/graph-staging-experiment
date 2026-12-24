@@ -20,7 +20,7 @@ A node has no identity besides its key, so a changed key compiles as one node de
 | A file moved and its `id` edited in one commit, or in one planned range | Delete and create, with no warning |
 | A file moved under `PathIdentity` | Delete and create, with no warning |
 
-- Delete and create loses what other writers put on the node. Their properties go with it, and a relationship they attached makes the apply refuse the delete.
+- Delete and create loses what other programs put on the node. Their properties go with it, and a relationship they attached makes the apply refuse the delete.
 - A key reference in another file is text that the author updates. Until then the compiler reports it as `DANGLING_REF`, as pending or as `BLOCKED_DELETE`.
 - Two tests marked `xfail` hold the graph that a re-keying compiler has to reach for demo commit F2.
 
@@ -29,7 +29,7 @@ A node has no identity besides its key, so a changed key compiles as one node de
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
 | A. A `RekeyNode` op | `MATCH (n:_Staged {_key: $old}) SET n._key = $new`, in a new phase before the creates. The node keeps its properties, its relationships and its element id | M to L | Swaps and chains, where the new key is held by another node. Neo4j checks uniqueness on each write, so a direct swap fails and needs a temporary key |
-| B. Delete and create, with the refusal lifted | `REIDENTIFICATION_UNSUPPORTED` becomes a warning. No new op | S | Everything other writers put on the nodes. One foreign relationship fails the whole apply |
+| B. Delete and create, with the refusal lifted | `REIDENTIFICATION_UNSUPPORTED` becomes a warning. No new op | S | Everything other programs put on the nodes. One foreign relationship fails the whole apply |
 | C. Ids that never change | Key each dataset on a field that is written once, refuse an edit of it, and let a rule find its target by a property: `EdgeRule(..., match="slug")` | S for the check, M for the lookup | Graphs that exist, and datasets whose only id is a natural key |
 
 Measured on 1,000 people with two edges each: A is 1,000 ops, a 251 kB plan and 0.7 to 0.9 s to apply. B is 6,000 ops, 2.1 MB and 4.1 to 4.9 s.

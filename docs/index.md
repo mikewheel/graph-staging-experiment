@@ -54,8 +54,7 @@ Overview <../plans/README>
 Complete use <../plans/complete-use>
 Sources <../plans/sources>
 Projection <../plans/projection>
-Shared database <../plans/shared-database>
-Stubs <../plans/stubs>
+Other programs <../plans/shared-database>
 Engine <../plans/engine>
 Loading <../plans/loading>
 Operations <../plans/operations>

@@ -47,7 +47,7 @@ A. `gse plan` keeps its two refs, so planning needs no credential.
 
 ## First load as a plan file
 
-A first load is a plan from nothing that `gse plan --init` writes and `gse apply` loads ([Loads in several transactions](loading.md#loads-in-several-transactions)), in format 1 for a commit without `GraphRules`. `gse apply --init` stays as the first load in one transaction for a graph without a lookup.
+A first load is a plan from nothing that `gse plan --init` writes and `gse apply` loads ([Loads in several transactions](loading.md#loads-in-several-transactions)), in format 1 for a commit without `GraphRules`. `gse apply --init` stays as the first load in one transaction in the first release, and for a commit without `GraphRules`.
 
 ### Today
 
@@ -73,7 +73,7 @@ A first load is a plan from nothing that `gse plan --init` writes and `gse apply
 
 ## Checking the database
 
-[Check and repair](loading.md#check-and-repair) builds option A as `gse check`, for every repository, with other writers and relationship properties for a repository that declares `GraphRules`. Option B stays possible, since a plan from nothing lists the whole graph.
+[Check and repair](loading.md#check-and-repair) builds option A as `gse check`, for every repository. For a repository that declares `GraphRules` it compares relationship properties and leaves out the nodes and relationships of other programs. Option B stays possible, since a plan from nothing lists the whole graph.
 
 ### Today
 
