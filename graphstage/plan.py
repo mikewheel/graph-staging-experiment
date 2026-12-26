@@ -3,16 +3,20 @@ reader of the change has to know. A plan can be written to a file and applied
 later, by a process that runs no manifest.
 
 The file is one JSON document with a line for each op, reference, warning and
-error. The same plan gives the same bytes on every run.
+error, and a digest at the end. The same plan gives the same bytes on every run.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import groupby
+from operator import attrgetter
 
 from .errors import GraphStageError, OpError, PlanFormatError
 from .model import Key, frozen_props
@@ -173,24 +177,17 @@ class Plan:
             if isinstance(op, (SetProps, AddLabel, RemoveLabel))
         }))
 
+    @cached_property
+    def digest(self) -> str:
+        """The SHA-256 that the file of the plan ends with. Two plans that
+        have the same one are the same plan."""
+        return _sha256(_content(self))
+
     @property
     def is_empty(self) -> bool:
         """Whether there is nothing to apply and no error. Pending references,
         warnings and names do not count."""
         return not (self.ops or self.strays or self.errors)
-
-    def summary(self) -> dict[str, int]:
-        """How many ops, nodes, references and entries the plan holds."""
-        return {
-            "ops": len(self.ops),
-            "created": len(self.created),
-            "changed": len(self.changed),
-            "deleted": len(self.deleted),
-            "pending": len(self.pending),
-            "names": len(self.names),
-            "warnings": len(self.warnings),
-            "errors": len(self.errors),
-        }
 
 
 def _pending_position(edge: PendingEdge) -> tuple:
@@ -235,11 +232,25 @@ _TOP = (
     "names",
     "unused",
     "strays",
+    "sha256",
 )
 
 
 def write_plan(plan: Plan) -> str:
     """The text of a plan file."""
+    return _with_digest(_content(plan))
+
+
+def _with_digest(content: str) -> str:
+    return f'{content},\n  "sha256": "{_sha256(content)}"\n}}\n'
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _content(plan: Plan) -> str:
+    """The text of a plan file up to its digest."""
     ledger = plan.ledger
 
     if ledger is not None:
@@ -268,7 +279,7 @@ def write_plan(plan: Plan) -> str:
         for name, value in document.items()
     ]
 
-    return "{\n" + ",\n".join(lines) + "\n}\n"
+    return "{\n" + ",\n".join(lines)
 
 
 def _json(value: object) -> str:
@@ -297,10 +308,11 @@ def _side_to_json(side: Side | None) -> dict | None:
 
 def read_plan(text: str) -> Plan:
     """The plan that `write_plan` wrote as `text`. Raises PlanFormatError for a
-    text that is no plan of this format, and OpError for one whose ops cannot
-    be applied."""
+    text that is no plan of this format or was changed since, and OpError for
+    one whose ops cannot be applied."""
     try:
         document = _document(text)
+        _check_digest(text)
         _check_names(document, _TOP, "the plan")
 
         return Plan(
@@ -339,6 +351,13 @@ def _document(text: str) -> dict[str, object]:
         raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {shown(text[:80])}")
 
     return document
+
+
+def _check_digest(text: str) -> None:
+    content, _, _ = text.rpartition(',\n  "sha256": ')
+
+    if text != _with_digest(content):
+        raise PlanFormatError("the file was changed after `gse plan` wrote it")
 
 
 def _refuse_constant(name: str) -> None:
@@ -445,13 +464,19 @@ _PHASE_TITLES = {
     5: "Phase 5 — delete nodes",
 }
 _FIRST_PLACES = 3  # of an entry that was found several times
+_FIRST_LINES = 50  # of a list in the short form
+NO_CHANGES = "  (no state changes)"
 
 
-def render_plan(plan: Plan) -> str:
+def render_plan(plan: Plan, *, short: bool = False) -> str:
     """The text that `gse plan` prints: the strays, the ops by phase, the new
     names, the unused rules, the pending references, the warnings, the errors,
-    and a line of counts at the end."""
-    counts = plan.summary()
+    and a line of counts at the end.
+
+    The short form, for a large plan, counts the nodes and relationships, and
+    of the ops it lists those that remove something. It has the first 50 lines
+    of this list and of the strays, the pending references and the warnings,
+    and counts the others by kind."""
     of_the_source = [
         error
         for error in plan.errors
@@ -463,24 +488,22 @@ def render_plan(plan: Plan) -> str:
         if error.side != "from"
     ]
 
-    strays = [
-        visible(line)
-        for _, line in plan.strays
-    ]
-
     return "\n".join(
         [
             f"Plan: {_shown_source(plan)} -> {_shown_side(plan.target)}",
-            *_section("Strays (removed first)", strays),
-            *_op_lines(plan),
+            *_section("Strays (removed first)", _lines(plan.strays, _describe_stray, _no_kind, short)),
+            *(_removals(plan) if short else _op_lines(plan)),
             *_section("New names", map(_describe_name, plan.names)),
             *_section("Unused", map(visible, plan.unused)),
-            *_section("Pending references (each waits for a record)", map(_describe_pending, plan.pending)),
-            *_section("Warnings", map(describe_entry, plan.warnings)),
+            *_section(
+                "Pending references (each waits for a record)",
+                _lines(plan.pending, _describe_pending, attrgetter("type"), short),
+            ),
+            *_section("Warnings", _lines(plan.warnings, describe_entry, attrgetter("code"), short)),
             *_section("Errors of the from side (plan is UNAPPLIABLE)", map(describe_entry, of_the_source)),
             *_section("Errors (plan is UNAPPLIABLE)", map(describe_entry, of_the_target)),
-            f"Summary: {counts['ops']} op(s), {counts['pending']} pending, {counts['names']} new name(s), "
-            f"{counts['warnings']} warning(s), {counts['errors']} error(s)",
+            f"Summary: {len(plan.ops)} op(s), {len(plan.pending)} pending, {len(plan.names)} new name(s), "
+            f"{len(plan.warnings)} warning(s), {len(plan.errors)} error(s)",
         ]
     )
 
@@ -500,43 +523,92 @@ def _shown_side(side: Side) -> str:
 
 
 def _section(title: str, lines: Iterable[str]) -> list[str]:
-    indented = [
-        f"  {line}"
-        for line in lines
-    ]
+    indented = _indented(lines)
 
     return [f"{title}:", *indented] if indented else []
 
 
-def _op_lines(plan: Plan) -> list[str]:
-    if plan.is_empty:
-        return ["  (no state changes)"]
+def _indented(lines: Iterable[str]) -> list[str]:
+    return [
+        f"  {line}"
+        for line in lines
+    ]
 
-    lines = []
-    current = None
 
-    for op in plan.ops:
-        if phase_of(op) != current:
-            current = phase_of(op)
-            lines.append(f"{_PHASE_TITLES[current]}:")
+def _lines(
+    items: Sequence,
+    describe: Callable[[object], str],
+    kind: Callable[[object], str],
+    short: bool,
+) -> list[str]:
+    """A line for each item, or in the short form for the first ones, with a
+    count of the others by kind."""
+    first = items[:_FIRST_LINES] if short else items
+    others = Counter(map(kind, items[len(first):]))
+    lines = list(map(describe, first))
 
-        lines.append(f"  {describe_op(op)}")
+    if others:
+        counts = ", ".join(
+            f"{count} {visible(name)}"
+            for name, count in others.most_common()
+            if name
+        )
+        lines.append(f"and {others.total()} more{counts and f': {counts}'}")
 
     return lines
+
+
+def _op_lines(plan: Plan) -> list[str]:
+    if plan.is_empty:
+        return [NO_CHANGES]
+
+    return [
+        line
+        for phase, ops in groupby(plan.ops, key=phase_of)
+        for line in _section(_PHASE_TITLES[phase], map(describe_op, ops))
+    ]
+
+
+def _removals(plan: Plan) -> list[str]:
+    """The ops in short: how many nodes and relationships they change, and
+    what they remove, the nodes first."""
+    if plan.is_empty:
+        return [NO_CHANGES]
+
+    ops = Counter(map(type, plan.ops))
+    removals = sorted(filter(_what_goes, plan.ops), key=phase_of, reverse=True)
+
+    return [
+        f"  nodes: {len(plan.created)} created, {len(plan.changed)} changed, {len(plan.deleted)} deleted",
+        f"  relationships: {ops[CreateEdge]} created, {ops[SetEdgeProps]} changed, {ops[DeleteEdge]} deleted",
+        *_section("Removes", _lines(removals, describe_op, _what_goes, short=True)),
+    ]
+
+
+def _what_goes(op: StateOp) -> str | None:
+    """What an op deletes: the labels of the node, the type of the
+    relationship, the label or the properties. None for an op that deletes
+    nothing."""
+    match op:
+        case DeleteNode(labels=labels):
+            return ":".join(sorted(labels)) or "without a label"
+        case DeleteEdge():
+            return op.type
+        case RemoveLabel(label=label):
+            return label
+        case SetProps(unset=unset) | SetEdgeProps(unset=unset) if unset:
+            return f"unset {' and '.join(unset)}"
+        case _:
+            return None
 
 
 def describe_op(op: StateOp) -> str:
     """One op as the line that a printed plan has for it."""
     match op:
         case CreateNode(key=key, labels=labels, props=props):
-            names = "".join(
-                f":{visible(label)}"
-                for label in sorted(labels)
-            )
-
-            return f"+ ({' '.join(filter(None, (visible(key), names)))}){_fields(props=props)}"
-        case DeleteNode(key=key):
-            return f"- ({visible(key)})"
+            return f"+ {_node(key, labels)}{_fields(props=props)}"
+        case DeleteNode(key=key, labels=labels):
+            return f"- {_node(key, labels)}"
         case SetProps(key=key, set=changed, unset=unset):
             return f"~ ({visible(key)}){_fields(set=changed, unset=unset)}"
         case AddLabel(key=key, label=label):
@@ -553,6 +625,15 @@ def describe_op(op: StateOp) -> str:
             raise TypeError(f"not a state op: {shown(op)}")
 
 
+def _node(key: Key, labels: Iterable[str]) -> str:
+    names = "".join(
+        f":{visible(label)}"
+        for label in sorted(labels)
+    )
+
+    return f"({' '.join(filter(None, (visible(key), names)))})"
+
+
 def _fields(**groups: Iterable[str]) -> str:
     """The names of each group that holds some, such as ` set: a, b; unset: c`."""
     parts = [
@@ -562,6 +643,14 @@ def _fields(**groups: Iterable[str]) -> str:
     ]
 
     return f" {'; '.join(parts)}" if parts else ""
+
+
+def _describe_stray(stray: tuple[str, str]) -> str:
+    return visible(stray[1])
+
+
+def _no_kind(_: object) -> str:
+    return ""
 
 
 def _describe_name(name: tuple[str, str, int]) -> str:

@@ -250,7 +250,7 @@ def test_a_node_that_allows_its_delete_leaves_a_pending_reference(tmp_path):
     assert not plan.errors
     assert plan.ops == (
         DeleteEdge("refuge-quillbrook", "MANAGED_BY", "agency-tamberly"),
-        DeleteNode("agency-tamberly"),
+        DeleteNode("agency-tamberly", {"Agency"}),
     )
     assert [edge.dst for edge in plan.pending] == ["agency-tamberly"]
 

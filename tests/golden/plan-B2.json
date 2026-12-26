@@ -12,10 +12,11 @@
     {"op": "CreateNode", "key": "alicia", "labels": ["Person"], "props": {"id": "alicia", "name": "Alicia Nguyen", "team": "analytics"}},
     {"op": "CreateEdge", "dst": "analytics", "props": {}, "src": "alicia", "type": "MEMBER_OF"},
     {"op": "DeleteEdge", "dst": "analytics", "src": "alice", "type": "MEMBER_OF"},
-    {"op": "DeleteNode", "key": "alice"}
+    {"op": "DeleteNode", "key": "alice", "labels": ["Person"]}
   ],
   "pending": [],
   "names": [],
   "unused": [],
-  "strays": []
+  "strays": [],
+  "sha256": "086d412560fd7123c3ccfc8dfd4ea55b5d3e2403fc4008c0bc6b5c431f4a13d3"
 }

@@ -234,7 +234,7 @@ A, B and C. D when a graph keeps so many waiting references that a list in the p
 Phase 1 — create nodes:
   + (refuge-quillbrook :Refuge) props: id
 Phase 5 — delete nodes:
-  - (refuge-quilbrook)
+  - (refuge-quilbrook :Refuge)
 Warnings:
   ! REIDENTIFICATION refuges/quillbrook.yaml: The key was refuge-quilbrook and is refuge-quillbrook: ...
 ```

@@ -4,7 +4,6 @@
 |---|---|---|
 | [Manifest code](#manifest-code) | A time limit for a compile that nobody watches, and the rules of a reviewed commit for a branch that nobody read | M, S |
 | [Rules that give two answers](#rules-that-give-two-answers) | A second evaluation of each record, and a check in a new process | S to M |
-| [Plan files](#plan-files) | Refuse a file that was edited | S |
 | [Imports from the working directory](#imports-from-the-working-directory) | Look at what a module loaded, besides its `import` statements | S |
 
 ## Manifest code
@@ -90,32 +89,6 @@ B and C. The error of B names the record, the rule and the two values.
 1. `facts.py`, `compiler.py`: the second evaluation, with an error `TWO_ANSWERS`.
 2. `load.py`, `__main__.py`: `--fresh`.
 3. Tests: a counter in a module, a clock, and the order of a set across two processes.
-
-## Plan files
-
-### Today
-
-- `gse apply plan.json` runs what the file says. A value that somebody edited in the file is applied, the ledger moves to the commit of the file, and the graph differs from that commit until `gse check` finds it.
-- A file of another format, and one with an unknown name or a wrong op, is refused.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. As today | | | |
-| B. Compare the bytes | `gse apply` writes the plan that it read once more, and refuses a file that differs | S | An edit that keeps the form, such as another text between the quotes |
-| C. A digest in the file | An entry with the SHA-256 of everything else in the file | S | An edit that also writes a new digest |
-| D. Compile again | `gse apply --verify` plans the same two commits and compares | S | Manifest code runs beside the password |
-| E. A signature | The job that plans signs, and the job that applies checks | M | A key to keep |
-
-### Recommended
-
-C. It finds an edited value, a missing line and a damaged file, before `gse apply` connects.
-
-### Steps
-
-1. `plan.py`: the digest in `write_plan` and `read_plan`, with a message that says to plan again.
-2. Tests: an edited value, a line that is gone, and a file with other line ends.
 
 ## Imports from the working directory
 

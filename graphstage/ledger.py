@@ -13,7 +13,7 @@ has no `applied_ref`.
 | `release` | The version of graphstage that loaded it |
 | `loads` | How many loads there were |
 | `loading_from`, `loading_to` | The commits that a load leads from and to |
-| `loading_plan` | A digest of its plan |
+| `loading_plan` | The digest of its plan, as in the plan file |
 | `loading_step` | How many of its transactions were stored |
 | `loading_id` | The call that runs the load, until it stops part of the way |
 """

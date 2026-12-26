@@ -208,6 +208,7 @@ New:
 - Dates, times and lists as property values, and mappings that are flattened to properties
 - Errors for a field that no rule reads, and warnings for a file that no manifest takes
 - A list of the labels, types and property names that a plan brings into the graph
+- A digest in the plan file, so that an edited one is refused, and a short form of a large plan
 - Loads in batches and in several transactions, which a later call finishes after an interruption
 - The mark `_staged: true` on relationships, so that other programs can write their own between staged nodes
 - `Compiler`, in place of `materialize`, `compile_delta` and `build_plan`

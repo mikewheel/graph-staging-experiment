@@ -74,9 +74,15 @@ class CreateNode(_WithProps):
 @dataclass(frozen=True)
 class DeleteNode:
     """Deletes one node. The plan has a DeleteEdge for each relationship that
-    the graph holds at it."""
+    the graph holds at it. `labels` are those of the node, and tell a reader of
+    the plan what goes."""
 
     key: Key
+    labels: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        labels = several_names(self.labels, "DeleteNode.labels")
+        object.__setattr__(self, "labels", frozenset(labels))
 
 
 @dataclass(frozen=True, eq=False)
@@ -368,7 +374,7 @@ _ENTRY: dict[str, Check] = {
 }
 _FIELDS: dict[type, dict[str, Check]] = {
     CreateNode: {"key": _key, "labels": _several(_label), "props": _props(KEY_PROP)},
-    DeleteNode: {"key": _key},
+    DeleteNode: {"key": _key, "labels": _several(_text)},  # other programs can have added some of the labels
     SetProps: {"key": _key, "set": _props(KEY_PROP), "unset": _several(_prop_name(KEY_PROP))},
     AddLabel: {"key": _key, "label": _label},
     RemoveLabel: {"key": _key, "label": _label},
@@ -676,7 +682,7 @@ def diff(old: Snapshot, new: Snapshot) -> tuple[StateOp, ...]:
         for edge in sorted(old_edges.keys() - new_edges.keys())
     )
     ops.extend(
-        DeleteNode(key)
+        DeleteNode(key, old_nodes[key].labels)
         for key in sorted(old_nodes.keys() - new_nodes.keys())
     )
 

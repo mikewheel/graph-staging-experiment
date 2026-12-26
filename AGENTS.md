@@ -193,7 +193,7 @@ git commit -q -m "Add the first records"
 grep -v '^  [-+~] (' plan.txt
 ```
 
-`plan.txt` has a line for each node and relationship, which can be thousands. `grep` prints the rest of it. For the example:
+`plan.txt` has a line for each op, which is one change to a node or a relationship, and `grep` prints the rest of it. For more than 1,000 ops it has a short form, which counts the nodes and relationships and lists what is removed. For the example:
 
 ```
 exit status 0
@@ -242,6 +242,21 @@ target: bolt://127.0.0.1:7687, the default database, user neo4j
 Plan: ∅ -> 1a2b3c4
   nodes: 4 created, 0 changed, 0 deleted
   relationships: 3 created, 0 changed, 0 deleted
+New names:
+  label Agency: 1 node(s)
+  label Refuge: 1 node(s)
+  label Region: 1 node(s)
+  label Track: 1 node(s)
+  relationship type HAS_TRACK: 1 relationship(s)
+  relationship type IN_REGION: 1 relationship(s)
+  relationship type MANAGED_BY: 1 relationship(s)
+  property id: 4 node(s)
+  property length_km: 1 node(s)
+  property name: 4 node(s)
+  property opened: 1 node(s)
+  property region: 1 node(s)
+  relationship property role: 1 relationship(s)
+  relationship property since: 1 relationship(s)
 Summary: 7 op(s), 0 pending, 14 new name(s), 0 warning(s), 0 error(s)
 loaded: the graph is at 1a2b3c4
 the graph equals 1a2b3c4: 4 node(s), 3 relationship(s)
@@ -555,14 +570,20 @@ git commit -q -m "Describe the change"
 grep -v '^  [-+~] (' plan.txt
 ```
 
-`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at the deletes with `grep '^  - (' plan.txt` and at the labels that change with `grep '):' plan.txt`. Then:
+`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes:
+
+- `grep -e '^  - (' -e ' unset: ' plan.txt` prints the deleted nodes, relationships and labels, and the changes that remove a property.
+- `grep '):' plan.txt` prints the labels that change.
+- The short form lists the first 50 removals and counts the others, as in `and 370 more: 250 HAS_TRACK, 120 Track`. `grep '"op": "Delete' plan.json` prints every deleted node and relationship.
+
+Then load it:
 
 ```bash
 .venv/bin/gse load
 .venv/bin/gse check; echo "exit status $?"
 ```
 
-`gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository.
+`gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed, and refuses the file when somebody edited it. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository.
 
 | Change in the commit | What to know |
 |---|---|
