@@ -11,7 +11,9 @@ Build it from the repository root:
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 import sys
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -54,11 +56,52 @@ myst_enable_extensions = ["colon_fence", "deflist"]
 myst_heading_anchors = 3
 
 autodoc_member_order = "bysource"
-autodoc_default_options = {
-    "members": True,
-    "undoc-members": True,
-    "show-inheritance": True,
-}
+autodoc_default_options = {"members": True}
+default_role = "literal"  # `name` in a docstring is code, as in a markdown page
+
+
+def leave_out_constants(app, what, name, member, skip, options):
+    """The API reference lists the classes and the functions of a module. A
+    text that stands behind a constant in the code is a comment on what comes
+    next, and autodoc would take it for the description of the constant."""
+    if what == "module" and not (inspect.isclass(member) or inspect.isroutine(member)):
+        return True
+
+    return None
+
+
+def write_tables_as_rst(app, what, name, member, options, lines):
+    """The docstrings hold markdown tables, and autodoc reads
+    reStructuredText."""
+    written = []
+
+    for number, line in enumerate(lines):
+        if not re.match(r" *\|.*\|$", line):
+            written.append(line)
+
+            continue
+
+        if re.match(r"[ |:-]+$", line):
+            continue
+
+        indent = " " * (len(line) - len(line.lstrip()))
+        is_header = number + 1 < len(lines) and re.match(r" *\|[|:-]+$", lines[number + 1])
+
+        if is_header:
+            written += [f"{indent}.. list-table::", f"{indent}   :header-rows: 1", ""]
+
+        cells = line.strip().strip("|").split(" | ")
+
+        for index, cell in enumerate(cells):
+            written.append(f"{indent}   {'  ' if index else '* '}- {cell.strip()}")
+
+    lines[:] = written
+
+
+def setup(app):
+    app.connect("autodoc-skip-member", leave_out_constants)
+    app.connect("autodoc-process-docstring", write_tables_as_rst)
+
 
 """
 The master doc renders at docs/index.html. Sphinx copies docs/_extra/index.html,

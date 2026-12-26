@@ -1,7 +1,7 @@
 # graphstage.\_\_main\_\_
 
-The `gse` command line.
-
 ```{eval-rst}
+.. highlight:: none
+
 .. automodule:: graphstage.__main__
 ```
