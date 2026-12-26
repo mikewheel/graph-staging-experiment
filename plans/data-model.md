@@ -2,7 +2,7 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [Declarations in place of code](#declarations-in-place-of-code) | Three arguments that replace common `project` methods | S to M |
+| [Declarations in place of code](#declarations-in-place-of-code) | Eight small declarations that replace common `project` methods | S to M |
 | [Several nodes from one file](#several-nodes-from-one-file) | A node for each value of a list | M |
 | [Several relationships of one type](#several-relationships-of-one-type) | A name for each relationship, taken from the entry that gives it | L |
 | [Pending references](#pending-references) | Mark those that a plan opens, and let a job fail on them | S |
@@ -12,7 +12,7 @@
 
 ## Declarations in place of code
 
-Three kinds of data need a `project` method.
+Some kinds of data need a `project` method, a script or another shape of the data. `TODO.md` lists them. Three in full:
 
 ### Today
 
@@ -89,13 +89,21 @@ A key one level down has a declaration: `flatten = ("contact",)` with `EdgeRule(
 
 ### Recommended
 
-B, one argument at a time, when a second manifest repeats the same method.
+B, one argument at a time, the ones that also find mistakes first.
 
 | Argument | Rule |
 |---|---|
-| `position_as` | The name of a property that holds the place in the list, from 1. With `props_from` beside it, both apply |
+| `required_fields` | Names of fields. A record without one is a `MISSING_FIELD` error, also when `project` never reads the field |
 | `labels_from` | A mapping from field to a mapping from value to label. A value that the mapping lacks is an error, so a misspelled value gives no label. The labels count as declared ones |
-| A path as the field | `contact.office.agency`, and `visits[].agency` for the field of each entry, as `ignore_fields` writes them |
+| A mapping as the `type` of an `EdgeRule` | Beside `type_from`: from the value in the data to the type. A value that the mapping lacks is an error that lists those it has. The types count as declared ones |
+| `rename` | From the name of a field to the name of its property. It applies before every other rule, so `edges` and `flatten` use the new name. A record that has both names is an error |
+| `position_as` | The name of a property that holds the place in the list, from 1. With `props_from` beside it, both apply |
+| `temporal` | Names of fields whose text is read as a date, a datetime or a time, by the rules for YAML. Text that is none of them is an error |
+| `Folder("refuge")` | A marker without its ending takes `.yaml`, `.yml` and `.json`. A folder that holds two of them is a `MARKER_CONFLICT` |
+| No `layout` in a manifest without an `identity` | The manifest is asked about each record that another manifest takes, whatever its layout |
+| A path as the field | `contact.office.agency`, and `visits[].agency` for the field of each entry, as `ignore_fields` writes them. `flatten = ("gates.*",)` takes the values of each mapping in a mapping |
+| `within_parent=True` | The key is the key of the parent, `/`, and the field. A record without a parent is an error. A move to another parent changes the key |
+| `by="name"` | The reference holds the value of that field in a record of the `target`. A value that no record or several records have is an error |
 
 ### Steps
 
