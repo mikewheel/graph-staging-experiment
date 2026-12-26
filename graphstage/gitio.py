@@ -6,6 +6,7 @@ far as the rules need it. It never reads the working directory.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -65,6 +66,13 @@ def near_file(name: str, known: Iterable[str]) -> str | None:
 def join(folder: str, name: str) -> str:
     """The path of a name in a folder, where "" is the root."""
     return f"{folder}/{name}" if folder else name
+
+
+def repository_of(
+    repo: pygit2.Repository | str | os.PathLike,
+) -> pygit2.Repository:
+    """A repository that is given as one or as a path."""
+    return repo if isinstance(repo, pygit2.Repository) else pygit2.Repository(os.fspath(repo))
 
 
 def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:

@@ -14,6 +14,25 @@ def fixture_repo(tmp_path_factory):
     return build_fixture_repo(tmp_path_factory.mktemp("fixture") / "people-and-teams")
 
 
+@pytest.fixture
+def evaluated(monkeypatch):
+    """The paths of the candidates that compilers evaluate from here on, in
+    order. The second evaluation of one is not counted."""
+    from graphstage.twice import Evaluator
+
+    paths = []
+    facts_of = Evaluator.facts_of
+
+    def noted(self, signature, candidate, parent):
+        paths.append(candidate.path)
+
+        return facts_of(self, signature, candidate, parent)
+
+    monkeypatch.setattr(Evaluator, "facts_of", noted)
+
+    return paths
+
+
 @pytest.fixture(scope="session")
 def neo4j_driver():
     """A driver for the database that the tests may wipe, or a skip."""

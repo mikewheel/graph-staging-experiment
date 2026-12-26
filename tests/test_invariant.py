@@ -2,6 +2,8 @@
 graph of the second.
 
 Random histories check it for each pair of their commits, in both directions.
+A share of the plans is made once more by compilers that use one cache after
+another, and has the same text.
 `GRAPHSTAGE_INVARIANT_ROUNDS` sets the number of histories, and
 `GRAPHSTAGE_INVARIANT_SEED` the seed of the first one.
 """
@@ -18,11 +20,12 @@ from pathlib import Path
 
 import pytest
 
+from graphstage.cache import Cache, CacheFile
 from graphstage.compiler import Compiler
 from graphstage.gitio import TreeView
 from graphstage.model import Snapshot
 from graphstage.ops import CreateEdge, DeleteEdge, SetEdgeProps, StateOp, apply_ops
-from graphstage.plan import read_plan, write_plan
+from graphstage.plan import read_plan, render_plan, write_plan
 from graphstage.show import compare
 from graphstage.step import plan_between
 from tests.support.commits import EDITS, Moment, commit_all, history_of
@@ -34,9 +37,13 @@ FIRST = int(os.environ.get("GRAPHSTAGE_INVARIANT_SEED", "1"))
 COMMITS = 7
 
 
-def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(tmp_path):
+def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(
+    tmp_path,
+    monkeypatch,
+):
     """Every seed is a history of its own. What the histories were made of is
     counted, because a history of commits that do not compile shows nothing."""
+    monkeypatch.setattr(CacheFile, "_give_up", lambda self, exc: pytest.fail(f"the cache gave up: {exc!r}"))
     seen = Counter()
 
     for seed in range(FIRST, FIRST + ROUNDS):
@@ -71,9 +78,11 @@ def check(
 ) -> None:
     """Every pair of the commits. The compiler that makes the plans has seen
     all commits before, and the graphs that they are applied to come from one
-    that has seen nothing."""
+    that has seen nothing. The compilers with the cache find there what those
+    before them have left."""
     repo, commits = commit_all(folder, history)
     compiler = Compiler(repo)
+    cache = Cache(folder / "cache")
     fresh = {
         commit: Compiler(repo).compile(commit)
         for commit in commits
@@ -84,6 +93,7 @@ def check(
         seen.update(moment.edits)
         compiled = compiler.compile(commit)
         assert compiled == fresh[commit], f"{where}: another graph for {commit}"
+        assert Compiler(repo, cache=cache).compile(commit) == fresh[commit], f"{where}: {commit} through the cache"
 
         if not compiled.errors:
             seen["commits that compile"] += 1
@@ -105,6 +115,11 @@ def check(
             for entry in (*plan.warnings, *plan.errors)
         })
         assert read_plan(write_plan(plan)) == plan, f"{where}: the file of {a} -> {b}"
+
+        if seen["pairs"] % 7 == 0:
+            through_the_cache = Compiler(repo, cache=cache).plan(a, b)
+            assert write_plan(through_the_cache) == write_plan(plan), f"{where}: {a} -> {b} through the cache"
+            assert render_plan(through_the_cache) == render_plan(plan), f"{where}: {a} -> {b} through the cache"
 
         if plan.errors:
             assert not plan.ops

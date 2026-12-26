@@ -23,7 +23,7 @@ Summary: 1 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 | `gse plan <from> <to>` | `Compiler.plan` in `compiler.py` | Compiles both commits, prints the plan and writes `plan.json` |
 | `gse apply plan.json` | `apply_plan` in `db.py` | Checks the ledger, and moves the graph and the ledger to the target of the plan |
 | `gse load [<ref>]` | `load` in `load.py` | Compiles, chooses the plan that the database needs, and applies it |
-| `gse check [<ref>]` | `check_graph` in `load.py` | Compares the database with the commit in its ledger |
+| `gse check [<ref>]` | `check_graph` in `load.py` | Compares the database with the commit in its ledger. `--fresh` adds `compare_with_a_new_process` |
 | `gse show <key or path> [<ref>]` | `describe` in `show.py`, and `compare` for `<from>..<to>` | Prints what became of one record, or what changed in it between two commits |
 | `gse ledger`, `gse clear` | `read_ledger` in `ledger.py`, `clear_graph` in `staged.py` | Prints the commit of the database, removes the graph |
 | `import graphstage` | `__init__.py` | The library: `Compiler`, the classes for manifests, plans and ops |
@@ -53,9 +53,11 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 | `gitio.py` | `TreeView`: the folders and files of one commit |
 | `loader.py` | Runs the modules under `manifests/` and collects the classes that they declare. [Shared manifest code](../docs/shared-manifest-code.md) explains its longer half |
 | `rules.py` | Checks what those classes declare, and gives the compiler its `Rules` |
-| `fingerprint.py` | A digest of the rules, by which a load knows that they changed |
+| `fingerprint.py` | A digest of the rules, by which a load and the cache know that they changed |
 | `sources.py` | Walks the tree and finds the data files and folders that are records |
 | `facts.py` | `evaluate`: what one record gives the graph |
+| `twice.py` | Evaluates a record again, to find rules that give two answers |
+| `cache.py` | The facts of records in a file, from one process to the next |
 | `reader.py`, `document.py` | A data file as Python values, and the dict that notes which fields a rule read |
 | `context.py`, `node.py`, `references.py` | `ctx` and `node` of a rule, and references to other nodes |
 
@@ -123,7 +125,25 @@ A folder with a marker is one record, and records in folders below it are relate
 
 ### What is kept between commits
 
-`evaluate` is a pure function of the rules, the files of the candidate, its parent and the answers to the questions that a rule asked about the tree (`ctx.exists`, `ctx.children`, `ctx.path`). `Compiler` keeps the facts of the last two commits under these, so a record that is the same in the next commit is not evaluated again. Its node and the properties of its relationships are the same objects in both graphs, and `diff` passes over them. Step 4 runs in full for every commit.
+`evaluate` is a pure function of the rules, the files of the candidate, its parent and the answers to the questions that a rule asked about the tree (`ctx.exists`, `ctx.children`, `ctx.path`). A record that is the same in the next commit is therefore not evaluated again. Its facts are looked up under these inputs:
+
+| Place | Holds | Lasts |
+|---|---|---|
+| `Compiler` | The facts of the last two commits | As long as the compiler |
+| `Cache`, which the commands use | The facts of the commits that were compiled under the same rules, one sqlite entry for each record | From one command to the next, in `graphstage/` in the git directory |
+
+- The node of such a record and the properties of its relationships are the same objects in both graphs of a compiler, and `diff` passes over them.
+- Step 4 runs in full for every commit.
+- An entry of the cache is JSON, compressed by zlib. `cache.py` turns facts into an entry and back, so a new field of `Facts` goes through `read_entry` as well.
+- The name of a cache file is a digest of the code of graphstage, the version of Python, the installed packages and the id of the rules. A change of any of these starts a new file, so no entry needs a version.
+- A rule that goes through a set asks its questions in another order in each process. The signature of a question therefore covers the earlier questions as well as their answers.
+- The cache raises no error. When a file cannot be used, the compile goes on as without one.
+
+### Rules that give two answers
+
+A rule that reads a clock breaks the claim that `evaluate` is pure, and the cache would keep its first answer. `twice.Evaluator` therefore evaluates a share of the records twice more: once with the same modules, and once with modules that are loaded anew and have not seen the first record. Facts that differ become a `TWO_ANSWERS` of the record.
+
+`gse check --fresh` runs `gse plan --init` in a new process with another `PYTHONHASHSEED` and without the cache, and compares the two plans.
 
 ### Mistakes
 
@@ -176,7 +196,7 @@ A label or a property that another program changes on a staged node is drift: `g
 
 ## Conventions in the code
 
-- A rule is a function of its record: the files, the parent, and what `ctx` answers about the tree. Whatever calls a rule may call it again, or keep its result.
+- A rule is a function of its record: the files, the parent, and what `ctx` answers about the tree. Whatever calls a rule may call it again, or keep its result. A `print` in a rule can therefore print three times or not at all.
 - Values are frozen dataclasses. A module that builds one up in steps has a private class for it, such as `_Together`, `_Walk` and `_Load`.
 - Output is sorted before it is written, so the same two commits give the same plan file, byte for byte.
 - A mistake in a data repository is an entry in a list. An exception is for a call that is refused, and derives from `GraphStageError`. The errors of the driver pass through.
@@ -209,6 +229,8 @@ New:
 - Errors for a field that no rule reads, and warnings for a file that no manifest takes
 - A list of the labels, types and property names that a plan brings into the graph
 - A digest in the plan file, so that an edited one is refused, and a short form of a large plan
+- A cache in the git directory, so that a command evaluates only the records that an earlier one has not seen
+- The error `TWO_ANSWERS` for a rule that reads a clock or counts its calls, and `gse check --fresh`
 - Loads in batches and in several transactions, which a later call finishes after an interruption
 - The mark `_staged: true` on relationships, so that other programs can write their own between staged nodes
 - `Compiler`, in place of `materialize`, `compile_delta` and `build_plan`

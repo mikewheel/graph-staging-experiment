@@ -6,8 +6,8 @@ What graphstage lacks, the ways to build each part, and a recommendation.
 |---|---|
 | [Data model](data-model.md) | Declarations in place of code, several nodes from one file, several relationships of one type, pending references, changed keys |
 | [Operations](operations.md) | A workflow for a data repository, guards for plans, checks, settings, Amazon Neptune |
-| [Scale](scale.md) | A store between two processes, a commit that costs what it changes, several processes |
-| [Trust](trust.md) | Manifest code, rules that give two answers, imports from the working directory |
+| [Scale](scale.md) | A commit that costs what it changes, several processes |
+| [Trust](trust.md) | Manifest code, imports from the working directory |
 
 Each feature has the same parts:
 
@@ -32,11 +32,11 @@ Each feature has the same parts:
 
 | When | Feature | Size |
 |---|---|---|
-| A plan for one changed record takes longer than somebody wants to wait, from about 30,000 records | [The store](scale.md#the-store), then [the move](scale.md#the-move) | M, L |
+| A plan for one changed record takes longer than somebody wants to wait, from about 100,000 records | [The move](scale.md#the-move) | L |
 | Several manifests repeat the same `project` method | [Declarations in place of code](data-model.md#declarations-in-place-of-code) | S to M |
 | Loads run in a job | [A workflow for a data repository](operations.md#a-workflow-for-a-data-repository), [plans that go back or delete much](operations.md#plans-that-go-back-or-delete-much), [a time limit for a transaction](operations.md#a-time-limit-for-a-transaction) | S each |
 | References wait for records that come later | [Pending references](data-model.md#pending-references) | S |
-| Somebody else writes manifests | [Manifest code](trust.md#manifest-code), [rules that give two answers](trust.md#rules-that-give-two-answers) | S to M |
+| Somebody else writes manifests | [Manifest code](trust.md#manifest-code) | S to M |
 | Tags or other plain values become nodes | [Several nodes from one file](data-model.md#several-nodes-from-one-file) | M |
 | Ids change, and other programs have relationships on the nodes | [Changing a key](data-model.md#changing-a-key) | M to L |
 | Two nodes are related twice in the same way | [Several relationships of one type](data-model.md#several-relationships-of-one-type) | L |

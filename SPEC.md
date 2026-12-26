@@ -389,9 +389,33 @@ from refuge_rules import Record
 
 The name lasts while the manifests of the commit load, so the import stands at the top of a module.
 
-A rule has to give the same answer for the same commit on every machine and every day: no clock, no network, no random number, no file of its own, no state between calls. graphstage does not check this.
-
 Manifests run in the process that compiles, with its privileges and without a sandbox. They can read its files and its environment, a database password included. Compile only repositories that you trust. `gse apply` runs no manifest, so the machine with the password can be another one than the machine that runs `gse plan`.
+
+### Rules that give two answers
+
+A rule has to give the same answer for the same commit on every machine and every day: no clock, no network, no random number, no file of its own, no state between calls.
+
+```python
+def project(self, ctx, node):
+    super().project(ctx, node)
+    node.set("read_at", time.time(), at="read_at")
+```
+
+```
+x TWO_ANSWERS refuges/quillbrook.yaml: two runs of its rules give the property read_at as 1798272000.25 and 1798272000.5; a rule takes its answer from the commit alone, without a clock, a random number or what it kept from another call
+    rule: manifests/refuges.py:12
+```
+
+A compile runs the rules of a record twice more, on the files that it has read, and compares the results:
+
+| Run | Finds |
+|---|---|
+| With the same modules | A clock, a random number, a counter, a set of the records that a rule has seen |
+| With the modules loaded anew | A value from the time of loading, such as `STARTED = time.time()`, and what a rule keeps from the first record |
+
+- The first 200 records that a compile evaluates of each kind run again, and one in eight of the others. A mistake in a few records of a larger graph can pass.
+- A module that cannot run twice in one process is a `MANIFEST_LOAD_ERROR`.
+- An answer that stays the same during a process passes: the date of today, a setting of the environment, the order of a set. `gse check --fresh` compares with a new process, and finds the last one. A set of two elements can have the same order in both by chance.
 
 ## 4. Compiling a commit
 
@@ -433,6 +457,29 @@ Every plan lists the references that wait in its target commit. The commit that 
 A data file that no manifest takes and no pattern of `ignore_paths` covers is not loaded. It gives an `UNCLAIMED_FILE` warning, one for each folder, with a hint such as a marker whose name is close to that of the file. The warning also names submodules, and links to a folder or out of the repository, because data files can lie there. The pattern `"vendor/**"` covers such a `vendor`.
 
 Under `Unused`, a plan lists the rules, the fields of `props_from`, the patterns and the files of a layout that applied to nothing. A `Part` with `optional=True` is left out. When the commit has errors, the list holds only what cannot follow from them.
+
+### The cache
+
+```
+.git/graphstage/facts-5b0d4c71e2a9f830.sqlite
+```
+
+A command that compiles keeps there what each record gave, and the next one evaluates only the records that differ.
+
+| Part | Behaviour |
+|---|---|
+| What an entry depends on | The files of the record, the key and the labels of the record around it, the answers of `ctx` about the tree, the rules, the release of graphstage, the version of Python and the installed packages with their versions |
+| Other rules, another release or version | Have a file of their own. The folder keeps the four files that were used last |
+| Size | About 700 bytes for a record of a few fields. A file with many more entries than its commit needs is written anew |
+| Records with an error | Are left out, and evaluated by each command |
+| Several commands at once | Share the file |
+| A file that is locked or damaged | Costs the time that it would have saved. A damaged one is made again, and one that fills the disk is deleted |
+| A folder that cannot be written | Is read, and gets no new entries |
+| A linked worktree | Uses the folder of its main repository |
+
+The folder can be deleted at any time. It holds values of the data files, as the git objects beside it do. A plan says what the folder says, so a job takes the cache only from jobs that may change the graph.
+
+`--no-cache` neither reads nor writes it. A new version of any installed package starts a new file, and so does an edit of a package that an `import` statement of a manifest names. The cache does not see an edit of a package that this one imports in turn, such as one installed with `pip install -e`: use `--no-cache` after it, or delete the folder.
 
 ### One mistake, one entry
 
@@ -680,7 +727,16 @@ the graph differs from 991866a in 2 place(s):
 `gse plan --from-graph 991866a` and `gse apply plan.json` bring the graph back to 991866a
 ```
 
-It also names staged nodes without a key or with that of another node, and relationships with `_staged: true` that are there twice or have an end outside the graph.
+With `--fresh`, the command also compiles the commit in a new process, without the cache and with another order for the elements of a set. A difference between the two graphs comes from a rule that gives two answers:
+
+```
+the graph equals 991866a: 3 node(s), 2 relationship(s)
+the rules give two answers for 991866a, with 1 difference(s) between this process and a new one:
+  (refuge-quillbrook) birds: ["ibis", "heron"] in this process, ["heron", "ibis"] in a new one
+a rule takes its answer from the commit alone: `sorted(...)` gives a set one order, and a clock, the environment and other files have no place in it
+```
+
+`gse check` also names staged nodes without a key or with that of another node, and relationships with `_staged: true` that are there twice or have an end outside the graph.
 
 ### A plan from the graph
 
@@ -717,12 +773,14 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
 | `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
 | `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
+| `--no-cache` | `plan`, `load`, `check`, `show`: evaluate every record, without [the cache](#the-cache) |
+| `--fresh` | `check`: compare with a new process as well, to find [rules that give two answers](#rules-that-give-two-answers) |
 | `--limit N` | `check`: how many differences to print, by default 50 |
 
 | Exit status | Meaning |
 |---|---|
 | 0 | Success. For `check`, the graph equals its commit |
-| 1 | `check`: the graph differs |
+| 1 | `check`: the graph differs, or `--fresh` found a difference |
 | 2 | A failure, a plan with errors, or a wrong argument |
 | 3 | `load`: a guard refused. `ledger`: a load has not ended |
 | 130 | Ctrl-C. `apply`, `load` and `clear` stop between two statements and roll back the open transaction. A second Ctrl-C quits at once |
@@ -787,13 +845,14 @@ with connect(resolve_settings()) as driver:
 
 | Name | Does |
 |---|---|
+| `Compiler(repo, cache=None)` | Compiles commits of a repository. With `cache=Cache.of(repo)` it shares the cache of the commands, and with `cache=Cache(folder)` it has one of its own, which a job can carry from run to run |
 | `Compiler.compile(ref)` | Returns a `Compiled` with `graph`, `sources`, `pending`, `errors`, `warnings` and `unused`. Raises `RulesError` when the manifests do not load |
 | `Compiler.plan(from_ref, to_ref)` | Returns a `Plan`. `None` for `from_ref` plans from nothing |
 | `write_plan`, `read_plan`, `render_plan` | The text of a plan file, the plan of such a text, and the printed form, which `short=True` makes short |
 | `diff(old, new)`, `apply_ops(graph, ops)` | The ops between two graphs, and the graph after them |
 | `read_document(data, suffix)` | The values of a data file |
 | `graphstage.db` | `connect`, `resolve_settings`, `apply_plan`, `read_ledger`, `read_graph`, `clear_graph` |
-| `graphstage.load` | `load`, `check_graph`, `plan_from_graph` |
+| `graphstage.load` | `load`, `check_graph`, `plan_from_graph`, `compare_with_a_new_process` |
 
 - A compiler keeps what it has read, so later calls evaluate only the records that differ.
 - The mistakes of a commit are data: `Compiled.errors` and `Plan.errors`. A refused call raises a `GraphStageError`.
@@ -830,6 +889,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
 | `SEVERAL_KINDS` | Warning | Several manifests with an `identity` take one record, as when `refuges/quillbrook/tracks/heron-walk.yaml` is a refuge and a track | Narrow a `matches`, or set `identity = None` on the manifest that only adds a label |
+| `TWO_ANSWERS` | Error | The rules of a record give another result when they run again | Take the answer from `ctx` alone, without a clock, a random number or a variable that calls share |
 | `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, the `layout` or `matches`, or list it in `ignore_paths` |
 | `UNLISTED_LABEL` | Error | `node.label` gives a label that no manifest declares and `node_labels` leaves out | Correct or list it |
 | `UNLISTED_TYPE` | Error | A type from the data is not in `relationship_types` | Correct or list it |
@@ -845,7 +905,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | Relationships | One of a type between two nodes in each direction |
 | Records | One data file or one folder gives one node. The entries of a list give relationships and no nodes |
 | Keys | A change of the rules alone cannot give existing records other keys |
-| Memory | A compile evaluates every record of a commit and holds its graph in memory |
+| Memory | A compile holds the graph of a commit in memory |
 | Git | The commits have to be complete on disk. A partial clone (`--filter`) lacks files |
 | Constraints of your own | A plan creates before it deletes. A unique `name` can refuse a node that takes over the name of one that the same plan deletes |
 | Large loads | A load in several transactions is visible while it runs |

@@ -371,7 +371,7 @@ def test_the_procedure_leads_to_a_graph_that_equals_the_commit(db, folder):
     assert "set: role" in (folder / "plan.txt").read_text(encoding="utf-8")
     assert follow(load.text, folder).endswith(": 4 node(s), 3 relationship(s)\nexit status 0\n")
     assert follow("git status --short", folder) == ""
-    assert follow(".venv/bin/gse check HEAD; echo $?", folder).endswith("\n0\n")
+    assert follow(".venv/bin/gse check HEAD --fresh; echo $?", folder).endswith("\n0\n")
 
 
 @pytest.mark.neo4j

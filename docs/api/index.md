@@ -23,6 +23,7 @@ What a program that uses graphstage calls.
 |---|---|
 | [`__main__`](cli.md) | The `gse` command |
 | [`compiler`](compiler.md) | `Compiler`: a commit to its graph, and two commits to a plan |
+| [`cache`](cache.md) | `Cache`: what the records of a commit gave, for the next process |
 | [`load`](load.md) | `load`, `check_graph` and `plan_from_graph`: keeping a database at a commit |
 | [`db`](db.md) | `apply_plan`: a plan to the database, by a process that runs no manifest |
 | [`plan`](plan.md) | `Plan`, its file and its printed form |
@@ -56,6 +57,7 @@ In the order in which a commit passes through them.
 | [`document`](document.md) | The record as rules read it |
 | [`facts`](facts.md) | What one record gives the graph |
 | [`references`](references.md) | From a record to other nodes |
+| [`twice`](twice.md) | Finding rules that give two answers |
 | [`step`](step.md) | The plan between two compiled commits, and its checks |
 | [`mistakes`](mistakes.md) | One entry for a mistake that many records have |
 | [`order`](order.md) | The order of the ops |
@@ -82,6 +84,7 @@ In the order in which a load reaches them.
 
 cli
 compiler
+cache
 load
 db
 plan
@@ -101,6 +104,7 @@ reader
 document
 facts
 references
+twice
 step
 mistakes
 order

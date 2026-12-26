@@ -7,8 +7,9 @@ other nodes, and its problems.
 
 `evaluate` is a pure function, so facts can be kept and used again. They depend
 on what `signature` digests and on the answers to the questions in
-`Facts.asked`. Facts name files inside the source, so they stay true when a
-folder moves, unless a rule looked at the path.
+`Facts.asked`, which `signature_after` adds to it. Facts name files inside the
+source, so they stay true when a folder moves, unless a rule looked at the
+path.
 """
 
 from __future__ import annotations
@@ -84,10 +85,12 @@ def evaluate(
     candidate: Candidate,
     parent: Parent | None,
     tree: TreeView,
+    contents: dict[str, dict] | None = None,
 ) -> Facts:
     """The facts of a candidate. `parent` is the node of the nearest folder
-    around it that is a record."""
-    return _Evaluation(rules, candidate, parent, tree).facts()
+    around it that is a record. `contents` is that of `Reading`: a second
+    evaluation that is given the same dict reads no file again."""
+    return _Evaluation(rules, candidate, parent, tree, contents).facts()
 
 
 # --- when facts can be used again ---------------------------------------------
@@ -149,6 +152,21 @@ def signature(
         parent and (parent.key, parent.labels, parent.is_sound),
     ]
 
+    return _digest(inputs)
+
+
+def signature_after(
+    known: str,
+    question: tuple[str, str],
+    reply: object,
+) -> str:
+    """The signature of a candidate whose rules have had the answer to one more
+    question. The question is part of it: a rule that goes through a set asks
+    in another order in each process."""
+    return _digest([known, question, reply])
+
+
+def _digest(inputs: list) -> str:
     return hashlib.blake2b(json.dumps(inputs).encode(), digest_size=16).hexdigest()
 
 
@@ -285,11 +303,12 @@ class _Evaluation:
         candidate: Candidate,
         parent: Parent | None,
         tree: TreeView,
+        contents: dict[str, dict] | None,
     ):
         self.rules = rules
         self.candidate = candidate
         self.parent = parent
-        self.reading = Reading(candidate, parent, tree)
+        self.reading = Reading(candidate, parent, tree, contents)
         self.findings = Findings(rules)
         self.used: set[str] = set()
         self.tested: dict[str, str] = {}

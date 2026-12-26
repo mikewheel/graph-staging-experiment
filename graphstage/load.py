@@ -3,6 +3,8 @@
 `load` brings the graph to a commit from wherever it is. `check_graph`
 compares the graph with the commit that it is at, `plan_from_graph` plans from
 what the database holds, and `clear_graph` removes the graph.
+`compare_with_a_new_process` asks no database: it looks for rules that give a
+commit two graphs.
 
 `load` and `check_graph` compile in the process that connects. A process that
 is to run no manifest applies a plan file with `apply_plan` of
@@ -11,14 +13,20 @@ is to run no manifest applies a plan file with `apply_plan` of
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .compiler import Compiled, Compiler
 from .db import Applied, Progress, apply_plan
 from .errors import (
     ApplyError,
     ForeignRelationships,
+    GraphStageError,
     LedgerError,
     LoadRefused,
     MissingObjectError,
@@ -39,14 +47,15 @@ from .ops import (
     RemoveLabel,
     SetEdgeProps,
     SetProps,
+    apply_ops,
     diff,
 )
-from .plan import Plan
-from .show import written, written_apart
+from .plan import Plan, read_plan, write_plan
 from .staged import Cleared, StagedGraph, clear_graph, read_graph
 from .step import plan_between
 from .text import arrow, visible
 from .transactions import Stopped, stop_if_asked
+from .values import written_apart
 
 __all__ = [
     "Checked",
@@ -54,6 +63,7 @@ __all__ = [
     "Loaded",
     "check_graph",
     "clear_graph",
+    "compare_with_a_new_process",
     "load",
     "plan_from_graph",
 ]
@@ -297,7 +307,7 @@ class _Load:
         unended = self.start(loading.target) if loading else None
         lost = tuple(
             line
-            for line, is_held in _differences(staged, self.goal.graph)
+            for line, is_held in _held_and_wanted(staged, self.goal.graph)
             if is_held
         )
 
@@ -472,7 +482,7 @@ def check_graph(
 
     lines = [
         line
-        for line, _ in _differences(staged, commit.graph)
+        for line, _ in _held_and_wanted(staged, commit.graph)
     ]
 
     return Checked(
@@ -486,51 +496,128 @@ def check_graph(
     )
 
 
-_HERE, _THERE = "in the database alone", "in the commit alone"
-
-
-def _differences(
+def _held_and_wanted(
     staged: StagedGraph,
     wanted: Snapshot,
 ) -> Iterator[tuple[str, bool]]:
-    """A line for each node, relationship, label and property that differs, and
+    """A line for each difference between the database and a commit, and
     whether the database holds something there."""
-    found = staged.graph
-
-    for op in diff(found, wanted):
-        match op:
-            case CreateNode():
-                yield f"({visible(op.key)}): {_THERE}", False
-            case DeleteNode():
-                yield f"({visible(op.key)}): {_HERE}", True
-            case AddLabel():
-                yield f"({visible(op.key)}) label {visible(op.label)}: {_THERE}", False
-            case RemoveLabel():
-                yield f"({visible(op.key)}) label {visible(op.label)}: {_HERE}", True
-            case SetProps():
-                name = f"({visible(op.key)})"
-                yield from _changed(name, found.nodes[op.key].props, op)
-            case CreateEdge():
-                yield f"{arrow(op.src, op.type, op.dst)}: {_THERE}", False
-            case DeleteEdge():
-                yield f"{arrow(op.src, op.type, op.dst)}: {_HERE}", True
-            case SetEdgeProps():
-                edge = (op.src, op.type, op.dst)
-                yield from _changed(arrow(*edge), found.edges[edge], op)
+    yield from _differences(staged.graph, wanted, "in the database", "in the commit")
 
     for _, line in staged.strays:
         yield line, True
+
+
+def _differences(
+    found: Snapshot,
+    wanted: Snapshot,
+    here: str,
+    there: str,
+) -> Iterator[tuple[str, bool]]:
+    """A line for each node, relationship, label and property that differs
+    between two graphs, and whether the first one holds something there."""
+    for op in diff(found, wanted):
+        match op:
+            case CreateNode():
+                yield f"({visible(op.key)}): {there} alone", False
+            case DeleteNode():
+                yield f"({visible(op.key)}): {here} alone", True
+            case AddLabel():
+                yield f"({visible(op.key)}) label {visible(op.label)}: {there} alone", False
+            case RemoveLabel():
+                yield f"({visible(op.key)}) label {visible(op.label)}: {here} alone", True
+            case SetProps():
+                name = f"({visible(op.key)})"
+                yield from _changed(name, found.nodes[op.key].props, op, here, there)
+            case CreateEdge():
+                yield f"{arrow(op.src, op.type, op.dst)}: {there} alone", False
+            case DeleteEdge():
+                yield f"{arrow(op.src, op.type, op.dst)}: {here} alone", True
+            case SetEdgeProps():
+                edge = (op.src, op.type, op.dst)
+                yield from _changed(arrow(*edge), found.edges[edge], op, here, there)
 
 
 def _changed(
     name: str,
     props: Mapping[str, object],
     op: SetProps | SetEdgeProps,
+    here: str,
+    there: str,
 ) -> Iterator[tuple[str, bool]]:
-    for prop, value in op.set.items():
-        here, there = written_apart(props[prop], value) if prop in props else ("nothing", written(value))
+    for prop, value in (op.set | dict.fromkeys(op.unset)).items():
+        one, other = written_apart(props.get(prop), value)
 
-        yield f"{name} {visible(prop)}: {here} in the database, {there} in the commit", prop in props
+        yield f"{name} {visible(prop)}: {one} {here}, {other} {there}", prop in props
 
-    for prop in op.unset:
-        yield f"{name} {visible(prop)}: {written(props[prop])} in the database, nothing in the commit", True
+
+# --- a second process ---------------------------------------------------------
+
+
+def compare_with_a_new_process(
+    compiler: Compiler,
+    commit: str,
+) -> tuple[str, ...]:
+    """Compile a commit once more in a new process, and return a line for each
+    difference: a rule that gives two answers for it.
+
+    The new process has another order for the elements of a set, holds nothing
+    that a module or a package kept, and reads no cache."""
+    plan = compiler.plan(None, commit)
+    written_there = _planned_in_a_new_process(compiler, commit)
+
+    if written_there == write_plan(plan):
+        return ()
+
+    other = read_plan(written_there)
+    here, there = "in this process", "in a new one"
+    entries, theirs = (plan.errors + plan.warnings), (other.errors + other.warnings)
+    lines = [
+        f"{where} alone: {entry.code} {visible(entry.subject)}: {visible(entry.detail)}"
+        for where, listed, others in ((here, entries, theirs), (there, theirs, entries))
+        for entry in listed
+        if entry not in others
+    ]
+
+    if not plan.errors and not other.errors:
+        graphs = (
+            apply_ops(Snapshot(), each.ops)
+            for each in (plan, other)
+        )
+        lines = [
+            *(
+                line
+                for line, _ in _differences(*graphs, here, there)
+            ),
+            *lines,
+        ]
+
+    return tuple(lines) or ("the references that wait for a node, or the unused rules, differ",)
+
+
+def _planned_in_a_new_process(compiler: Compiler, commit: str) -> str:
+    """The plan file of a first load."""
+    repo = compiler.repo
+
+    with TemporaryDirectory() as folder:
+        file = Path(folder, "plan.json")
+        run = subprocess.run(
+            [
+                *(sys.executable, "-P", "-m", "graphstage", "plan", "--init", commit, "--no-cache"),
+                *("--repo", repo.workdir or repo.path, "--out", str(file)),
+            ],
+            env={
+                **os.environ,
+                "PYTHONHASHSEED": "2" if os.environ.get("PYTHONHASHSEED") == "1" else "1",
+                "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+        if not file.exists():
+            said = run.stderr.decode("utf-8", "replace").strip()
+
+            raise GraphStageError(f"the new process gave no plan of {commit[:7]}: {said}")
+
+        return file.read_text(encoding="utf-8")

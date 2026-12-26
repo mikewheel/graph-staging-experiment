@@ -3,10 +3,8 @@ text for a person: `gse show`."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from os.path import commonprefix
 
 from .compiler import Compiled, mistakes_of
 from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name, join
@@ -16,42 +14,11 @@ from .ops import CompileError, CompileWarning, SetEdgeProps, SetProps, StateOp, 
 from .plan import describe_entry
 from .sources import Source
 from .step import Step, content_of, plan_between
-from .text import LONGEST, cut, near, printable, visible
-from .values import Value
+from .text import near, printable, visible
+from .values import Value, written, written_apart
 
 _WIDEST = 60  # a longer text does not move the column of the origins
 _SUGGESTED = 3
-
-
-def written(value: object) -> str:
-    """A property value on one line, cut to a readable length. Text stands in
-    quotes, so that `"12"`, `12` and `12.0` look different."""
-    return cut(_written(value))
-
-
-def written_apart(one: object, other: object) -> tuple[str, str]:
-    """Two values that differ, as `written` gives them. Two long ones that begin
-    alike start shortly before their first difference."""
-    texts = _written(one), _written(other)
-    same = len(commonprefix(texts))
-
-    if same > LONGEST // 2 and max(map(len, texts)) > LONGEST:
-        texts = tuple(
-            f"...{text[same - LONGEST // 4:]}"
-            for text in texts
-        )
-
-    return cut(texts[0]), cut(texts[1])
-
-
-def _written(value: object) -> str:
-    if isinstance(value, list):
-        return f"[{', '.join(map(_written, value))}]"
-
-    if isinstance(value, (str, bool)):
-        return visible(json.dumps(value, ensure_ascii=False))
-
-    return value.isoformat() if hasattr(value, "isoformat") else visible(repr(value))
 
 
 # --- the records with a key or a path -----------------------------------------

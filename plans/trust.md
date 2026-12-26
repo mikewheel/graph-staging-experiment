@@ -3,7 +3,6 @@
 | Feature | Recommended | Size |
 |---|---|---|
 | [Manifest code](#manifest-code) | A time limit for a compile that nobody watches, and the rules of a reviewed commit for a branch that nobody read | M, S |
-| [Rules that give two answers](#rules-that-give-two-answers) | A second evaluation of each record, and a check in a new process | S to M |
 | [Imports from the working directory](#imports-from-the-working-directory) | Look at what a module loaded, besides its `import` statements | S |
 
 ## Manifest code
@@ -55,40 +54,6 @@ A, then C and B when a job compiles branches that nobody has read. E for a repos
 3. A module that compiles in a child and returns the plan as text. `gse plan --timeout`.
 4. Tests: a branch with an edited manifest gives the graph of the reviewed rules, and a loop without an end becomes an error.
 
-## Rules that give two answers
-
-### Today
-
-```python
-import time
-
-
-def project(self, ctx, node):
-    super().project(ctx, node)
-    node.set("read_at", time.time(), at="read_at")
-```
-
-This compiles without a message. Two plans of the same commits differ, and `gse check` reports a difference on every node, because a compile relies on the same answer for the same commit. A clock, the network, a random number, a file, the order of a set and state between calls all break it.
-
-### Options
-
-| Option | What changes | Size | Finds | Leaves open |
-|---|---|---|---|---|
-| A. As today | The guide names what a rule must not use | | | |
-| B. A second evaluation | Each record that is evaluated goes through its rules twice, the second time under a second load of the modules. About 14% more time for a compile from nothing | M | Clocks, random numbers, state kept in a module | An answer that stays the same for a day |
-| C. A new process | `gse check --fresh` compiles again in a new process with another seed for hashes | S | The order of a set, state kept in a package, values of the environment | What is the same in both processes |
-| D. A test with two clocks | A helper for the tests of a repository, which compiles a commit under two dates | S | A date | A file, the network |
-| E. A list of forbidden imports | `time`, `random`, `socket` and others in `manifests/` are an error | S | The usual accident | `datetime.now()`, and fair uses of the same modules |
-
-### Recommended
-
-B and C. The error of B names the record, the rule and the two values.
-
-### Steps
-
-1. `facts.py`, `compiler.py`: the second evaluation, with an error `TWO_ANSWERS`.
-2. `load.py`, `__main__.py`: `--fresh`.
-3. Tests: a counter in a module, a clock, and the order of a set across two processes.
 
 ## Imports from the working directory
 
