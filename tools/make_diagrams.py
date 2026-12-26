@@ -527,13 +527,14 @@ def overview() -> Diagram:
         "overview",
         980,
         340,
-        "gse plan compiles the difference between two commits of a data repository into "
-        "plan.json, and gse apply runs that plan against Neo4j in one transaction.",
+        "gse plan compiles the change between two commits of a data repository into plan.json, "
+        "gse apply writes that plan to Neo4j, and gse load does both in one call. A ledger in "
+        "the database holds the commit that the graph is at.",
     )
 
     d.zone(20, 20, 250, 300, "Your data repository", tone="repo", icon="git")
-    d.tile(85, 64, "yaml", "Data files", ("one file,", "one node"))
-    d.tile(205, 64, "python", "Manifests", ("labels, keys,", "edges"))
+    d.tile(85, 64, "yaml", "Data files", ("a file or a folder", "is one node"))
+    d.tile(205, 64, "python", "Manifests", ("the rules for", "the graph"))
     d.box(40, 208, 210, 94, stroke="#f3c9a5")
     d.small(145, 230, "git history")
     d.line([(64, 256), (226, 256)])
@@ -545,28 +546,34 @@ def overview() -> Diagram:
     d.zone(290, 20, 420, 300, "graphstage", tone="tool", icon="terminal")
     d.tile(
         365,
-        110,
+        64,
         "square-terminal",
         "gse plan",
-        ("compiles what", "changed"),
+        ("compiles", "the change"),
         mono=True,
         color=INK,
     )
-    d.tile(500, 110, "json", "plan.json", ("operations", "and Cypher"), mono=True)
-    d.tile(635, 110, "square-terminal", "gse apply", ("one", "transaction"), mono=True, color=INK)
-    d.arrow([(270, 132), (334, 132)], label="git diff", label_at=(302, 122))
-    d.arrow([(398, 132), (468, 132)])
-    d.arrow([(532, 132), (602, 132)])
+    d.tile(500, 64, "json", "plan.json", ("what to create,", "change and delete"), mono=True)
+    d.tile(635, 64, "square-terminal", "gse apply", ("writes", "the plan"), mono=True, color=INK)
+    d.arrow([(270, 86), (334, 86)])
+    d.arrow([(398, 86), (468, 86)])
+    d.arrow([(532, 86), (602, 86)])
+    d.arrow([(668, 86), (728, 86)])
+    d.tile(
+        500,
+        204,
+        "square-terminal",
+        "gse load",
+        ("plans and writes", "in one call"),
+        mono=True,
+        color=INK,
+    )
+    d.arrow([(270, 226), (468, 226)])
+    d.arrow([(532, 226), (728, 226)])
 
     d.zone(730, 20, 230, 300, "Graph database", tone="graph", icon="neo4j")
-    d.tile(865, 62, "neo4j", "Neo4j", ("nodes, edges,", "properties"))
-    d.tile(865, 200, "bookmark-check", "Ledger", ("the commit the", "graph is at"), color=INK)
-    d.arrow([(668, 124), (752, 124), (752, 84), (832, 84)], label="Cypher", label_at=(792, 76))
-    d.arrow(
-        [(668, 140), (752, 140), (752, 222), (832, 222)],
-        label="check, then move",
-        label_at=(792, 244),
-    )
+    d.tile(845, 64, "neo4j", "Neo4j", ("nodes, relationships,", "properties"))
+    d.tile(845, 204, "bookmark-check", "Ledger", ("the commit that", "the graph is at"), color=INK)
 
     return d
 
@@ -575,12 +582,12 @@ def files_to_graph() -> Diagram:
     d = Diagram(
         "files-to-graph",
         980,
-        546,
+        534,
         "Two YAML files and the two manifests that match them compile to a Person node "
-        "and a Team node joined by a MEMBER_OF edge.",
+        "and a Team node joined by a MEMBER_OF relationship.",
     )
 
-    d.zone(20, 20, 690, 506, "In the repository", tone="repo", icon="git")
+    d.zone(20, 20, 690, 494, "In the repository", tone="repo", icon="git")
     d.file_card(
         40,
         60,
@@ -590,19 +597,29 @@ def files_to_graph() -> Diagram:
         [
             ("id: alice", KEY_BLUE),
             "name: Alice Nguyen",
-            "email: alice@acme.example",
             ("team: analytics", EDGE_ORANGE),
         ],
     )
     d.file_card(
         40,
-        200,
+        181,
         270,
         "teams/analytics.yaml",
         "yaml",
         [
             ("id: analytics", KEY_BLUE),
             "name: Analytics",
+        ],
+    )
+    d.file_card(
+        40,
+        285,
+        270,
+        "manifests/graph.py",
+        "python",
+        [
+            "class Graph(GraphRules):",
+            '    """The rules of the graph."""',
         ],
     )
     d.file_card(
@@ -617,8 +634,7 @@ def files_to_graph() -> Diagram:
             ('    identity = FieldIdentity("id")', KEY_BLUE),
             ("    edges = [", EDGE_ORANGE),
             ("        EdgeRule(", EDGE_ORANGE),
-            ('            field="team",', EDGE_ORANGE),
-            ('            type="MEMBER_OF",', EDGE_ORANGE),
+            ('            "team", "MEMBER_OF",', EDGE_ORANGE),
             ('            target="teams",', EDGE_ORANGE),
             ("        ),", EDGE_ORANGE),
             ("    ]", EDGE_ORANGE),
@@ -629,7 +645,7 @@ def files_to_graph() -> Diagram:
     )
     d.file_card(
         330,
-        350,
+        334,
         360,
         "manifests/teams.py",
         "python",
@@ -644,24 +660,19 @@ def files_to_graph() -> Diagram:
     )
 
     legend = (
-        (LABEL_PURPLE, "label", "from each manifest that"),
-        (LABEL_PURPLE, "", "matches the file"),
-        (KEY_BLUE, "key", "from the field the"),
-        (KEY_BLUE, "", "manifest names"),
-        (EDGE_ORANGE, "edge", "from a field that holds"),
-        (EDGE_ORANGE, "", "another node's key"),
+        (LABEL_PURPLE, "label", "of each manifest that", "takes the file"),
+        (KEY_BLUE, "key", "from the field that the", "manifest names"),
+        (EDGE_ORANGE, "type", "of a relationship, for the", "field that the rule names"),
     )
 
-    for index, (color, term, meaning) in enumerate(legend):
-        y = 356 + 20 * index + 8 * (index // 2)
+    for index, (color, term, first, second) in enumerate(legend):
+        y = 404 + 38 * index
+        d.dot(52, y - 4, radius=5, fill=color, stroke=color)
+        d.small(66, y, term, color=color, weight=600, anchor="start")
+        d.small(112, y, first, anchor="start")
+        d.small(112, y + 16, second, anchor="start")
 
-        if term:
-            d.dot(52, y - 4, radius=5, fill=color, stroke=color)
-            d.small(66, y, term, color=color, weight=600, anchor="start")
-
-        d.small(112, y, meaning, anchor="start")
-
-    d.zone(770, 20, 190, 506, "In the graph", tone="graph", icon="neo4j")
+    d.zone(770, 20, 190, 494, "In the graph", tone="graph", icon="neo4j")
     d.node(838, 170, "alice", ":Person")
     d.node(838, 376, "analytics", ":Team", radius=40)
     d.arrow([(838, 206), (838, 334)], color=EDGE_ORANGE)
@@ -675,110 +686,177 @@ def pipeline() -> Diagram:
     d = Diagram(
         "pipeline",
         980,
-        494,
-        "gse plan passes through __main__, gitio, loader, compile, order, emit and plan to "
-        "write plan.json; gse apply reads it with plan and runs it through db against Neo4j.",
+        506,
+        "gse plan passes through __main__, compiler, loader, sources, facts, step and plan to "
+        "write plan.json. gse apply reads it with plan and runs it through db and statements "
+        "against Neo4j. gse load runs both from load.py.",
     )
 
     d.zone(20, 20, 940, 176, "gse plan <from> <to>", tone="tool", icon="terminal", mono=True)
+    d.box(296, 56, 402, 130, dashed=True)
+    d.small(686, 48, "once for each of the two commits", anchor="end")
     plan_row = [
         (88, "square-terminal", "__main__.py", ("parses the", "command"), INK),
-        (222, "git", "gitio.py", ("commits, trees,", "the diff"), MUTED),
-        (356, "python", "loader.py", ("runs manifests", "from the commit"), MUTED),
-        (490, "cog", "compile.py", ("files to nodes,", "edges and ops"), INK),
-        (624, "list-ordered", "order.py", ("five fixed", "phases"), INK),
-        (758, "braces", "emit.py", ("ops to", "openCypher"), INK),
+        (222, "cog", "compiler.py", ("compiles both", "commits"), INK),
+        (356, "python", "loader.py", ("runs the", "manifests"), MUTED),
+        (498, "folder-tree", "sources.py", ("finds files", "and folders"), INK),
+        (636, "file-text", "facts.py", ("what each one", "gives the graph"), INK),
+        (768, "git-compare", "step.py", ("compares the", "two graphs"), INK),
         (892, "json", "plan.py", ("writes", "plan.json"), MUTED),
     ]
 
     for cx, icon, label, notes, color in plan_row:
-        d.tile(cx, 62, icon, label, notes, mono=True, color=color)
+        d.tile(cx, 66, icon, label, notes, mono=True, color=color)
 
     for (cx, *_), (next_cx, *_) in zip(plan_row, plan_row[1:]):
-        d.arrow([(cx + 34, 84), (next_cx - 34, 84)])
+        d.arrow([(cx + 34, 88), (next_cx - 34, 88)])
 
     d.zone(20, 216, 620, 176, "gse apply plan.json", tone="graph", icon="terminal", mono=True)
     apply_row = [
         (88, "square-terminal", "__main__.py", ("parses the", "command"), INK),
-        (222, "json", "plan.py", ("reads", "plan.json"), MUTED),
-        (356, "database-zap", "db.py", ("ledger check,", "statements, commit"), INK),
-        (540, "neo4j", "Neo4j", ("one", "transaction"), MUTED),
+        (209, "json", "plan.py", ("reads", "plan.json"), MUTED),
+        (330, "database-zap", "db.py", ("ledger and", "transactions"), INK),
+        (451, "braces", "statements.py", ("ops to", "Cypher"), INK),
+        (572, "neo4j", "Neo4j", ("the graph and", "the ledger"), MUTED),
     ]
 
     for cx, icon, label, notes, color in apply_row:
         d.tile(cx, 258, icon, label, notes, mono=label != "Neo4j", color=color)
 
-    d.arrow([(122, 280), (188, 280)])
-    d.arrow([(256, 280), (322, 280)])
-    d.arrow([(392, 280), (506, 280)], label="Cypher", label_at=(449, 270))
+    for (cx, *_), (next_cx, *_) in zip(apply_row, apply_row[1:]):
+        d.arrow([(cx + 34, 280), (next_cx - 34, 280)])
 
     d.zone(660, 216, 300, 176, "Used throughout", tone="plain")
     shared = (
-        ("model.py", "a graph state: nodes, edges"),
-        ("ops.py", "the ops and their JSON"),
-        ("manifest.py", "what manifests import"),
+        ("gitio.py", "trees and files from git"),
+        ("model.py", "a graph as a value"),
+        ("values.py", "the values of properties"),
+        ("ops.py", "the ops, and what they do"),
         ("errors.py", "the exceptions"),
     )
 
     for index, (module, purpose) in enumerate(shared):
-        y = 268 + 26 * index
+        y = 266 + 26 * index
         d.small(680, y, module, color=INK, weight=600, anchor="start", mono=True)
         d.small(776, y, purpose, anchor="start")
 
-    d.icon("file-json", 40, 412, size=24, color=INK)
-    d.small(
-        76,
-        429,
-        "plan.json holds the ops, their Cypher and both commit ids. gse apply reads the ops "
-        "and emits their Cypher again.",
-        anchor="start",
+    notes = (
+        (
+            "database-zap",
+            "gse load",
+            "load.py plans with compiler.py from the commit in the ledger, and applies the plan "
+            "with db.py.",
+        ),
+        (
+            "scale",
+            "gse check",
+            "staged.py reads the graph, and load.py compares it with the commit in the ledger.",
+        ),
+        ("file-text", "gse show", "compiler.py compiles one commit, and show.py describes one record of it."),
     )
-    d.icon("rocket", 40, 446, size=24, color=INK)
-    d.small(
-        76,
-        463,
-        "gse apply --init <ref> compiles the whole tree at one commit and writes it to an "
-        "empty database, with no plan file.",
-        anchor="start",
-    )
+
+    for index, (icon, command, content) in enumerate(notes):
+        y = 408 + 32 * index
+        d.icon(icon, 40, y, size=22, color=INK)
+        d.small(76, y + 16, command, color=INK, weight=600, anchor="start", mono=True)
+        d.small(158, y + 16, content, anchor="start")
 
     return d
 
 
-def oracle() -> Diagram:
+def compile_steps() -> Diagram:
     d = Diagram(
-        "oracle",
+        "compile",
         980,
-        330,
-        "The graph rebuilt from the whole tree at a commit equals the previous graph "
-        "advanced by the compiled changeset.",
+        480,
+        "Compiler.compile takes the record refuges/quillbrook.yaml through the rules of the "
+        "commit to its facts, a key, a label, properties and a reference, and joins the facts of "
+        "all records to a graph. Compiler.plan compares the graphs of two commits, checks the "
+        "step between them and gives a plan.",
     )
 
-    d.zone(20, 20, 750, 138, "The rebuild", tone="plain")
-    d.tile(110, 52, "folder-tree", "tree at commit B", ("every file",), color=INK)
-    d.tile(395, 52, "cog", "materialize", ("all rules, all files",), mono=True, color=INK)
-    d.tile(680, 52, "waypoints", "graph at B", ("nodes and edges",), color=KEY_BLUE)
-    d.arrow([(170, 74), (345, 74)])
-    d.arrow([(445, 74), (646, 74)])
+    d.zone(20, 20, 940, 260, "Compiler.compile(commit)", tone="tool", icon="cog", mono=True)
+    d.file_card(
+        36,
+        62,
+        262,
+        "refuges/quillbrook.yaml",
+        "yaml",
+        [
+            ("id: refuge-quillbrook", KEY_BLUE),
+            "name: Quillbrook Preserve",
+            ("manager: agency-tamberly", EDGE_ORANGE),
+        ],
+    )
+    d.icon("python", 322, 66, size=30)
+    d.small(337, 134, "the rules")
+    d.arrow([(298, 114), (374, 114)])
 
-    d.zone(20, 172, 750, 138, "The compiled change", tone="tool")
-    d.tile(80, 204, "waypoints", "graph at A", (), color=KEY_BLUE)
-    d.tile(190, 204, "file-diff", "git diff A B", (), mono=True, color=INK)
-    d.tile(335, 204, "cog", "compile_delta", (), mono=True, color=INK)
-    d.tile(465, 204, "list-checks", "changeset", ("ordered ops",), color=INK)
-    d.tile(590, 204, "play", "apply_changeset", (), mono=True, color=INK)
-    d.tile(712, 204, "waypoints", "graph at B", (), color=KEY_BLUE)
-    d.text(135, 232, "+", size=18, color=MUTED)
-    d.arrow([(238, 226), (290, 226)])
-    d.arrow([(380, 226), (434, 226)])
-    d.arrow([(496, 226), (532, 226)])
-    d.arrow([(648, 226), (682, 226)])
+    d.box(376, 62, 292, 124)
+    d.icon("file-text", 388, 71, size=20, color=INK)
+    d.small(416, 86, "the facts of the record", color=INK, weight=600, anchor="start")
+    d.line([(376, 100), (668, 100)], color=BORDER, width=1)
+    facts = (
+        ("key", "refuge-quillbrook", KEY_BLUE),
+        ("label", "Refuge", LABEL_PURPLE),
+        ("props", "id, manager, name", INK),
+        ("refers", "MANAGED_BY agency-tamberly", EDGE_ORANGE),
+    )
 
-    d.icon("scale", 838, 112, size=64, color=INK)
-    d.arrow([(714, 74), (870, 74), (870, 104)])
-    d.arrow([(742, 226), (870, 226), (870, 184)])
-    d.text(870, 262, "equal", weight=600)
-    d.small(870, 280, "at every commit")
+    for index, (term, content, color) in enumerate(facts):
+        d.small(390, 120 + 17 * index, term, anchor="start")
+        d.code(434, 120 + 17 * index, content, color)
+
+    d.arrow([(668, 114), (716, 114)])
+    _two_line_node(d, 768, 114, ("refuge-", "quillbrook"), "")
+    _two_line_node(d, 900, 114, ("agency-", "tamberly"), "")
+    d.arrow([(814, 114), (852, 114)], color=EDGE_ORANGE)
+    d.small(834, 180, "MANAGED_BY", color=EDGE_ORANGE, weight=600, mono=True)
+
+    stages = (
+        (
+            36,
+            "loader.py, sources.py",
+            ("read the rules, and find the records: the", "data files and folders that a manifest takes"),
+        ),
+        (
+            376,
+            "facts.py",
+            ("evaluates each record by itself. A compiler", "keeps the facts, also for the next commit"),
+        ),
+        (
+            716,
+            "compiler.py",
+            ("one node for each key, and", "a node for each reference"),
+        ),
+    )
+
+    for x, module, sentences in stages:
+        d.code(x, 222, module)
+
+        for index, sentence in enumerate(sentences):
+            d.small(x, 242 + 16 * index, sentence, anchor="start")
+
+    d.zone(20, 300, 940, 160, "Compiler.plan(from, to)", tone="graph", icon="git-compare", mono=True)
+    row = [
+        (112, "waypoints", "two graphs", ("of the commits", "from and to"), KEY_BLUE),
+        (302, "file-diff", "diff", ("ops.py: what to create,", "change and delete"), INK),
+        (
+            498,
+            "shield-check",
+            "checks",
+            ("step.py: blocked deletes,", "changed keys, mixed types"),
+            INK,
+        ),
+        (694, "list-ordered", "order", ("order.py: nodes before", "relationships"), INK),
+        (876, "json", "plan.json", ("plan.py: the ops, and", "what waits or is wrong"), MUTED),
+    ]
+
+    for cx, icon, label, notes, color in row:
+        d.tile(cx, 340, icon, label, notes, color=color)
+
+    for (cx, *_), (next_cx, *_) in zip(row, row[1:]):
+        d.arrow([(cx + 40, 362), (next_cx - 40, 362)])
 
     return d
 
@@ -787,51 +865,70 @@ def apply_transaction() -> Diagram:
     d = Diagram(
         "apply",
         980,
-        330,
-        "gse apply checks and moves the ledger, runs the plan's statements in five phases "
-        "and commits, all in one transaction.",
+        352,
+        "gse apply checks and moves the ledger, writes the ops of the plan in five phases and "
+        "commits, in one transaction, or in several for a large plan.",
     )
 
-    d.tile(80, 108, "json", "plan.json", ("from_ref, to_ref,", "ops"), mono=True)
+    d.tile(80, 108, "json", "plan.json", ("two commits", "and the ops"), mono=True)
     d.arrow([(118, 130), (170, 130)])
 
-    d.box(172, 24, 588, 214, fill="#f3f7ff", stroke="#b9cff5", radius=14, dashed=True)
-    d.text(190, 50, "One transaction", weight=600, anchor="start")
+    d.box(180, 16, 588, 214, fill="#f3f7ff", stroke="#b9cff5", radius=14)
+    d.box(172, 24, 588, 214, fill="#f3f7ff", stroke="#b9cff5", radius=14)
+    d.text(190, 50, "A transaction of up to 5,000 rows", weight=600, anchor="start")
+    d.small(746, 50, "a larger plan has several", anchor="end")
 
     d.tile(
         262,
         82,
         "bookmark-check",
         "1  Ledger",
-        ("equal to from_ref?", "then set to to_ref"),
+        ("lock it, compare it with", "the plan, and move it"),
         color=INK,
     )
-    d.tile(466, 82, "list-ordered", "2  Statements", (), color=INK)
+    d.tile(466, 82, "list-ordered", "2  Ops, in batches", (), color=INK)
     phases = (
         "create nodes",
         "set properties, change labels",
-        "create edges",
-        "delete edges",
+        "create relationships, set theirs",
+        "delete relationships",
         "delete nodes",
     )
 
     for index, phase in enumerate(phases):
-        d.text(388, 166 + 15 * index, f"{index + 1}", size=11, color=MUTED, mono=True)
-        d.small(400, 166 + 15 * index, phase, anchor="start")
+        d.text(378, 166 + 15 * index, f"{index + 1}", size=11, color=MUTED, mono=True)
+        d.small(390, 166 + 15 * index, phase, anchor="start")
 
     d.tile(676, 82, "circle-check-big", "3  Commit", ("graph and ledger", "move together"), color=GREEN)
     d.arrow([(346, 104), (414, 104)])
     d.arrow([(518, 104), (640, 104)])
 
     d.tile(880, 108, "neo4j", "Neo4j", ())
-    d.arrow([(762, 130), (846, 130)])
+    d.arrow([(770, 130), (846, 130)])
 
-    d.arrow([(262, 238), (262, 274)], color=RED, dashed=True)
-    d.small(262, 294, "the ledger is at another commit", color=RED, weight=600)
-    d.small(262, 311, "StalePlanError, nothing written")
-    d.arrow([(466, 238), (466, 274)], color=RED, dashed=True)
-    d.small(466, 294, "the database refuses a statement", color=RED, weight=600)
-    d.small(466, 311, "ApplyError, everything rolled back")
+    failures = (
+        (262, 150, "the graph is at another commit", ("StalePlanError,", "nothing is written")),
+        (
+            440,
+            394,
+            "another program uses a node to delete",
+            ("ForeignRelationships, unless", 'foreign_relationships is "detach"'),
+        ),
+        (600, 632, "the database refuses", ("ApplyError, and the", "transaction is rolled back")),
+        (
+            730,
+            848,
+            "the load stops in between",
+            ("a mark stays on the ledger,", "and the next load finishes it"),
+        ),
+    )
+
+    for start, x, what, then in failures:
+        d.arrow([(start, 238), (start, 262), (x, 262), (x, 284)], color=RED, dashed=True)
+        d.small(x, 302, what, color=RED, weight=600)
+
+        for row, sentence in enumerate(then):
+            d.small(x, 319 + 16 * row, sentence)
 
     return d
 
@@ -876,45 +973,58 @@ def test_suite() -> Diagram:
     d = Diagram(
         "tests",
         980,
-        330,
-        "The fixture builder generates a demo repository whose commits feed three groups "
-        "of tests: what git reports, the compiler, and a live Neo4j.",
+        352,
+        "fixture_repo.py builds the demo repository, whose commits the tests, the notebook and "
+        "the tutorial use. Most tests write a small repository of their own.",
     )
 
-    d.tile(90, 110, "python", "fixture_repo.py", ("21 commits declared", "as file trees"), mono=True)
-    d.arrow([(140, 132), (212, 132)])
-    d.tile(262, 110, "git", "demo repository", ("the same commit ids", "on every machine"))
-    d.arrow([(318, 132), (388, 132)])
-
-    d.zone(390, 20, 570, 92, "pytest -m diff", tone="plain", icon="pytest", mono=True)
-    d.icon("file-diff", 420, 58, size=32, color=INK)
-    d.small(
-        466,
-        72,
-        "What git reports for each commit: raw adds, edits and deletes.",
-        anchor="start",
+    d.zone(20, 20, 380, 312, "The demo repository", tone="repo", icon="git")
+    d.tile(106, 70, "python", "fixture_repo.py", ("30 commits, each as", "the change that it makes"), mono=True)
+    d.arrow([(142, 92), (276, 92)], label="builds")
+    d.tile(312, 70, "git", "people-and-teams", ("the same commit ids", "on every machine"), mono=True)
+    uses = (
+        ("pytest", "test_demo_repository.py", "the plan of each commit"),
+        ("json", "tests/golden/", "seven of the plan files"),
+        ("markdown", "docs/tutorial.md", "what gse prints"),
+        ("jupyter", "two_commits.ipynb", "one plan, op by op"),
     )
-    d.small(466, 90, "test_diff_layer.py", color=INK, anchor="start", mono=True)
 
-    d.zone(390, 120, 570, 92, "pytest -m compiler", tone="tool", icon="pytest", mono=True)
-    d.icon("scale", 420, 158, size=32, color=INK)
-    d.small(
-        466,
-        172,
-        "The rebuild check at every commit, the refusals, the pinned plans, the CLI.",
-        anchor="start",
-    )
-    d.small(466, 190, "test_compiler_contract.py and the other compiler tests", color=INK, anchor="start", mono=True)
+    for index, (icon, name, what) in enumerate(uses):
+        y = 206 + 30 * index
+        d.icon(icon, 40, y, size=20)
+        d.small(70, y + 15, name, color=INK, weight=600, anchor="start", mono=True)
+        d.small(246, y + 15, what, anchor="start")
 
-    d.zone(390, 220, 570, 92, "pytest -m neo4j", tone="graph", icon="pytest", mono=True)
-    d.icon("neo4j", 420, 258, size=32)
-    d.small(
-        466,
-        272,
-        "Plans applied to a live database. These tests wipe it.",
-        anchor="start",
+    groups = (
+        (
+            "waypoints",
+            "A commit and its graph",
+            "tool",
+            "the reader, the rules, one record, the commit as a whole",
+            "test_reader.py  test_rules.py  test_facts.py  test_compiler.py",
+        ),
+        (
+            "scale",
+            "Plans",
+            "tool",
+            "graph + plan = next graph, on random histories; keys, deletes, the file",
+            "test_invariant.py  test_step.py  test_plan.py",
+        ),
+        (
+            "database-zap",
+            "Commands and the database",
+            "graph",
+            "loads, interruptions, other programs. These tests wipe the database",
+            "test_commands.py  test_load_neo4j.py  test_apply_neo4j.py",
+        ),
     )
-    d.small(466, 290, "test_apply_neo4j.py and the other database tests", color=INK, anchor="start", mono=True)
+
+    for index, (icon, title, tone, what, modules) in enumerate(groups):
+        y = 20 + 108 * index
+        d.zone(420, y, 540, 96, title, tone=tone, icon="pytest")
+        d.icon(icon, 440, y + 46, size=32, color=INK)
+        d.small(486, y + 58, what, anchor="start")
+        d.small(486, y + 78, modules, color=INK, anchor="start", mono=True)
 
     return d
 
@@ -923,31 +1033,38 @@ def fixture_history() -> Diagram:
     d = Diagram(
         "fixture-history",
         980,
-        330,
-        "The demo repository: sixteen commits on main in six groups, three branches "
-        "off commit B2 and one off commit D2.",
+        344,
+        "The demo repository: 25 commits on main in seven groups, three branches off commit "
+        "B2 and one off commit D2.",
     )
 
-    step = 57
-    first = 62
-    line_y = 142
+    step = 37
+    first = 46
+    line_y = 158
     groups = (
-        ("adds and deferred edges", ("A0", "A1", "A2", "A3", "A4"), "repo"),
-        ("identity", ("B1", "B2"), "tool"),
-        ("path references", ("C1", "C2", "C3", "C4"), "repo"),
-        ("labels", ("D1", "D2"), "tool"),
-        ("delete", ("E1",), "repo"),
-        ("rule changes", ("F1", "F2"), "tool"),
+        (("nodes, and a", "pending reference"), ("A0", "A1", "A2", "A3", "A4"), "repo"),
+        (("another", "name, key"), ("B1", "B2"), "tool"),
+        (("paths as", "references"), ("C1", "C2", "C3", "C4"), "repo"),
+        (("a second", "label"), ("D1", "D2"), "tool"),
+        (("a deleted", "record"), ("E1", "E2"), "repo"),
+        (
+            ("folders, properties of", "relationships, nesting"),
+            ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"),
+            "tool",
+        ),
+        (("changed", "rules"), ("G1", "G2"), "repo"),
     )
     at: dict[str, float] = {}
     index = 0
 
     for caption, labels, tone in groups:
-        left = first + step * index - 24
-        width = step * (len(labels) - 1) + 48
+        left = first + step * index - 16
+        width = step * (len(labels) - 1) + 32
         fill, stroke = TONES[tone]
-        d.box(left, 60, width, 106, fill=fill, stroke=stroke, radius=12)
-        d.small(left + width / 2, 82, caption, color=INK, weight=600)
+        d.box(left, 60, width, 120, fill=fill, stroke=stroke, radius=12)
+
+        for row, words in enumerate(caption):
+            d.small(left + width / 2, 82 + 16 * row, words, color=INK, weight=600)
 
         for label in labels:
             at[label] = first + step * index
@@ -955,13 +1072,13 @@ def fixture_history() -> Diagram:
 
     d.icon("git", 20, 20, size=20)
     d.text(48, 35, "main", weight=600, anchor="start", mono=True)
-    d.line([(at["A0"], line_y), (at["F2"], line_y)])
+    d.line([(at["A0"], line_y), (at["G2"], line_y)])
 
     branches = (
-        ("B2", 216, 1, "b3-conflict", ("two manifests, two keys",)),
-        ("B2", 252, 1, "b3-agree", ("the same manifests agree",)),
-        ("B2", 288, 1, "b4-duplicate-key", ("two files, one key",)),
-        ("D2", 216, 2, "e2-block", ("the rules block deletes,", "then a team is deleted")),
+        ("D2", 216, 2, "e1-block", "the rules block the delete of a team: refused"),
+        ("B2", 252, 1, "b3-conflict", "two manifests give one record two keys: refused"),
+        ("B2", 284, 1, "b3-agree", "the two manifests give one key"),
+        ("B2", 316, 1, "b4-duplicate-key", "two records have one key: refused"),
     )
 
     for parent, y, commits, name, story in branches:
@@ -973,68 +1090,11 @@ def fixture_history() -> Diagram:
 
         text_x = x + step * commits + 16
         d.small(text_x, y + 4, name, color=INK, weight=600, anchor="start", mono=True)
-
-        if len(story) == 1:
-            d.small(text_x + 7.3 * len(name) + 10, y + 4, story[0], anchor="start")
-            continue
-
-        for row, sentence in enumerate(story):
-            d.small(x + step - 6, y + 30 + 17 * row, sentence, anchor="start")
+        d.small(text_x + 7.3 * len(name) + 10, y + 4, story, anchor="start")
 
     for label, cx in at.items():
         d.dot(cx, line_y)
         d.small(cx, line_y - 18, label, color=INK, mono=True)
-
-    return d
-
-
-def compile_modes() -> Diagram:
-    d = Diagram(
-        "compile-modes",
-        980,
-        420,
-        "A diff that leaves manifests/ alone is compiled incrementally; a diff that touches "
-        "manifests/, or a cold start, rebuilds the graph at the new commit and compares it "
-        "by key with the previous one.",
-    )
-
-    d.tile(78, 164, "file-diff", "git diff A B", ("what changed", "between two", "commits"), mono=True, color=INK)
-    d.line([(132, 186), (158, 186)], color=LINE, width=1.6)
-    d.line([(158, 100), (158, 300)], color=LINE, width=1.6)
-    d.arrow([(158, 100), (188, 100)])
-    d.arrow([(158, 300), (188, 300)])
-
-    d.zone(190, 20, 620, 180, "Incremental: the diff leaves manifests/ alone", tone="tool")
-    incremental = [
-        (270, "file-pen-line", "changed files", ("old and new", "content")),
-        (420, "key-round", "match by key", ("create, update or", "delete each node")),
-        (570, "waypoints", "every file's edges", ("resolved against", "the new nodes")),
-        (720, "shield-check", "delete policy", ("block or", "cascade")),
-    ]
-
-    for cx, icon, label, notes in incremental:
-        d.tile(cx, 64, icon, label, notes, color=INK)
-
-    for (cx, *_), (next_cx, *_) in zip(incremental, incremental[1:]):
-        d.arrow([(cx + 48, 86), (next_cx - 48, 86)])
-
-    d.zone(190, 220, 620, 180, "Full refresh: the diff touches manifests/, or there is no commit A", tone="repo")
-    refresh = [
-        (270, "folder-tree", "whole tree at B", ("every file, under", "the rules at B")),
-        (420, "waypoints", "graph at B", ("nodes and", "edges")),
-        (570, "git-compare", "compare by key", ("with the graph", "at A")),
-        (720, "shield-check", "checks", ("re-keyed nodes,", "blocked deletes")),
-    ]
-
-    for cx, icon, label, notes in refresh:
-        d.tile(cx, 264, icon, label, notes, color=KEY_BLUE if icon == "waypoints" else INK)
-
-    for (cx, *_), (next_cx, *_) in zip(refresh, refresh[1:]):
-        d.arrow([(cx + 48, 286), (next_cx - 48, 286)])
-
-    d.tile(892, 150, "list-checks", "changeset", ("ops, pending", "edges, warnings,", "errors"), color=INK)
-    d.arrow([(810, 100), (892, 100), (892, 142)])
-    d.arrow([(810, 300), (892, 300), (892, 280)])
 
     return d
 
@@ -1164,21 +1224,18 @@ def shared_code_one_process() -> Diagram:
     d = Diagram(
         "shared-code-one-process",
         980,
-        284,
-        "gse plan A B compiles commit A, then commit B, and A again when manifests/ changed, "
-        "all in one Python process with one sys.modules; gse apply --init B compiles B alone "
-        "in a new process.",
+        274,
+        "gse plan A B compiles commit A, then commit B, in one Python process with one "
+        "sys.modules; gse plan --init B compiles B alone in a new process.",
     )
     fill, stroke = TONES["tool"]
 
-    d.zone(20, 20, 620, 244, "gse plan A B", tone="plain", icon="cpu", mono=True)
+    d.zone(20, 20, 560, 234, "gse plan A B", tone="plain", icon="cpu", mono=True)
     d.small(170, 47, "one Python process", anchor="start")
-    d.box(344, 56, 132, 134, dashed=True)
     steps = [
-        (100, "cog", "compile A", ("load commit A,", "then match files")),
-        (250, "cog", "compile B", ("load commit B,", "then match files")),
-        (410, "cog", "compile A again", ("only when a file", "under manifests/", "changed")),
-        (565, "json", "plan.json", ("the changes", "from A to B")),
+        (120, "cog", "compile A", ("load the manifests of A,", "then match its files")),
+        (300, "cog", "compile B", ("load the manifests of B,", "then match its files")),
+        (480, "json", "plan.json", ("the changes", "from A to B")),
     ]
 
     for cx, icon, label, notes in steps:
@@ -1187,27 +1244,27 @@ def shared_code_one_process() -> Diagram:
     for (cx, *_), (next_cx, *_) in zip(steps, steps[1:]):
         d.arrow([(cx + 30, 86), (next_cx - 30, 86)])
 
-    d.box(40, 204, 580, 44, fill=fill, stroke=stroke)
-    d.icon("table", 56, 214, size=24, color=INK)
+    d.box(40, 194, 520, 44, fill=fill, stroke=stroke)
+    d.icon("table", 56, 204, size=24, color=INK)
     d.text(
         92,
-        231,
-        "sys.modules: one table, which every compile of the process reads and writes",
+        221,
+        "sys.modules: one table, which both compiles read and write",
         anchor="start",
     )
 
-    for cx, top in ((100, 170), (250, 170), (410, 190)):
-        d.line([(cx, top), (cx, 204)], color=LINE, width=1.25)
+    for cx in (120, 300):
+        d.line([(cx, 164), (cx, 194)], color=LINE, width=1.25)
 
-    d.zone(660, 20, 300, 244, "gse apply --init B", tone="plain", icon="cpu", mono=True)
-    d.small(856, 47, "a new process", anchor="start")
-    d.tile(740, 64, "cog", "compile B", ("load commit B,", "then match files"), color=INK)
-    d.tile(880, 64, "neo4j", "Neo4j", ("an empty", "database"))
-    d.arrow([(770, 86), (850, 86)])
-    d.box(680, 204, 260, 44, fill=fill, stroke=stroke)
-    d.icon("table", 696, 214, size=24, color=INK)
-    d.text(732, 231, "sys.modules: a new table", anchor="start")
-    d.line([(740, 170), (740, 204)], color=LINE, width=1.25)
+    d.zone(600, 20, 360, 234, "gse plan --init B", tone="plain", icon="cpu", mono=True)
+    d.small(792, 47, "a new process", anchor="start")
+    d.tile(700, 64, "cog", "compile B", ("load the manifests of B,", "then match its files"), color=INK)
+    d.tile(870, 64, "json", "plan.json", ("everything", "that B holds"), color=INK)
+    d.arrow([(730, 86), (840, 86)])
+    d.box(620, 194, 320, 44, fill=fill, stroke=stroke)
+    d.icon("table", 636, 204, size=24, color=INK)
+    d.text(672, 221, "sys.modules: a new table", anchor="start")
+    d.line([(700, 164), (700, 194)], color=LINE, width=1.25)
 
     return d
 
@@ -1218,10 +1275,9 @@ def _name_lifetime(
 ) -> Diagram:
     """gse plan A B over the pair of commits of step 6 of the page, in which
     B changes the label that folder gives. The load of A is on the left, the
-    load of B in the middle, and sys.modules runs across both. Release 0.2.1
-    kept the second name of A for the load of B; release 0.2.2 removes it
-    when the load of A ends. The line under the frame happens outside the
-    process of the plan, or concerns another process."""
+    load of B in the middle, and sys.modules runs across both. The loader
+    removes the second name of A when the load of A ends. With removed=False
+    the name stays, and the load of B finds it."""
     d = Diagram(
         "shared-code-name-removed" if removed else "shared-code-name-kept",
         980,
@@ -1320,17 +1376,17 @@ def _name_lifetime(
             40,
             418,
             "bookmark-check",
-            "gse apply moves the ledger to B and leaves :Thing, and the check script exits "
-            "with status 1",
+            "gse apply moves the ledger to B and leaves :Thing, and gse check finds the "
+            "difference",
         )
 
     """
-    Which release the drawing shows, in the top-right corner of the frame,
+    Which loader the drawing shows, in the top-right corner of the frame,
     where the design options carry their number.
     """
-    release = "release 0.2.2" if removed else "release 0.2.1"
+    shown = "the loader" if removed else "if the name stayed"
     fill, color = (FILLS[GREEN], GREEN) if removed else (FILLS[MUTED], INK)
-    d.chip(944 - (16 + 7.3 * len(release)) / 2, 40, release, fill=fill, color=color)
+    d.chip(944 - (16 + 7.3 * len(shown)) / 2, 40, shown, fill=fill, color=color)
 
     return d
 
@@ -1338,18 +1394,18 @@ def _name_lifetime(
 def shared_code_name_kept() -> Diagram:
     return _name_lifetime(
         False,
-        "In release 0.2.1 the name shared_rules that the load of commit A set was still in "
-        "sys.modules when commit B loaded, so B's things.py ran A's folder, things/one.yaml "
-        "kept the label Thing where B gives Thing2, and the plan showed no change.",
+        "If the name shared_rules that the load of commit A set were still in sys.modules when "
+        "commit B loads, B's things.py would run A's folder, things/one.yaml would keep the "
+        "label Thing where B gives Thing2, and the plan would show no change.",
     )
 
 
 def shared_code_name_removed() -> Diagram:
     return _name_lifetime(
         True,
-        "In release 0.2.2 the loader removes shared_rules from sys.modules when each load "
-        "ends, so commit B's things.py imports folder from B and the plan replaces Thing with "
-        "Thing2; an import that leads to a manifest module of another compile is refused.",
+        "The loader removes shared_rules from sys.modules when each load ends, so commit B's "
+        "things.py imports folder from B and the plan replaces Thing with Thing2; an import "
+        "that leads to a manifest module of another compile is refused.",
     )
 
 
@@ -1432,8 +1488,9 @@ def shared_code_subclass_only() -> Diagram:
         340,
         "manifests/things.py names Things = folder(Thing, things/) and subclasses it as "
         "Special with its own label and matches: the author expects things/one.yaml as a "
-        "Thing and things/special/two.yaml as a Thing and a Special, and release 0.2.1 "
-        "loaded Special alone, so one.yaml became no node and two.yaml lost Thing.",
+        "Thing and things/special/two.yaml as a Thing and a Special, and a loader that any "
+        "subclass satisfies would load Special alone, so one.yaml would be no node and "
+        "two.yaml would lose Thing.",
     )
 
     d.zone(20, 20, 420, 300, "The commit", tone="repo", icon="git")
@@ -1462,12 +1519,12 @@ def shared_code_subclass_only() -> Diagram:
     d.node(520, 120, "one.yaml", ":Thing")
     d.node(520, 236, "two.yaml", ":Special:Thing")
 
-    d.zone(710, 20, 250, 300, "Release 0.2.1 loaded", tone="graph", icon="neo4j")
+    d.zone(710, 20, 250, 300, "If any subclass were enough", tone="graph", icon="neo4j")
     d.no_node(770, 120, "one.yaml")
     d.node(770, 236, "two.yaml", ":Special")
     d.small(814, 256, "lost :Thing", color=RED, anchor="start")
     d.icon("triangle-alert", 726, 288, size=18, color=RED)
-    d.small(752, 301, "exit status 0, no error", color=RED, anchor="start")
+    d.small(752, 301, "exit status 0, one warning", color=RED, anchor="start")
 
     return d
 
@@ -1476,17 +1533,18 @@ def shared_code_stands_for() -> Diagram:
     d = Diagram(
         "shared-code-stands-for",
         980,
-        456,
+        476,
         "The loader leaves a name for a class with a label that another module made alone "
-        "only when a manifest is the class or extends it, gives the same label and inherits "
-        "matches; otherwise the module is a MANIFEST_LOAD_ERROR.",
+        "only when a declared class is that class, or extends it with the same labels, the "
+        "same layout and the matches it inherits; otherwise the module is a "
+        "MANIFEST_LOAD_ERROR.",
     )
 
     d.zone(
         20,
         20,
         940,
-        170,
+        190,
         "After a module runs, for a name that leads to a class with a label that an earlier "
         "module made",
         tone="tool",
@@ -1496,11 +1554,12 @@ def shared_code_stands_for() -> Diagram:
     d.small(150, 134, "a top-level name for a class")
     d.small(150, 150, "that manifests/shared.py made")
     d.arrow([(240, 104), (300, 104)])
-    d.box(300, 60, 340, 110)
-    d.text(318, 84, "Does a manifest stand for the class?", weight=600, anchor="start")
+    d.box(300, 60, 340, 130)
+    d.text(318, 84, "Does a declared class stand for it?", weight=600, anchor="start")
     tests = [
         "it is the class, or extends it",
-        "it gives the same label",
+        "it gives the same labels",
+        "it has the same layout",
         "it inherits matches from the class",
     ]
 
@@ -1512,13 +1571,13 @@ def shared_code_stands_for() -> Diagram:
     d.arrow([(640, 90), (700, 82)], label="yes", label_at=(668, 76), color=GREEN)
     d.icon("circle-check-big", 708, 66, size=22, color=GREEN)
     d.text(740, 83, "the name is left alone", color=GREEN, weight=600, anchor="start")
-    d.arrow([(640, 140), (700, 148)], label="no", label_at=(668, 160), color=RED)
-    d.icon("ban", 708, 136, size=22, color=RED)
-    d.text(740, 153, "MANIFEST_LOAD_ERROR", color=RED, weight=600, anchor="start")
+    d.arrow([(640, 146), (700, 154)], label="no", label_at=(668, 166), color=RED)
+    d.icon("ban", 708, 142, size=22, color=RED)
+    d.text(740, 159, "MANIFEST_LOAD_ERROR", color=RED, weight=600, anchor="start")
 
     d.zone(
         20,
-        210,
+        230,
         940,
         226,
         "Two modules that import folder from shared_rules",
@@ -1552,11 +1611,11 @@ def shared_code_stands_for() -> Diagram:
     ]
 
     for x, lines, icon, color, verdict in modules:
-        d.file_card(x, 250, 446, "manifests/things.py", "python", lines)
-        d.icon(icon, x, 384, size=18, color=color)
+        d.file_card(x, 270, 446, "manifests/things.py", "python", lines)
+        d.icon(icon, x, 404, size=18, color=color)
 
         for index, line in enumerate(verdict):
-            d.small(x + 26, 397 + 17 * index, line, color=color, weight=600, anchor="start")
+            d.small(x + 26, 417 + 17 * index, line, color=color, weight=600, anchor="start")
 
     return d
 
@@ -1614,9 +1673,9 @@ def shared_code_names_option_1() -> Diagram:
         "shared-code-names-option-1",
         980,
         356,
-        "Option 1 of the first question: the code stays as in release 0.2.1, the name "
-        "shared_rules from the load of A stays in sys.modules for the load of B, and two "
-        "rules in SPEC rule out the commits for which that gives a wrong plan.",
+        "Option 1 of the first question: the name shared_rules from the load of A stays in "
+        "sys.modules for the load of B, and two rules in the reference rule out the commits "
+        "for which that gives a wrong plan.",
     )
 
     _names_frame(d, [ASSIGNMENT], [IMPORT_NAME])
@@ -1631,12 +1690,13 @@ def shared_code_names_option_1() -> Diagram:
         [
             (
                 "file-text",
-                "SPEC §2.4: set the name with an assignment, and sort the sharing module first",
+                "The reference says: set the name with an assignment, and sort the sharing module "
+                "first",
                 INK,
             ),
             (
                 "circle-check-big",
-                "Every commit compiles as it did",
+                "The loader needs no code for second names",
                 GREEN,
             ),
             (
@@ -1743,8 +1803,8 @@ def shared_code_names_option_3() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "The package is outside the commit and its history, and commits that set a "
-                "second name stop compiling",
+                "The package is outside the commit, so another version of it gives the commit "
+                "another graph",
                 EDGE_ORANGE,
             ),
         ],
@@ -1849,8 +1909,7 @@ def shared_code_names_option_5() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "A few days to a week of work, a public surface to keep, and commits that set a "
-                "second name stop compiling",
+                "A few days to a week of work, and a public surface to keep",
                 EDGE_ORANGE,
             ),
         ],
@@ -1902,8 +1961,7 @@ def shared_code_names_option_6() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "The comparison of rules across the two commits has to be rebuilt around the "
-                "children, and each adds about 0.1 s",
+                "Each child adds about 0.1 s, and files that the commits share are evaluated twice",
                 EDGE_ORANGE,
             ),
         ],
@@ -1976,7 +2034,7 @@ def _refused_result(
 
 
 def _special_alone(d: Diagram) -> None:
-    """The graph of the first module as release 0.2.1 loaded it."""
+    """The graph of the first module when Special is its only manifest."""
     d.no_node(640, 146, "one.yaml")
     d.node(790, 146, "two.yaml", ":Special")
     d.small(834, 166, "lost :Thing", color=RED, anchor="start")
@@ -2010,13 +2068,12 @@ def shared_code_class_option_1() -> Diagram:
         [
             (
                 "circle-check-big",
-                "Every commit that compiles keeps compiling to the same graph",
+                "Every module that names a base and subclasses it loads",
                 GREEN,
             ),
             (
                 "triangle-alert",
-                "The first module loads with exit status 0, and the check script shows nothing "
-                "for the lost label",
+                "The first module loads with exit status 0, and nothing names the lost label",
                 RED,
             ),
         ],
@@ -2118,9 +2175,8 @@ def shared_code_class_option_4() -> Diagram:
         980,
         444,
         "Option 4 of the second question: the module that names Things and subclasses it as "
-        "Special loads as in release 0.2.1, and the plan carries a warning about the name, "
-        "with exit status 0; a module whose Things stands for a named Base loads with no "
-        "warning.",
+        "Special loads, and the plan carries a warning about the name, with exit status 0; a "
+        "module whose Things stands for a named Base loads with no warning.",
     )
 
     _class_rows(
@@ -2131,7 +2187,7 @@ def shared_code_class_option_4() -> Diagram:
     _graph_result(d, 56)
     _special_alone(d)
     d.icon("triangle-alert", 820, 68, size=18, color=EDGE_ORANGE)
-    d.small(846, 81, "plan: 1 warning", color=EDGE_ORANGE, weight=600, anchor="start")
+    d.small(846, 81, "a warning", color=EDGE_ORANGE, weight=600, anchor="start")
     _graph_result(d, 222)
     d.node(640, 312, "one.yaml", ":Thing")
     _option_notes(
@@ -2148,7 +2204,7 @@ def shared_code_class_option_4() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "Exit status 0: gse apply applies the plan, and the check script passes",
+                "Exit status 0, and gse apply applies the plan",
                 RED,
             ),
         ],
@@ -2195,8 +2251,8 @@ def shared_code_class_option_5() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "The second module changes meaning without an error: deletes that its cascade "
-                "allowed are refused",
+                "The second module declares two manifests, and deletes that its cascade means to "
+                "allow are refused",
                 EDGE_ORANGE,
             ),
         ],
@@ -2290,14 +2346,12 @@ def folder_nodes() -> Diagram:
         "folder-nodes",
         980,
         628,
-        "Under the manifests in manifests/refuges.py, the folder refuges/quillbrook-preserve/ "
-        "with its marker refuge.yaml and its part contact.yaml compiles to one Refuge node, "
-        "refuge-quillbrook, with the fields of both files, where flatten turns the mapping "
-        "address into the properties address_street and address_village and the unquoted "
-        "date of opened is the text 1987-05-02. The folder tracks/otter-loop/ inside it, with "
-        "its marker track.yaml, compiles to the Track node track-otter-loop, and the nesting "
-        "alone gives the CONTAINS relationship from the refuge to the track, which one "
-        "parent_edges line on Tracks names HAS_TRACK.",
+        "The folder refuges/quillbrook-preserve/ with its marker refuge.yaml and its part "
+        "contact.yaml compiles to one Refuge node, refuge-quillbrook, with the fields of both "
+        "files. The unquoted value of opened is a date, and flatten turns the mapping address "
+        "into the properties address_street and address_village. The folder tracks/otter-loop/ "
+        "inside it, with its marker track.yaml, compiles to the Track node track-otter-loop, "
+        "and the nesting gives the relationship PARENT_OF from the refuge to the track.",
     )
 
     d.zone(20, 20, 638, 558, "In the repository", tone="repo", icon="git")
@@ -2316,7 +2370,7 @@ def folder_nodes() -> Diagram:
         ],
     )
     _note_bracket(d, 72, 184, 1)
-    d.small(84, 184, "an unquoted date", anchor="start")
+    d.small(84, 184, "without quotes, a date", anchor="start")
     _yaml_file(
         d,
         46,
@@ -2356,9 +2410,7 @@ def folder_nodes() -> Diagram:
         "python",
         [
             "class Graph(GraphRules):",
-            '    """Turns on folder nodes, nested',
-            "    documents and the stricter reader",
-            '    for this repository."""',
+            '    """The rules of the graph."""',
             "",
             "",
             "class Refuges(NodeManifest):",
@@ -2379,19 +2431,19 @@ def folder_nodes() -> Diagram:
     )
 
     legend = (
-        (LABEL_PURPLE, "label", "from each manifest that", "matches the folder"),
-        (KEY_BLUE, "key", "from the field the", "manifest names"),
+        (LABEL_PURPLE, "label", "from each manifest that", "takes the folder"),
+        (KEY_BLUE, "key", "from the field that the", "manifest names"),
         (
             GREEN,
             "layout",
-            "a folder that directly holds the marker is one node,",
-            "with the fields of the marker and of each part",
+            "a folder that directly holds the marker is one",
+            "node, with the fields of the marker and the parts",
         ),
         (
             EDGE_ORANGE,
             "relationship",
-            "from the nesting alone: the track's folder",
-            "lies inside the refuge's",
+            "from the nesting alone: the folder of the",
+            "track lies in that of the refuge",
         ),
     )
 
@@ -2414,8 +2466,7 @@ def folder_nodes() -> Diagram:
     d.code(800, 215, "id, name")
     d.code(800, 232, "opened")
     _note_bracket(d, 800, 248, 1)
-    d.small(812, 248, "the text", anchor="start")
-    d.code(862, 248, "1987-05-02")
+    d.small(812, 248, "a DATE", anchor="start")
     d.code(800, 267, "phone")
     d.code(800, 284, "address_street")
     d.code(800, 301, "address_village")
@@ -2424,7 +2475,7 @@ def folder_nodes() -> Diagram:
     d.small(869, 317, "gives both", anchor="start")
 
     d.arrow([(776, 168), (776, 405)], color=EDGE_ORANGE)
-    d.code(786, 372, "CONTAINS", EDGE_ORANGE)
+    d.code(786, 372, "PARENT_OF", EDGE_ORANGE)
     d.line([(808, 452), (808, 508)], color=GREEN, width=1.5)
     _two_line_node(d, 776, 452, ("track-", "otter-loop"), ":Track")
     d.box(788, 508, 160, 44, stroke=GREEN, radius=8)
@@ -2434,334 +2485,6 @@ def folder_nodes() -> Diagram:
     d.icon("file-pen-line", 40, 590, size=20, color=INK)
     d.small(68, 605, "One line on Tracks names the relationship HAS_TRACK:", anchor="start")
     d.code(390, 605, 'parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]')
-
-    return d
-
-
-"""
-The colours of the releases in complete_use_pipeline. A line of small print
-is given with the colour of the release that brings what it says, and with
-MUTED for what 0.2.2 does already. The underline of an icon repeats the
-colours of its lines.
-"""
-
-FIRST_RELEASE = KEY_BLUE
-SECOND_RELEASE = EDGE_ORANGE
-SECOND_OR_NEXT = LABEL_PURPLE
-
-ReleaseLines = tuple[tuple[str, str], ...]
-
-
-def _release_colors(lines: ReleaseLines) -> list[str]:
-    """The release colours among the lines, each once, in their order."""
-    colors: list[str] = []
-
-    for _, color in lines:
-        if color != MUTED and color not in colors:
-            colors.append(color)
-
-    return colors
-
-
-def _underline(
-    d: Diagram,
-    left: float,
-    y: float,
-    colors: list[str],
-    width: float = 44,
-) -> None:
-    """A thick line from left over the width, in one piece for each colour."""
-    gap = 3
-    each = (width - gap * (len(colors) - 1)) / max(len(colors), 1)
-
-    for index, color in enumerate(colors):
-        start = left + (each + gap) * index
-        d.line([(start, y), (start + each, y)], color=color, width=4)
-
-
-def _part(
-    d: Diagram,
-    cx: float,
-    top: float,
-    icon: str,
-    labels: tuple[str, ...],
-    lines: ReleaseLines,
-    mono: bool = True,
-) -> None:
-    """A part of the compiler or of the database: the icon centred on cx,
-    underlined in the colours of its releases, its name, and the lines of
-    small print."""
-    d.icon(icon, cx - 22, top, size=44, color=INK)
-    _underline(d, cx - 22, top + 51, _release_colors(lines))
-
-    for index, label in enumerate(labels):
-        d.text(cx, top + 73 + 16 * index, label, weight=600, mono=mono)
-
-    for index, (content, color) in enumerate(lines):
-        d.small(cx, top + 75 + 16 * (len(labels) + index), content, color=color)
-
-
-def _beside(
-    d: Diagram,
-    x: float,
-    top: float,
-    icon: str,
-    label: str,
-    lines: ReleaseLines,
-    mono: bool = True,
-) -> None:
-    """A command or a program: the icon at x, underlined in the colours of
-    its releases, and to its right the name on the height of the icon's
-    middle, over the lines of small print."""
-    d.icon(icon, x, top, size=44, color=INK)
-    _underline(d, x, top + 51, _release_colors(lines))
-    d.text(x + 58, top + 27, label, weight=600, anchor="start", mono=mono)
-
-    for index, (content, color) in enumerate(lines):
-        d.small(x + 58, top + 49 + 16 * index, content, color=color, anchor="start")
-
-
-def complete_use_pipeline() -> Diagram:
-    d = Diagram(
-        "complete-use-pipeline",
-        980,
-        620,
-        "Under GraphRules, gse plan takes a commit from the git repository through gitio.py, "
-        "the reader read_document, the finding of sources, the manifests of loader.py and "
-        "manifest.py and the engine with its store to plan.py, which writes plan.json in plan "
-        "format 2; gse apply loads the plan into Neo4j in one transaction, gse load plans and "
-        "applies in batches and several transactions, gse check compares the loaded graph "
-        "with the ledger's commit, and another program also writes the database. Colours give "
-        "the release of each part: the first brings the reader, the sources, GraphRules with "
-        "layout and project, facts per source, plan format 2, the rules id and compile "
-        "version on the ledger, and gse apply and gse check for a graph that graphstage alone "
-        "writes; the second brings the walk of two trees, the move to the next commit, gse "
-        "load, the load mark, the mark on relationships and the rule for another program's "
-        "relationships; the store and gse prune come with the second or the next.",
-    )
-
-    d.zone(20, 20, 940, 208, "gse plan <from> <to>", tone="plain", icon="terminal", mono=True)
-    d.small(236, 47, "from a commit to a plan, under GraphRules", anchor="start")
-    legend = (
-        (510, FIRST_RELEASE, "First release"),
-        (630, SECOND_RELEASE, "Second release"),
-        (768, SECOND_OR_NEXT, "With the second, or next"),
-    )
-
-    for x, color, term in legend:
-        _underline(d, x, 43, [color], width=20)
-        d.small(x + 26, 47, term, color=color, weight=600, anchor="start")
-
-    compile_row = [
-        (
-            86,
-            "git",
-            ("Git repository",),
-            (
-                ("a commit with", MUTED),
-                ("data files and", MUTED),
-                ("manifests/", MUTED),
-            ),
-            False,
-        ),
-        (
-            201,
-            "git-compare",
-            ("gitio.py",),
-            (
-                ("a commit's tree", MUTED),
-                ("a walk of two", SECOND_RELEASE),
-                ("trees by ids", SECOND_RELEASE),
-            ),
-            True,
-        ),
-        (
-            316,
-            "yaml",
-            ("The reader",),
-            (
-                ("read_document:", FIRST_RELEASE),
-                ("nested documents,", FIRST_RELEASE),
-                ("dates as text", FIRST_RELEASE),
-            ),
-            False,
-        ),
-        (
-            431,
-            "folder-tree",
-            ("Finding sources",),
-            (
-                ("a data file,", FIRST_RELEASE),
-                ("or a folder as", FIRST_RELEASE),
-                ("one node", FIRST_RELEASE),
-            ),
-            False,
-        ),
-        (
-            546,
-            "python",
-            ("loader.py", "manifest.py"),
-            (
-                ("GraphRules,", FIRST_RELEASE),
-                ("layout, project", FIRST_RELEASE),
-            ),
-            True,
-        ),
-        (
-            661,
-            "cog",
-            ("The engine",),
-            (
-                ("facts per source", FIRST_RELEASE),
-                ("the move to the", SECOND_RELEASE),
-                ("next commit", SECOND_RELEASE),
-            ),
-            False,
-        ),
-        (
-            776,
-            "database-zap",
-            ("The store",),
-            (
-                ("in the folder", SECOND_OR_NEXT),
-                ("cache= names", SECOND_OR_NEXT),
-                ("gse prune", SECOND_OR_NEXT),
-            ),
-            False,
-        ),
-        (
-            891,
-            "json",
-            ("plan.py",),
-            (
-                ("plan.json in", FIRST_RELEASE),
-                ("plan format 2", FIRST_RELEASE),
-            ),
-            True,
-        ),
-    ]
-
-    for cx, icon, labels, lines, mono in compile_row:
-        _part(d, cx, 84, icon, labels, lines, mono=mono)
-
-    for (cx, *_), (next_cx, *_) in zip(compile_row[:5], compile_row[1:6]):
-        d.arrow([(cx + 32, 106), (next_cx - 32, 106)])
-
-    d.arrow([(661, 80), (661, 70), (891, 70), (891, 80)])
-    d.arrow([(693, 106), (744, 106)], dashed=True, color=SECOND_OR_NEXT)
-    d.arrow([(808, 106), (859, 106)], dashed=True, color=SECOND_OR_NEXT)
-
-    d.zone(20, 248, 940, 236, "Loading and checking", tone="plain", icon="terminal")
-    d.small(216, 275, "from a plan to the database", anchor="start")
-    _beside(
-        d,
-        40,
-        294,
-        "file-json",
-        "gse apply plan.json",
-        (
-            ("for a graph that", FIRST_RELEASE),
-            ("graphstage alone writes", FIRST_RELEASE),
-        ),
-    )
-    d.arrow([(258, 316), (408, 316)])
-    d.small(333, 308, "one transaction", color=FIRST_RELEASE)
-    _beside(
-        d,
-        40,
-        390,
-        "package",
-        "gse load",
-        (
-            ("one call that plans and applies,", SECOND_RELEASE),
-            ("and finishes an interrupted load", SECOND_RELEASE),
-        ),
-    )
-
-    for y in (396, 408, 420):
-        d.arrow([(172, y), (408, y)])
-
-    d.small(290, 388, "batches, several transactions", color=SECOND_RELEASE)
-
-    d.box(410, 284, 250, 176)
-    _part(
-        d,
-        484,
-        298,
-        "bookmark-check",
-        ("Ledger",),
-        (
-            ("the applied commit", MUTED),
-            ("rules id and", FIRST_RELEASE),
-            ("compile version", FIRST_RELEASE),
-            ("a load mark", SECOND_RELEASE),
-        ),
-        mono=False,
-    )
-    _part(
-        d,
-        604,
-        298,
-        "neo4j",
-        ("Neo4j",),
-        (
-            ("nodes and", MUTED),
-            ("relationships", MUTED),
-        ),
-        mono=False,
-    )
-
-    _beside(
-        d,
-        730,
-        294,
-        "scale",
-        "gse check",
-        (
-            ("the loaded graph against", FIRST_RELEASE),
-            ("the ledger's commit", FIRST_RELEASE),
-            ("relationships by their mark", SECOND_RELEASE),
-        ),
-    )
-    d.arrow([(662, 316), (722, 316)], label="reads")
-    _beside(
-        d,
-        730,
-        390,
-        "cpu",
-        "Other programs",
-        (
-            ("nodes and relationships", SECOND_RELEASE),
-            ("of their own", SECOND_RELEASE),
-        ),
-        mono=False,
-    )
-    d.arrow([(722, 412), (662, 412)], label="writes")
-
-    d.icon("shield-check", 40, 504, size=24, color=INK)
-    d.small(
-        76,
-        521,
-        "A repository without a GraphRules class compiles to the same graph and the same plan "
-        "as in 0.2.2, apart from the fixes for every repository.",
-        anchor="start",
-    )
-    d.icon("cog", 40, 538, size=24, color=INK)
-    d.small(
-        76,
-        555,
-        "Another program adds nodes and relationships of its own. What it changes on a staged "
-        "node or relationship is drift, which gse check reports.",
-        anchor="start",
-    )
-    d.icon("database-zap", 40, 572, size=24, color=INK)
-    d.small(
-        76,
-        589,
-        "The store is one sqlite file per cache folder, and with it a new process starts "
-        "without a compile from nothing.",
-        anchor="start",
-    )
 
     return d
 
@@ -2792,7 +2515,7 @@ def shared_database() -> Diagram:
         "_Staged and staged relationships with _staged: true into a Neo4j database, with a "
         "ledger that holds the commit. Another program reads them and adds nodes and "
         "relationships of its own, also to and from staged nodes. A change that it makes to a "
-        "staged node or relationship is drift, which the check reports and a repair removes, "
+        "staged node or relationship is drift, which gse check reports and a plan from the graph removes, "
         "and its relationships on a node that a load deletes stop the load or go with the "
         "node, as the repository declares.",
     )
@@ -2862,14 +2585,8 @@ def shared_database() -> Diagram:
     d.code(478, 342, "applied_ref", KEY_BLUE)
     d.small(566, 342, "the commit it records", anchor="start")
     d.small(310, 364, "A load in several transactions adds the load mark:", anchor="start")
-    d.small(310, 381, "loading_from, loading_ref, loading_rules,", anchor="start", mono=True)
-    d.small(
-        310,
-        398,
-        "loading_compile_version, loading_id, loading_step",
-        anchor="start",
-        mono=True,
-    )
+    d.small(310, 381, "loading_from, loading_to, loading_plan,", anchor="start", mono=True)
+    d.small(310, 398, "loading_step, loading_id", anchor="start", mono=True)
 
     d.dot(42, 256, radius=5, fill=KEY_BLUE, stroke=KEY_BLUE)
     d.small(54, 260, "graphstage writes", color=KEY_BLUE, weight=600, anchor="start")
@@ -2893,13 +2610,13 @@ def shared_database() -> Diagram:
     notes = [
         (
             "ban",
-            "A change that another program makes to a staged node or relationship is drift: the "
-            "check reports it and a plan from the graph removes it.",
+            "A change that another program makes to a staged node or relationship is drift: "
+            "gse check reports it, and a plan from the graph removes it.",
         ),
         (
             "cog",
-            "No statement of graphstage's matches a node without _Staged or a relationship "
-            "without _staged: true, and the check leaves both out.",
+            "graphstage never changes a node without _Staged or a relationship without "
+            "_staged: true, and gse check leaves both out.",
         ),
         (
             "trash-2",
@@ -2920,12 +2637,11 @@ DIAGRAMS = [
     overview,
     files_to_graph,
     pipeline,
-    oracle,
+    compile_steps,
     apply_transaction,
     dev_environment,
     test_suite,
     fixture_history,
-    compile_modes,
     docs_site,
     shared_code_second_name,
     shared_code_one_process,
@@ -2946,7 +2662,6 @@ DIAGRAMS = [
     shared_code_class_option_4,
     shared_code_class_option_5,
     folder_nodes,
-    complete_use_pipeline,
     shared_database,
 ]
 
