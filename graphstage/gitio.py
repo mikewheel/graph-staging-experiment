@@ -1,232 +1,173 @@
-"""Reading from git: trees, data files and deltas.
+"""Reading a commit from git.
 
-- Data files (SPEC §1.3) are the paths of a tree that end in `.yaml`, `.yml`
-  or `.json` and lie outside manifests/. The compiler ignores every other
-  file.
-- A delta (SPEC §3.2) lists the files that differ between two commits as
-  added, modified or deleted. Rename detection is off, so a rename arrives
-  as a delete and an add, which the compiler pairs by key.
+The compiler asks for one folder or one file at a time, so a tree is read as
+far as the rules need it. It never reads the working directory.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from types import MappingProxyType
 
 import pygit2
 
-from .errors import GraphStageError, MissingObjectError, UnknownRefError
+from .errors import MissingObjectError, UnknownRefError
+from .text import printable
 
 DATA_SUFFIXES = (".yaml", ".yml", ".json")
-MANIFEST_DIR = "manifests/"
-
-GitDelta = list[tuple[Literal["A", "M", "D"], str]]
+MANIFESTS = "manifests"
 
 _PARTIAL_CLONE = (
-    "A partial clone (--filter) leaves objects out, and the compiler reads only "
-    "what is on disk: compile in a full clone."
+    "A partial clone (--filter) leaves objects out, and graphstage reads only what is on "
+    "disk: use a full clone."
 )
 
 
-def _stored(
-    repo: pygit2.Repository,
-    oid: pygit2.Oid,
-    path: str,
-) -> pygit2.Object:
-    """The object `oid`, which the tree holds at `path`."""
-    try:
-        return repo[oid]
-    except KeyError as exc:
-        raise MissingObjectError(
-            f"{path}: git object {oid} is not in this repository. {_PARTIAL_CLONE}"
-        ) from exc
-    except pygit2.GitError as exc:
-        raise MissingObjectError(
-            f"{path}: git object {oid} cannot be read ({exc}). The repository's object "
-            "store is damaged, and `git fsck` lists what is."
-        ) from exc
+@dataclass(frozen=True)
+class Entry:
+    """What a folder holds under one name."""
+
+    kind: str  # "file", "link" (a symbolic link), "folder" or "submodule"
+    oid: str
 
 
-def _tree_of(commit: pygit2.Commit) -> pygit2.Tree:
-    try:
-        return commit.tree
-    except (KeyError, pygit2.GitError) as exc:
-        raise MissingObjectError(
-            f"commit {str(commit.id)[:7]}: its tree is not in this repository. {_PARTIAL_CLONE}"
-        ) from exc
+def is_data_name(name: str) -> bool:
+    """Whether a file name has the ending of a data file, in any letter case."""
+    return name.lower().endswith(DATA_SUFFIXES)
+
+
+def suffix_of(name: str) -> str:
+    """The ending of a data file's name, in lower case."""
+    return next(
+        suffix
+        for suffix in DATA_SUFFIXES
+        if name.lower().endswith(suffix)
+    )
+
+
+def join(folder: str, name: str) -> str:
+    """The path of a name in a folder, where "" is the root."""
+    return f"{folder}/{name}" if folder else name
 
 
 def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
-    """A commit from whatever callers hold: a rev string ('main', a SHA), an
-    Oid, or a Commit. Raises UnknownRefError when the ref names no commit."""
-    if isinstance(ref, pygit2.Commit):
+    """The commit that a ref, an Oid or a Commit names."""
+    found = _resolve(repo, ref)
+
+    try:
+        return found.peel(pygit2.Commit)
+    except (ValueError, pygit2.GitError) as exc:
+        raise UnknownRefError(f"{str(ref)!r} does not name a commit in this repository") from exc
+
+
+def _resolve(repo: pygit2.Repository, ref) -> pygit2.Object:
+    if isinstance(ref, pygit2.Object):
         return ref
 
     try:
-        if isinstance(ref, pygit2.Oid):
-            return repo[ref].peel(pygit2.Commit)
-
-        return repo.revparse_single(str(ref)).peel(pygit2.Commit)
+        return repo[ref] if isinstance(ref, pygit2.Oid) else repo.revparse_single(str(ref))
     except (KeyError, ValueError, pygit2.GitError) as exc:
         raise UnknownRefError(f"{str(ref)!r} does not name a commit in this repository") from exc
 
 
-def is_data_path(path: str) -> bool:
-    return path.endswith(DATA_SUFFIXES) and not path.startswith(MANIFEST_DIR)
-
-
-def is_manifest_path(path: str) -> bool:
-    return path.startswith(MANIFEST_DIR) and path.endswith(".py")
-
-
-@dataclass(frozen=True)
-class _Entry:
-    """What a tree holds at one path."""
-
-    kind: str  # "file", "link" (a symbolic link), "folder" or "submodule"
-    oid: pygit2.Oid
-
-
-def _list_tree(
+def descends(
     repo: pygit2.Repository,
-    tree: pygit2.Tree,
-) -> dict[str, _Entry]:
-    """Every path of a tree, folders included, read in one walk."""
-    found: dict[str, _Entry] = {}
-
-    def walk(node: pygit2.Tree, prefix: str) -> None:
-        for entry in node:
-            path = f"{prefix}{entry.name}"
-
-            if entry.type_str == "tree":
-                found[path] = _Entry("folder", entry.id)
-                walk(_stored(repo, entry.id, f"{path}/"), f"{path}/")
-            elif entry.type_str == "commit":
-                found[path] = _Entry("submodule", entry.id)
-            elif entry.filemode == pygit2.enums.FileMode.LINK:
-                found[path] = _Entry("link", entry.id)
-            else:
-                found[path] = _Entry("file", entry.id)
-
-    walk(tree, "")
-
-    return found
+    commit: str,
+    ancestor: str,
+) -> bool:
+    """Whether a commit is `ancestor` or comes after it."""
+    return commit == ancestor or repo.descendant_of(commit, ancestor)
 
 
 class TreeView:
-    """One commit's tree, seen the way the compiler needs it: manifest sources
-    by sorted path, candidate data files, single-blob reads.
+    """The files of one commit, or of a tree that no commit names, such as the
+    result of a merge that nobody has stored.
 
-    The tree is listed once, on first use. Asking git for one path at a time
-    makes it read the whole folder listing again for every file in the
-    folder, which is quadratic in the size of a folder."""
+    Paths are relative to the root of the repository, and "" is the root."""
 
     def __init__(self, repo: pygit2.Repository, ref):
         self.repo = repo
-        self.commit = resolve_commit(repo, ref)
-        self.tree = _tree_of(self.commit)
-        self._listing: dict[str, _Entry] | None = None
+        found = _resolve(repo, ref)
 
-    @property
-    def sha(self) -> str:
-        return str(self.commit.id)
+        if isinstance(found, pygit2.Tree):
+            self.commit, tree = None, found
+        else:
+            commit = resolve_commit(repo, found)
+            self.commit, tree = str(commit.id), self._tree_of(commit)
 
-    def manifest_sources(self) -> list[tuple[str, str]]:
-        """[(path, source)] for every ``.py`` file under ``manifests/``, at any
-        depth, in sorted-path (discovery) order."""
-        return [
-            (path, self.read(path))
-            for path in self._paths()
-            if is_manifest_path(path)
-        ]
+        self.id = str(tree.id)
+        self._folders: dict[str, Mapping[str, Entry]] = {"": self._listed(tree)}
 
-    def data_paths(self) -> list[str]:
-        """Every candidate data-file path, sorted."""
-        return [
-            path
-            for path in self._paths()
-            if is_data_path(path)
-        ]
+    @staticmethod
+    def _tree_of(commit: pygit2.Commit) -> pygit2.Tree:
+        try:
+            return commit.tree
+        except (KeyError, pygit2.GitError) as exc:
+            raise MissingObjectError(
+                f"commit {str(commit.id)[:7]}: its tree is not in this repository. {_PARTIAL_CLONE}"
+            ) from exc
+
+    @staticmethod
+    def _listed(tree: pygit2.Tree) -> Mapping[str, Entry]:
+        found = {}
+
+        for entry in tree:
+            kind = {"tree": "folder", "commit": "submodule"}.get(entry.type_str, "file")
+
+            if entry.filemode == pygit2.enums.FileMode.LINK:
+                kind = "link"
+
+            found[entry.name] = Entry(kind, str(entry.id))
+
+        return MappingProxyType(dict(sorted(found.items())))
+
+    def folder(self, path: str) -> Mapping[str, Entry]:
+        """What lies directly in a folder, by name, in name order. Empty for a
+        path that is no folder."""
+        if path not in self._folders:
+            entry = self.entry(path)
+            is_a_folder = entry is not None and entry.kind == "folder"
+            self._folders[path] = self._listed(self._object(entry.oid, path)) if is_a_folder else {}
+
+        return self._folders[path]
+
+    def entry(self, path: str) -> Entry | None:
+        folder, _, name = path.rpartition("/")
+
+        return self.folder(folder).get(name)
 
     def kind(self, path: str) -> str | None:
-        """What this tree holds at `path`: "file", "link" (a symbolic link),
-        "folder", "submodule", or None for nothing."""
-        entry = self._entries().get(path)
+        """"file", "link", "folder" or "submodule", and None for nothing."""
+        if path == "":
+            return "folder"
+
+        entry = self.entry(path)
 
         return entry.kind if entry else None
 
-    def has_data_file(self, path: str) -> bool:
-        """Existence-gate for auto-hydration: is this exact path a candidate
-        data file in THIS tree?"""
-        return is_data_path(path) and self.kind(path) in ("file", "link")
+    def children(self, path: str) -> tuple[str, ...]:
+        """The names directly in a folder, in name order."""
+        return tuple(self.folder(path))
 
-    def read(self, path: str) -> str | None:
-        """One blob's text as of this tree, or None if absent."""
-        entry = self._entries().get(path)
+    def read(self, path: str) -> bytes | None:
+        """The content of a file, and None when there is no file at the path."""
+        entry = self.entry(path)
 
-        if entry is None or entry.kind not in ("file", "link"):
-            return None
+        return self.blob(entry.oid, path) if entry and entry.kind == "file" else None
 
-        """
-        Bytes that are not UTF-8 survive as surrogates, so the read succeeds
-        and the parser reports such a file as PARSE_ERROR.
-        """
-        return _stored(self.repo, entry.oid, path).data.decode("utf-8", "surrogateescape")
+    def blob(self, oid: str, path: str = "") -> bytes:
+        return self._object(oid, path).data
 
-    def _entries(self) -> dict[str, _Entry]:
-        if self._listing is None:
-            self._listing = _list_tree(self.repo, self.tree)
-
-        return self._listing
-
-    def _paths(self) -> list[str]:
-        """Every path that is not a folder, sorted."""
-        return sorted(
-            path
-            for path, entry in self._entries().items()
-            if entry.kind != "folder"
-        )
-
-
-def git_delta(repo: pygit2.Repository, old_ref, new_ref) -> GitDelta:
-    """Raw A/M/D statuses old_ref -> new_ref, rename detection OFF.
-
-    `old_ref=None` means "before the first commit": every file arrives as an
-    add (the same swap trick the fixture's diff_for uses — diffing a first
-    commit against the empty tree the wrong way round reports everything as
-    deleted).
-    """
-    new_tree = _tree_of(resolve_commit(repo, new_ref))
-    old_tree = None if old_ref is None else _tree_of(resolve_commit(repo, old_ref))
-
-    try:
-        if old_tree is None:
-            diff = new_tree.diff_to_tree(swap=True)
-        else:
-            diff = repo.diff(old_tree, new_tree)
-    except (KeyError, pygit2.GitError) as exc:
-        raise MissingObjectError(
-            f"cannot compare the two commits ({exc}). {_PARTIAL_CLONE}"
-        ) from exc
-
-    # NEVER diff.find_similar(): the compiler must see renames as D+A.
-
-    out: GitDelta = []
-
-    for delta in diff.deltas:
-        status = delta.status_char()
-
-        if status == "A":
-            out.append(("A", delta.new_file.path))
-        elif status == "M":
-            out.append(("M", delta.new_file.path))
-        elif status == "D":
-            out.append(("D", delta.old_file.path))
-        else:
-            raise GraphStageError(
-                f"unexpected git delta status {status!r} for "
-                f"{delta.old_file.path} -> {delta.new_file.path}; "
-                "the compiler only speaks raw A/M/D"
-            )
-
-    return out
+    def _object(self, oid: str, path: str) -> pygit2.Object:
+        try:
+            return self.repo[oid]
+        except KeyError as exc:
+            raise MissingObjectError(
+                f"{printable(path)}: git object {oid} is not in this repository. {_PARTIAL_CLONE}"
+            ) from exc
+        except pygit2.GitError as exc:
+            raise MissingObjectError(
+                f"{printable(path)}: git object {oid} cannot be read ({exc}). The repository's "
+                "object store is damaged, and `git fsck` lists what is."
+            ) from exc

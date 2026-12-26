@@ -9,6 +9,7 @@ printed, or sent to the database.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
@@ -95,3 +96,48 @@ def visible_block(text: str, indent: str) -> str:
         visible(line)
         for line in text.splitlines()
     )
+
+
+def near(name: str, known: Iterable[str]) -> str | None:
+    """The first of the known names that `name` is close to, or None.
+
+    Close is one letter added, left out, changed or swapped with its
+    neighbour, a final `s` or `es`, or a difference in letter case and
+    underscores alone."""
+    return next(
+        (
+            other
+            for other in known
+            if other != name and _is_close(name, other)
+        ),
+        None,
+    )
+
+
+def _is_close(a: str, b: str) -> bool:
+    if a.replace("_", "").lower() == b.replace("_", "").lower():
+        return True
+
+    short, long = sorted((a, b), key=len)
+
+    if long in (f"{short}s", f"{short}es"):
+        return True
+
+    start = next(
+        (
+            at
+            for at, (left, right) in enumerate(zip(short, long))
+            if left != right
+        ),
+        len(short),
+    )
+
+    if len(long) == len(short) + 1:
+        return short[start:] == long[start + 1 :]
+
+    if len(long) > len(short):
+        return False
+
+    swapped = short[start + 1 : start + 2] + short[start : start + 1] + short[start + 2 :]
+
+    return short[start + 1 :] == long[start + 1 :] or swapped == long[start:]

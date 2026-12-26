@@ -1,116 +1,101 @@
-"""The state model (SPEC §1).
+"""The graph as a value.
 
-Keys share one namespace. PathIdentity keys are unique because paths are, and
-FieldIdentity keys are the author's to keep unique. One key from several
-manifests on the same file is one node with every label. One key from two
-files is a DUPLICATE_KEY error. A prefix on the ids of a dataset gives it a
-namespace of its own.
+A `Snapshot` is the graph that one commit gives: its nodes by key, and its
+relationships with their properties. Keys share one namespace across all kinds
+of node, so a repository gives its ids a prefix for each kind.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
-Scalar = str | int | float | bool
-Value = Scalar | list[Scalar]  # of a property; data files give scalars only
+from .values import Value, clean, same_props
+
 Key = str
-
-Edge = tuple[Key, str, Key]  # (src_key, REL_TYPE, dst_key)
-
-
-def same_scalar(a: Value, b: Value) -> bool:
-    """Whether two property values have the same type and the same value.
-
-    Python compares `True == 1` and `1 == 1.0` as equal. Neo4j stores a
-    boolean, an integer and a float as three different values, so a change
-    between them is a property update. Lists are compared by their elements
-    in the same way.
-    """
-    return type(a) is type(b) and repr(a) == repr(b)
+Edge = tuple[Key, str, Key]  # where it starts, its type, where it ends
 
 
-def own_props(props: dict[str, Value]) -> dict[str, Value]:
-    """A copy of a property map that shares no list with the caller's. A
-    tuple becomes a list, which is what a plan file and the database give
-    back for one."""
-    return {
-        name: list(value) if isinstance(value, (list, tuple)) else value
-        for name, value in dict(props).items()
-    }
+def frozen_props(props: Mapping[str, Value]) -> Mapping[str, Value]:
+    """A copy of a property map that nobody can change, in name order."""
+    return MappingProxyType(
+        {
+            name: clean(props[name])
+            for name in sorted(props)
+        }
+    )
 
 
 def several_names(
     names: Iterable[str],
     field: str,
 ) -> Iterable[str]:
-    """The names given for a field that holds several. One string is refused,
+    """The names given for a field that holds several. One text is refused,
     because each of its letters would become a name."""
     if isinstance(names, str):
-        raise TypeError(f"{field} must be a list of strings, not {names!r}")
+        raise TypeError(f"{field} must be a list of names, not {names!r}")
 
     return names
 
 
-def same_props(a: dict[str, Value], b: dict[str, Value]) -> bool:
-    """Whether two property maps hold the same fields with the same typed values."""
-    return a.keys() == b.keys() and all(
-        same_scalar(a[name], b[name])
-        for name in a
-    )
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class NodeRecord:
-    """What the graph holds about one node.
-
-    `labels` are computed on every compile from the manifests that match the
-    file, so a node gains and loses labels as its file changes. The key
-    identifies the node.
-
-    `props` holds every top-level field of the file, including the fields
-    that hold references, such as `team` or `mentor`. Edges are derived from
-    these values, which is why open obligations can be computed from the
-    state alone (SPEC §1.2). The compiler's values are scalars, and a record
-    that a caller builds can hold flat lists as well (SPEC §4).
-    """
+    """The labels and the properties of one node. `_Staged` and `_key`, which
+    every node has in the database, are left out."""
 
     labels: frozenset[str]
-    props: dict[str, Value]
+    props: Mapping[str, Value]
 
     def __post_init__(self) -> None:
         labels = several_names(self.labels, "NodeRecord.labels")
         object.__setattr__(self, "labels", frozenset(labels))
-        object.__setattr__(self, "props", own_props(self.props))
+        object.__setattr__(self, "props", frozen_props(self.props))
 
     def __eq__(self, other: object) -> bool:
-        """Equality compares property values with their types (see `same_scalar`)."""
+        """Values are compared with their types (`values.same_value`)."""
         if not isinstance(other, NodeRecord):
             return NotImplemented
 
         return self.labels == other.labels and same_props(self.props, other.props)
 
+    __hash__ = None
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, eq=False)
 class Snapshot:
-    """The graph that one commit implies.
+    """The graph of one commit. Every relationship joins two nodes of the
+    snapshot."""
 
-    Two functions produce one: `materialize(repo, ref)` builds it from
-    nothing, and `apply_changeset(prev, changeset)` advances the snapshot of
-    an earlier commit. The tests check that the two agree (SPEC §8).
-
-    A snapshot holds nodes and edges. Open obligations and unresolved path
-    references are computed from the properties when needed (SPEC §1.2).
-
-    Snapshots are frozen values. `apply_changeset` returns a new one.
-    """
-
-    nodes: dict[Key, NodeRecord] = field(default_factory=dict)
-    edges: frozenset[Edge] = field(default_factory=frozenset)
+    nodes: Mapping[Key, NodeRecord] = field(default_factory=dict)
+    edges: Mapping[Edge, Mapping[str, Value]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "edges", frozenset(self.edges))
+        nodes = dict(self.nodes)
+        edges = {
+            tuple(edge): frozen_props(props)
+            for edge, props in dict(self.edges).items()
+        }
 
-    @classmethod
-    def empty(cls) -> "Snapshot":
-        return cls(nodes={}, edges=frozenset())
+        for src, rel, dst in edges:
+            for key in (src, dst):
+                if key not in nodes:
+                    raise ValueError(f"the edge ({src!r})-[{rel}]->({dst!r}) names no node {key!r}")
+
+        object.__setattr__(self, "nodes", MappingProxyType(nodes))
+        object.__setattr__(self, "edges", MappingProxyType(edges))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Snapshot):
+            return NotImplemented
+
+        return (
+            dict(self.nodes) == dict(other.nodes)
+            and self.edges.keys() == other.edges.keys()
+            and all(
+                same_props(props, other.edges[edge])
+                for edge, props in self.edges.items()
+            )
+        )
+
+    __hash__ = None
