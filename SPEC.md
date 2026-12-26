@@ -507,7 +507,7 @@ A plan compares any two commits, in either direction. It has no ops when either 
 | An edited field | Sets the property. An edited reference deletes one relationship and creates another |
 | A removed field | Removes the property and the relationship it gave |
 | A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [path reference](#path-references) that names the old path gives no relationship, with a `BROKEN_PATH` warning |
-| An edited `id` | Deletes the node and creates another, with a `REIDENTIFICATION` warning. When the file moves as well, it is a deleted record and a new one |
+| An edited `id` | Deletes the node and creates another, with a `REIDENTIFICATION` warning. When the file moves as well, the warning needs the labels and all other properties and references to be the same, and no second record like it |
 | A deleted record | Deletes the node and its relationships |
 | An edited manifest | Whatever the new rules change in the graph |
 | Another parent | Changes the relationship, with a `PARENT_CHANGED` warning when a rule for nesting gave it |
