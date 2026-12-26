@@ -15,37 +15,51 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
 
 ## Declarations in place of code
 
-1. **Which data gets a declaration of its own** (decide). Five kinds of data need a `project` method, files written by a script, or another shape of the data today. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`.
+1. **Which data gets a declaration of its own** (decide). Three trial repositories, for a library, an inventory of services and a festival, were built from the guides alone. The kinds of data below needed a `project` method, a script, or another shape of the data. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`. [Declarations in place of code](plans/data-model.md#declarations-in-place-of-code) has the rule for each argument.
+
+   Small changes:
 
    | Data | Wanted in the graph | Today | Possible declaration |
    |---|---|---|---|
-   | `stops: [refuge-quillbrook, refuge-fernhollow]` | `-[CALLS_AT {position: 1}]->`, `-[CALLS_AT {position: 2}]->` | A `project` method of 4 lines | `EdgeRule("stops", "CALLS_AT", position_as="position")` |
+   | `surfcae: gravel` in one track | An error, because every track has a `surface` | The track has no `surface`. The plan lists the new name `surfcae` once and has no error. A `project` method of 3 lines finds it | `required_fields = ("surface",)` |
    | `kind: wetland` | `(:Refuge:Wetland)` | A `project` method of 3 lines, or a manifest for each value | `labels_from = {"kind": {"wetland": "Wetland"}}` |
-   | `contact: {office: {agency: agency-tamberly-lands}}` | `-[CONTACT]->(agency-tamberly-lands)` | A `project` method of 3 lines | `EdgeRule("contact.office.agency", "CONTACT")` |
+   | `crew: [{agency: agency-tamberly-lands, task: survey}]` | `-[SURVEYED_BY]->` | `type_from="task"` gives the type `survey` | `EdgeRule("crew", {"survey": "SURVEYED_BY"}, type_from="task", key_from="agency")` |
+   | `title: Quillbrook` in some refuges, `name: Quillbrook` in others | One property `name` | A `project` method of 5 lines, and `ignore_fields` | `rename = {"title": "name"}` |
+   | `stops: [refuge-quillbrook, refuge-fernhollow]` | `-[CALLS_AT {position: 1}]->`, `-[CALLS_AT {position: 2}]->` | A `project` method of 4 lines | `EdgeRule("stops", "CALLS_AT", position_as="position")` |
+   | `"opened": "1987-05-02"` in a JSON file | A date | Text. A `project` method of 3 lines for each field | `temporal = ("opened",)` |
+   | `refuge.yaml` in some folders, `refuge.json` in others | One kind of node | A second class with `layout = Folder("refuge.json")` | `layout = Folder("refuge")` |
+   | A second label for some records of a kind | `(:Guided:Track)` | A manifest that repeats `layout = Tracks.layout`. Without that line it is asked about data files alone | The same manifest without `layout` |
+
+   Larger changes, the last one the largest:
+
+   | Data | Wanted in the graph | Today | Possible declaration |
+   |---|---|---|---|
+   | `contact: {office: {agency: agency-tamberly-lands}}`, or a mapping keyed by name: `gates: {north: {width: 4}, south: {width: 3}}` | `-[CONTACT]->(agency-tamberly-lands)`, and `gates_north_width: 4` | A `project` method of 3 to 5 lines | `EdgeRule("contact.office.agency", "CONTACT")`, `flatten = ("gates.*",)` |
+   | `number: 2` in a track that lies in the folder of a refuge | The key `refuge-quillbrook/2` | An `id` in each file that repeats the key of the refuge | `FieldIdentity("number", within_parent=True)` |
+   | `region: Harbor`, the name of a region | `-[IN_REGION]->(region-harbor)` | A `DANGLING_REF` error. The files are written with keys | `EdgeRule("region", "IN_REGION", by="name")` |
    | `tags: [wetland, birds]` | `-[TAGGED]->(:Tag {name: "wetland"})` | A file for each tag, and an `EdgeRule` | `EdgeRule("tags", "TAGGED", creates="Tag")` |
    | One agency as `owner` since 1974 and as `warden` since 2010 | Two `MANAGED_BY` relationships between the same two nodes | An `EDGE_CONFLICT` error. A type for each role, or a record for each period | `EdgeRule("managers", ..., named_by="since")` |
 
    Background:
    - **A declaration** is an attribute of a manifest class, such as `edges = [EdgeRule("region", "IN_REGION")]`. graphstage checks it when it loads the manifests, and `gse show` names it as the origin of a relationship.
-   - **`project`** is the method of a manifest that says in Python what a record gives its node. It can do everything that the first three rows ask for.
+   - **`project`** is the method of a manifest that says in Python what a record gives its node. It can do everything that the first table asks for, apart from the marker and the layout.
    - **A key one level down**, as in `contact: {agency: agency-tamberly-lands}`, has a declaration already: `flatten = ("contact",)` with `EdgeRule("contact", "CONTACT", key_from="agency")`.
-   - **A value two levels down**, as in `contact: {office: {phone: "5550134"}}`, needs `project` as well, because `flatten` goes one level deep. The path of the third row would serve `flatten` too.
 
    Options:
    1. **None for now.** A repository keeps such a method in a shared base class.
       - Pros: nothing to build, and the list of arguments stays short.
       - Cons: each repository writes and tests the same few lines.
-   2. **The first three rows.** Each argument replaces a `project` method.
-      - Pros: such data takes one line. A misspelled `kind` is an error with its place. Under a day each for the first two, a few days for the third.
-      - Cons: three more arguments to learn, and `project` stays for conditions and calculations.
-   3. **The first four rows.**
-      - Pros: tags become shared nodes without a file for each. A few days more.
-      - Cons: a node that no file describes is new to the model, and needs a rule for its key and for when it goes.
-   4. **All five.**
-      - Pros: two relationships of one type between two nodes keep their data in one hop.
-      - Cons: a week or more. The graph model, the plan file, the statements and `gse check` all have to tell such relationships apart.
+   2. **The first table.** Each argument replaces a method or a class.
+      - Pros: such data takes one line. A misspelled field or `kind` becomes an error with its place, where today the plan passes.
+      - Cons: eight more things to learn, and `project` stays for conditions and calculations.
+   3. **The first table, then paths, keys within a parent and references by name.**
+      - Pros: data from other programs loads without a script that rewrites it.
+      - Cons: each of the three changes how a key is found. A reference by name breaks when a second record gets the same name.
+   4. **All of them.**
+      - Pros: tags become shared nodes without a file for each, and two relationships of one type between two nodes keep their data in one hop.
+      - Cons: the largest changes. A node that no file describes is new to the model, and the plan file, the statements and `gse check` have to tell relationships of one type apart.
 
-   Recommended: option 2, one argument at a time as a second manifest repeats the same method, because each is small and changes nothing for a repository that does not use it.
+   Recommended: option 2, with `required_fields` and `labels_from` first, because these two also find mistakes that pass today.
 
 ## A graph in regular use
 
