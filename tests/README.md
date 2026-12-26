@@ -167,7 +167,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | Branch | From | Change | Plan |
 |---|---|---|---|
 | `b3-conflict` | B2 | Two manifests take grace and give different keys | Refused with `IDENTITY_CONFLICT` |
-| `b3-agree` | B2 | The two manifests give one key | One node with both labels |
+| `b3-agree` | B2 | The two manifests give one key | One node with both labels, and a `SEVERAL_KINDS` warning |
 | `b4-duplicate-key` | B2 | Add ivan with the id of bob | Refused with `DUPLICATE_KEY` |
 | `e1-block` | D2 | Set `on_delete = "block"` for teams, then delete the analytics team | Nothing, then refused with `BLOCKED_DELETE` |
 

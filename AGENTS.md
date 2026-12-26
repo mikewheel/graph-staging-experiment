@@ -225,7 +225,7 @@ wrote plan.json
 | Exit status | 0. With 2, the plan lists errors, each with its file and place |
 | `New names` | Only names that you meant. A misspelled field shows here as a property of few nodes |
 | `Unused` | Absent. See [Unused rules](#unused-rules) |
-| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. See [Unclaimed files](#unclaimed-files) for the most common one |
+| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too. See [Unclaimed files](#unclaimed-files) for the most common one |
 | `pending` in the summary | 0, or the references that a later commit resolves |
 
 Correct the files, commit and plan again until this holds. One plan lists the mistakes of all records, once every module under `manifests/` loads.

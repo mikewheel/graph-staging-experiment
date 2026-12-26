@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from itertools import chain
@@ -206,13 +206,54 @@ def _put_together(
         sources=MappingProxyType(found.sources),
         pending=together.pending(),
         errors=errors,
-        warnings=unclaimed_warnings(found.unclaimed),
+        warnings=(
+            *unclaimed_warnings(found.unclaimed),
+            *entries(CompileWarning, _of_several_kinds(rules, found)),
+        ),
         unused=() if rules is None else _unused(rules, found, is_sound=not errors),
         labels=MappingProxyType({
             loaded.qualname: loaded.labels
             for loaded in (rules.manifests if rules else ())
         }),
     )
+
+
+def _of_several_kinds(rules: Rules | None, found: Found) -> Iterator[Mistake]:
+    """The records that several manifests with an identity take. One of them
+    with a base class among the others, as `class Marshes(Refuges)`, was
+    written to take the same records."""
+    kinds = {
+        loaded.qualname: loaded
+        for loaded in (rules.manifests if rules else ())
+        if loaded.identity is not None
+    }
+
+    for source in found.sources.values():
+        takers = [
+            kinds[name]
+            for name in source.facts.matched
+            if name in kinds
+        ]
+        apart = [
+            taker.name
+            for taker in takers
+            if not any(
+                other is not taker and isinstance(other.manifest, type(taker.manifest))
+                for other in takers
+            )
+        ]
+
+        if source.facts.key is not None and len(apart) > 1:
+            names = " and ".join(apart)
+            yield Mistake(
+                "SEVERAL_KINDS",
+                source.path,
+                "",
+                f"{names} each take this record, so its node has the labels of all of them; narrow a `matches`, "
+                "or set identity = None on a manifest that only adds a label",
+                key=source.facts.key,
+                group=names,
+            )
 
 
 def mistakes_of(source: Source) -> list[Mistake]:
