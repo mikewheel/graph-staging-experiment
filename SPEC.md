@@ -1,501 +1,783 @@
 # graphstage reference
 
-What the compiler reads, what it produces and what it refuses. Section numbers are stable: the code and the tests cite them as `SPEC §n`.
+The rules of graphstage: what a repository of data files declares, which graph a commit gives, and what a load writes to the database.
 
-## 1. State model
+| Word | Meaning |
+|---|---|
+| Record | A data file, or a folder with a marker file, that becomes one node. The Python interface and some messages say *source* |
+| Manifest | A Python class that says which records are of one kind and what they give the graph |
+| Plan | The changes that lead from the graph of one commit to the graph of another |
+| Ledger | A node in the database that says which commit the graph is at |
 
-```python
-Scalar = str | int | float | bool
-Value = Scalar | list[Scalar]        # data files give scalars only (§1.3, §4)
-Key = str
-Edge = tuple[Key, str, Key]          # (source key, relationship type, target key)
+## 1. The graph
 
-@dataclass(frozen=True)
-class NodeRecord:
-    labels: frozenset[str]
-    props: dict[str, Value]
-
-@dataclass(frozen=True)
-class Snapshot:
-    nodes: dict[Key, NodeRecord]
-    edges: frozenset[Edge]
+```yaml
+# agencies/tamberly.yaml
+id: agency-tamberly-lands
+name: Tamberly Lands
+founded: 1974-04-01
+region: region-harbor
 ```
 
-A `Snapshot` is the graph one commit implies.
-
-| Part | Rule |
-|---|---|
-| Node | One data file that at least one manifest matches |
-| Key | The node's identity. Keys share one namespace across the whole repository, and two files that resolve to one key are a `DUPLICATE_KEY` error |
-| Labels | The `label` of every manifest that matches the file, computed again on every compile |
-| Properties | Every top-level field of the file, including the fields that hold references |
-| Edge | Derived from a property: a declared rule or a path reference (§1.1). Edges carry no properties, and two nodes have at most one edge of a type in each direction |
-| Equality | Two property values are equal when they have the same type and the same value. `true`, `1` and `1.0` are three values, and so are `0.0` and `-0.0`. Lists are equal when their elements are, in order |
-
-### 1.1 Reference resolution
-
-| | Declared rule | Path reference |
-|---|---|---|
-| Written as | `EdgeRule(field, type, target)` in a manifest | Nothing: any string field whose value is the path of a data file |
-| Field value | The key of the target node. A value of another type is converted with `str()` | A relative path ending in `.yaml`, `.yml` or `.json`, with no empty, `.` or `..` segment |
-| Resolves when | A node with that key exists and carries a label of the `target` dataset | The path is a data file in the commit and that file is a node |
-| Target key | The field value | The key of the file at that path |
-| Edge type | The rule's `type` | `canon(field)`: `mentor` gives `MENTOR`, `reportsTo` gives `REPORTS_TO`, `works-with` gives `WORKS_WITH` |
-| Unresolved | `on_missing="fail"`: a `DANGLING_REF` error. `on_missing="defer"`: a `PendingEdge` | The value stays a plain property |
-
-A field with a declared rule is never read as a path reference. `canon` keeps ASCII letters and digits only, and a field name that has none gives no edge.
-
-### 1.2 Derived views
-
-Open obligations and unresolved path references are computed from the properties on every compile and stored nowhere. Each compile resolves the references of every file of the target commit, so:
-
-- an edge is created in the commit that adds its target, even when the source file is unchanged;
-- an edge is deleted in the commit that removes its target, re-keys it or takes away the label a rule requires;
-- every plan without an error lists every obligation that is open at its target commit.
-
-### 1.3 Input discipline
-
-A candidate data file is a path ending in `.yaml`, `.yml` or `.json` outside `manifests/`. Every other file is ignored. A candidate that no manifest matches is ignored too, whatever it holds.
-
-A file that a manifest matches must be a flat mapping of field names to scalars. One that is empty, or holds only `null`, has no fields. Each row is a `PARSE_ERROR` naming the file:
-
-| Content | Example |
-|---|---|
-| Text that does not parse, or is not UTF-8 | |
-| A top level that is not a mapping | a list, a bare string |
-| A value that is not a string, number or boolean | a list, a nested mapping, `null`, an empty value, an unquoted date |
-| A float that is not finite | `.inf`, `.nan` |
-| An integer outside 64 bits | |
-| A field name that is repeated, empty, not a string, or `_key` | |
-| A symbolic link in place of a regular file | |
-| More than 100 levels of nesting, or more than 1,000,000 keys and values with each YAML alias counted as a copy of what it names | |
-
-A `.json` file is strict JSON. A `.yaml` or `.yml` file is YAML 1.1 as PyYAML's safe loader reads it:
-
-| Unquoted text | Read as |
-|---|---|
-| `yes`, `no`, `on`, `off`, `true`, `false`, also capitalized or in upper case | A boolean |
-| `0123`, `0x1F`, `1_000` | The integers 83, 31 and 1000 |
-| `12:30:00` | The integer 45000 |
-| `2024-01-15` | A date, which is refused |
-| `1e3` | The string `1e3` |
-
-Quote any text that could be read as another type.
-
-`ctx.data()` returns `{}` for a file that does not parse, so a predicate can test the content of any file. A file matched only by its content is therefore not a node while it is unreadable, and no error names it.
-
-Reserved names: the property `_key` and the labels `_Staged` and `_StagingMeta`.
-
-## 2. Manifests
-
-A manifest is a `NodeManifest` subclass in a Python file under `manifests/` of the data repository. The compiler reads manifest code from the commit it compiles, so a change of rules is a commit like any other.
-
 ```python
+# manifests/agencies.py
 from graphstage import EdgeRule, FieldIdentity, NodeManifest
 
 
-class People(NodeManifest):
-    label = "Person"
+class Agencies(NodeManifest):
+    label = "Agency"
     identity = FieldIdentity("id")
-    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer")]
-    on_delete = "block"
+    edges = [EdgeRule("region", "IN_REGION", target="regions")]
 
     def matches(self, ctx):
-        return ctx.path.startswith("people/")
+        return ctx.path.startswith("agencies/")
 ```
 
-| Attribute | Value | Default |
-|---|---|---|
-| `label` | The label of matching nodes: a letter followed by letters, digits and underscores | required |
-| `identity` | `FieldIdentity("field")`, `PathIdentity()` or `None` | `None` |
-| `edges` | A list or tuple of `EdgeRule` | `()` |
-| `on_delete` | `"block"` or `"cascade"` (§3.5) | `"block"` |
-| `matches(ctx)` | Whether the manifest claims the file. It must return `True` or `False` | required |
+```
+(agency-tamberly-lands :Agency {id: "agency-tamberly-lands", name: "Tamberly Lands",
+                                founded: 1974-04-01, region: "region-harbor"})
+(agency-tamberly-lands)-[IN_REGION]->(region-harbor)
+```
 
-### 2.1 FileContext
-
-`matches` and the identity strategies see one file through a `FileContext`:
-
-| Member | Returns |
+| Part | Rule |
 |---|---|
-| `ctx.path` | The file's path from the repository root |
-| `ctx.data()` | The top-level fields as a dict; `{}` when the file does not parse to a mapping |
-| `ctx.raw()` | The file's bytes |
-| `ctx.exists(path)` | Whether the commit holds a file or folder at `path`, written without a leading slash |
-| `ctx.children(path)` | The sorted paths directly inside a folder; `[]` for anything else. `""` is the root |
+| Node | One for each record |
+| Key | Identifies a node in the whole graph, across all labels. It is text of at most 4,000 bytes in the Unicode form NFC, without control characters and without white space at an end. A whole number gives its digits, so `7` and `"7"` are one key |
+| Labels | Those that the manifests of the record declare, and those that `node.label` adds |
+| Properties | One for each field of the record, unless a manifest says otherwise. A field that holds the key of another node is a property too |
+| Relationship | Has a start, a type, an end and properties. Two nodes have at most one of a type in each direction |
 
-A file whose manifests called `exists` or `children` is compiled again whenever one of those answers changes, so its labels and key follow the tree.
+### Names
 
-### 2.2 Identity
+| Name | Can be |
+|---|---|
+| Label, relationship type | Letters, digits and underscores, with a letter first |
+| Property | Any printable text without a backtick or a backslash. `_key` and `_staged` are reserved |
 
-| Strategy | Key | A file rename | An edit of the `id` field |
+### Values
+
+| Value | In a manifest | In Neo4j |
+|---|---|---|
+| Text | `str` | STRING |
+| Truth value | `bool` | BOOLEAN |
+| Whole number of 64 bits | `int` | INTEGER |
+| Fraction, finite | `float` | FLOAT |
+| Date | `date` | DATE |
+| Datetime without an offset | `datetime` | LOCAL DATETIME |
+| Datetime with an offset | `datetime` with a `datetime.timezone`, in whole minutes, at most 18 hours either way | ZONED DATETIME |
+| Time of day | `time` without an offset | LOCAL TIME |
+| List of values of one of these types, not empty | `list`, `tuple` | LIST |
+
+Two values are equal when both type and value are. `true`, `1` and `1.0` are three values, and so are two datetimes of one instant with different offsets. `-0.0` is stored as `0.0`.
+
+### The invariant
+
+The plan from commit A to commit B, applied to the graph of A, gives the graph that B gives when it is built from nothing. This holds for every two commits whose plan has no errors:
+
+```python
+old, new = compiler.compile(a), compiler.compile(b)
+apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
+```
+
+## 2. Data files
+
+A data file is a file outside `manifests/` whose name ends in `.yaml`, `.yml` or `.json`, in any letter case. All other files are ignored. graphstage reads the files of a commit, so an edit counts once it is committed.
+
+### Text without quotes in YAML
+
+Each type has one spelling:
+
+| Written | Read as |
+|---|---|
+| `true`, `false` | Truth value |
+| `42`, `-7`, `0` | Whole number |
+| `2.4`, `-0.5`, `1.0e+20` | Fraction |
+| `1987-05-02` | Date |
+| `2026-11-02T09:00:00`, `2026-11-02 09:00:00` | Datetime without an offset |
+| `2026-11-02T09:00:00Z`, `2026-11-02T09:00:00+02:00` | Datetime with an offset |
+| `09:30`, `09:30:00` | Time of day |
+| `null`, `~`, or nothing after the colon | No value, which no property holds. Leave the field out |
+
+A second can have up to six digits after the point. Text in quotes is always text. Any other text, such as `Quillbrook` or `y`, is text as well, unless a reader of YAML could take it for one of these types. Then it is refused, with a message that gives both ways to write it:
+
+| Refused | Write |
+|---|---|
+| `yes`, `no`, `on`, `off`, `True`, `NULL` | `true`, or `"yes"` for the text |
+| `0123`, `0x1F`, `1_000`, `+5`, `.5`, `1e3` | `1000`, or `"1_000"` |
+| `6:30`, `2026-1-2`, `2026-11-02T09:00` | `06:30`, or `"6:30"` |
+| `2026-02-30`, `24:00` | A date or a time that exists, or quotes |
+| `.inf`, `.nan`, a whole number outside 64 bits, a datetime outside the years 1 to 9999 in UTC | Quotes, or leave the field out |
+
+### JSON
+
+A `.json` file is strict JSON: no comments, no comma before a closing bracket, no `NaN`. A string is always text, so a manifest makes a date of it in `project`, with `date.fromisoformat`. A number with a point or an exponent is a fraction.
+
+### What a file must be
+
+A file that breaks one of these rules is a `PARSE_ERROR`, which lists every place in the file with its line:
+
+- It is UTF-8 text without control characters and without the marks of an unfinished merge. A byte order mark at the start is allowed.
+- It holds one document with a mapping at the top. A `Part` with `into` can hold a list as well.
+- It holds something. An empty file is refused.
+- Each field name is text and stands once in its mapping. A name such as `1` or `true` needs quotes.
+- In YAML, a comment after text without quotes stands on a line of its own, since `name: Quillbrook # 2` can mean two things. None stands in the place of a value either: `title: #1 Fan` needs quotes.
+- In YAML, the tags are `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!map` and `!!seq`. Anchors, aliases and `<<` work as usual.
+- It nests at most 100 levels and holds at most 1,000,000 keys and values, where an alias counts as a copy of what it names.
+- It is a regular file. A symbolic link is refused.
+
+## 3. Manifests
+
+The rules are Python classes in the files `manifests/**/*.py` of the same commit as the data. A link or a submodule in that folder is an error.
+
+```python
+# manifests/graph.py
+from graphstage import GraphRules
+
+
+class Graph(GraphRules):
+    ignore_paths = ("lookups/**", ".github/**")
+```
+
+```python
+# manifests/refuges.py
+from graphstage import EdgeRule, FieldIdentity, Folder, Ignored, NodeManifest, Part
+
+
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder(
+        "refuge.yaml",
+        Part("contact.yaml", optional=True),
+        Part("sources.yaml", into="sources"),
+        Ignored("history.yaml"),
+    )
+    edges = [EdgeRule("region", "IN_REGION", target="regions")]
+```
+
+### GraphRules
+
+A commit with data files or manifests has exactly one class that extends `GraphRules`, in any module. A class with `pass` alone takes every default. A commit with neither gives the empty graph.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `ignore_paths` | Patterns for data files that are no part of the graph, as paths from the root. `*` stays inside one folder, `**` crosses folders. `"**/draft-*.yaml"` also covers the root. A covered file is hidden from every manifest | `()` |
+| `nesting` | The relationship between a record and the record whose folder it lies in: a `ParentEdge` without a `parent`, `"fail"` or `"ignore"` | `ParentEdge("PARENT_OF", start="parent")` |
+| `relationship_types` | The types that the graph can have, including the one of `nesting`. Any other is an error | `None`, every type |
+| `node_labels` | The labels that `node.label` can give besides those that manifests declare | `None`, every label |
+| `foreign_relationships` | For a node that a load deletes and that has relationships of other programs: `"fail"` refuses the load, `"detach"` deletes them too | `"fail"` |
+
+### NodeManifest
+
+| Attribute | Meaning | Default |
+|---|---|---|
+| `label` or `labels` | One label, or a tuple of them. Required, one of the two | |
+| `identity` | Where the key comes from | `None` |
+| `layout` | The form of a record: `File()`, `Folder(...)`, or `any_of(File(), Folder(...))` | `File()` |
+| `matches(self, ctx)` | Whether a record is of this kind: exactly `True` or `False`. Required when the layout takes a data file. For a folder the marker decides, and `matches` can turn some down | `True` |
+| `edges` | A list of `EdgeRule` | `()` |
+| `parent_edges` | A list of `ParentEdge` | `()` |
+| `parent_required` | `True`, or a method `(self, ctx)`, makes a record that lies in no other record an error | `False` |
+| `on_delete` | `"block"` or `"cascade"`, for a record that others still refer to when it is deleted | `"block"` |
+| `flatten` | Fields that hold a mapping whose values become properties. `("address",)` gives `address_street`, `{"address": "addr_"}` gives `addr_street`, and `{"address": ""}` gives `street`. It goes one level deep | `()` |
+| `ignore_fields` | Fields to leave out: `"notes"`, `"address.floor"`, or `"sources[].url"` for the field of each entry | `()` |
+| `project(self, ctx, node)` | What the record gives its node | Each field becomes a property |
+
+- A record that several manifests take is one node with the labels of all of them. The rules of each apply.
+- A manifest that adds a label to the records of another one takes their layout: `layout = Refuges.layout`. With `File()`, the default, it is asked about data files and no folder.
+- A base class that is no kind of its own is declared with `class Record(NodeManifest, abstract=True)` and has no label.
+- A misspelled attribute, such as `edge`, is an error, and so is an argument of a rule among the attributes, such as `on_missing`.
+
+### Layouts
+
+```
+refuges/quillbrook-preserve/
+  refuge.yaml              the marker: this folder is a record of Refuges
+  contact.yaml             its fields join those of refuge.yaml
+  sources.yaml             its content becomes the field sources
+  history.yaml             left out, and never read
+  tracks/otter-loop/
+    track.yaml             a record of its own, with the refuge as its parent
+```
+
+- `Part("contact.yaml")` has to be there, and `optional=True` allows a folder without it.
+- A field that stands in two files of a record is a `PART_CONFLICT`.
+- Every other data file directly in the folder of a record is [unclaimed](#unclaimed-files).
+- A folder without a marker is no record, and the manifests are asked about each data file in it.
+- The root of the repository is no record. A marker there is unclaimed.
+- Markers of two kinds in one folder are a `MARKER_CONFLICT`. Two manifests can name one marker, and then give each file the same meaning.
+
+### Identity
+
+| `identity` | Key | When the record moves | When the field is edited |
 |---|---|---|---|
-| `FieldIdentity("id")` | `str()` of the field's value | Changes nothing | Deletes the node and creates another, with a `REIDENTIFICATION` warning |
-| `PathIdentity()` | The file's path | Deletes the node and creates another | Updates a property |
+| `FieldIdentity("id")` | The value of the field | Stays the same node | Becomes another node |
+| `PathIdentity()` | The path of the file or the folder | Becomes another node | A property changes |
+| `None` | That of another manifest that takes the record. When there is none, the key of a data file is its path, and a folder is a `NO_IDENTITY` error | | |
 
-- Every matching manifest that declares an identity must give the same key, or the file is an `IDENTITY_CONFLICT`.
-- A file whose matching manifests declare none is keyed by `PathIdentity`.
-- A missing or blank identity field is a `MISSING_IDENTITY_FIELD`.
+Manifests that take one record have to agree on its key.
 
-### 2.3 EdgeRule
+### EdgeRule
+
+**The field holds a key, or a list of keys.**
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+region: region-harbor
+near:
+  - refuge-fernhollow
+  - refuge-alderwick
+```
+
+```python
+EdgeRule("region", "IN_REGION", target="regions")
+EdgeRule("near", "NEAR", target=Label("Refuge"))
+```
+
+```
+(refuge-quillbrook)-[IN_REGION]->(region-harbor)
+(refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
+(refuge-quillbrook)-[NEAR]->(refuge-alderwick)
+```
+
+**The field holds entries.** `key_from` names the field of an entry that holds the key, and `props_from` the fields that become properties of the relationship.
+
+```yaml
+managers:
+  - agency: agency-tamberly-lands
+    role: owner
+    since: 2019
+  - agency: agency-fernhollow
+    role: warden
+```
+
+```python
+EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role", "since"))
+```
+
+```
+(refuge-quillbrook)-[MANAGED_BY {role: "owner", since: 2019}]->(agency-tamberly-lands)
+(refuge-quillbrook)-[MANAGED_BY {role: "warden"}]->(agency-fernhollow)
+```
+
+**Each entry names its own type.** `type_from` takes the place of the type.
+
+```yaml
+links:
+  - type: NEAR
+    to: refuge-fernhollow
+    miles: 12
+  - type: HAS_TRACK
+    to: track-otter-loop
+```
+
+```python
+EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))
+```
+
+```
+(refuge-quillbrook)-[NEAR {miles: 12}]->(refuge-fernhollow)
+(refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
+```
+
+A record without the field gives no relationship, and a field with one entry counts as a list of one. An empty list is an error, and so are two entries that give the same relationship. A rule takes the name of one field: a path such as `address.region` and a mark such as `managers[]` are refused. A field that `key_from` reads is no property of the node.
 
 | Argument | Meaning |
 |---|---|
-| `field` | The field that holds the target's key |
-| `type` | The relationship type: a letter followed by letters, digits and underscores |
-| `target` | The dataset of the target: the name of a manifest module, so `"teams"` is `manifests/teams.py`. The target node must carry the label of a manifest in that module |
-| `on_missing` | `"fail"` (default) or `"defer"` |
+| `target` | Which nodes the key can lead to: a manifest class, `Label("Refuge")`, the module of a manifest such as `"regions"` or `"reserves/refuges"`, or `any_of(...)` of these. By default any node |
+| `on_missing` | When no such node has the key: `"fail"`, the default, is an error, and `"defer"` makes the reference [pending](#pending-references) |
+| `props_from` | A tuple of fields, or a mapping from property to field: `{"distance": "miles"}` |
+| `incoming` | `True` lets the relationship start at the other node |
 
-One field gives at most one edge per rule. A relationship that needs properties of its own is modelled as a node with two references.
+### Path references
 
-### 2.4 Loading
+A text field that holds the path of a file of another record gives a relationship without a rule. Its type is the name of the field in upper case, with underscores between the words.
 
-| Rule | Detail |
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+managedBy: agencies/tamberly.yaml
+```
+
+```
+(refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands)
+```
+
+This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. The name of the field consists of letters from A to Z, digits and signs between them.
+
+A path that leads to no record is plain text and gives no error, also when a record has moved away from it. To have it checked, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
+
+### Nesting
+
+The parent of a record is the record of the nearest folder above it. Folders between the two that are no record are passed over. For the refuge and the track of [Layouts](#layouts):
+
+| Rule | Result |
 |---|---|
-| Modules | Every `.py` file under `manifests/`, in sorted path order. The dataset name is the path below `manifests/` without `.py` |
-| Manifests of a module | The `NodeManifest` subclasses the module defines and binds to a top-level name. One that a function of a package makes counts. One that the module imports, or that a module it imports has at its top level, belongs to the package. To make a manifest of such a class, subclass it: `class Teams(acme.Teams): pass`. The loader sets the attribute `__graphstage_run__` on each manifest class that a `class` statement builds. `import acme` does not import `acme.people`, so write `from acme import people` before an alias such as `Base = people.Person` |
-| A module with no manifest | A `MANIFEST_LOAD_ERROR`, except for `__init__.py` |
-| Imports | The standard library, graphstage and installed packages. An `import` statement that is relative, or that reads a module from the repository's working directory, is refused. `importlib` is not checked |
-| Code that manifest modules share | A manifest module can give itself a second name, `sys.modules["shared_rules"] = sys.modules[__name__]`, and the modules after it in path order import it under that name, with an `import` statement at the top of the module. The name lasts until the manifests of the commit have loaded: the loader removes it then, or when the load fails, so `setdefault` does what the assignment does, and a commit that imports the name before one of its own modules has set it has a `MANIFEST_LOAD_ERROR` with Python's `ModuleNotFoundError`. An `import` of the name inside `matches` or `key` runs when the name is gone, and is a `MANIFEST_LOAD_ERROR` that names the method. The name is for the module itself: another object that a module puts in `sys.modules` stays there for the later compiles of the process. [docs/shared-manifest-code.md](docs/shared-manifest-code.md) shows the rules for shared code on examples |
-| A class that shared code makes | A class that a function of the shared module makes for another module belongs to the module with the function. The other module subclasses it: `class Things(folder("Thing", "things/")): pass`. A top-level name bound to such a class with a `label` is a `MANIFEST_LOAD_ERROR`, because the class would leave its label out of the graph when dropped. The name is left alone when a manifest of the module, or of a module before it, extends the class, gives the same `label` and inherits `matches`. A subclass that overrides an attribute which `matches` reads is such a manifest. A subclass that replaces the `label`, or that widens `matches` with `super().matches(ctx) or ...`, is not such a manifest, even where the class is meant only as its base; `del Base` after the subclass removes the name |
-| Code of another compile | A compile takes its rules from the manifest modules that it ran. Each of these is a `MANIFEST_LOAD_ERROR`: an `import` statement that leads to a manifest module of another compile; a `class` statement that builds a manifest class in a function of another compile, which a package, the builtins or an object in `sys.modules` has kept; a class on a base that a `class` statement of another compile built; a top-level name for a class with a `label` that a `type(...)` call of another compile made. Two threads that compile at once, and share code under one name with `import` statements, each get the graph of their own commit or a `MANIFEST_LOAD_ERROR`. Not checked: a top-level name for a kept class that a `class` statement built, also one that a factory such as `folder` returned, which drops the class without an error, or stops a module with no other manifest with `defines no NodeManifest subclass`; a class that a `type(...)` call of another compile of the same module made from the code of packages alone; a `class` statement on a base that a `type(...)` call of another compile made, also one that a kept function makes with `type(...)`, which gives the class that compile's `label` and `matches`; a kept function that builds no class; a module read with `importlib` or from `sys.modules` |
-| Checks | An invalid `label`, `identity`, `on_delete` or `edges`, a rule whose `target` names no module, and any exception while the module runs are `MANIFEST_LOAD_ERROR`. The compiler reads the four declarations once |
-| No manifests | The commit compiles to an empty graph with a `NO_MANIFESTS` warning |
+| None | `(refuge-quillbrook)-[PARENT_OF]->(track-otter-loop)` |
+| `parent_edges = [ParentEdge("HAS_TRACK", parent=Label("Refuge"), start="parent")]` in `Tracks` | `(refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)` |
+| The same with `start="child"` | `(track-otter-loop)-[HAS_TRACK]->(refuge-quillbrook)` |
+| `nesting = "ignore"` in `GraphRules` | None |
+| `nesting = "fail"` in `GraphRules` | A `NO_RULE_FOR_PARENT` error |
 
-Manifest code must be a pure function of the `FileContext` members in §2.1: no file system, clock, network or randomness, and no state kept between calls. The compiler does not enforce this. A manifest that answers differently on a second run gives a wrong plan, or a `StateMismatchError` where the two answers contradict each other. Manifest code runs with the privileges of the process that compiles, so compile only repositories whose manifests are trusted.
+- `start` has to be given. `parent` takes the forms of `target`. The first `ParentEdge` of a manifest that fits the parent applies.
+- `GraphRules.nesting` applies when no `ParentEdge` fits and no `node.refer` names the key of the parent.
+- `props` holds properties of the relationship: a mapping, or a function `(ctx, parent)` that returns one.
 
-## 3. Compilation
-
-### 3.1 `materialize(repo, ref) -> Snapshot`
-
-Builds the graph of one commit from nothing: load the manifests, evaluate every candidate file (labels, key, properties), then resolve every reference. The result depends on the repository and the commit alone. A commit that does not compile raises `CompileFailed` with its errors.
-
-### 3.2 `compile_delta(prev, repo, old_ref, new_ref, delta) -> Changeset`
-
-Compiles the change from one commit to another into a list of ops (§4). `prev` is the graph at `old_ref` and `delta` is `git_delta(repo, old_ref, new_ref)`: a list of `("A" | "M" | "D", path)` with rename detection off, so a rename is a delete and an add.
-
-| Step | Rule |
-|---|---|
-| Old key | For a modified or deleted file, identity is resolved on the file's old content |
-| New key | For an added or modified file, identity is resolved on its new content |
-| Reconciliation | Per key. A key on both sides is one node, updated in place, whichever paths it was read from |
-| Old properties | Taken from `prev` |
-| References | Resolved for every file of the new commit (§1.2) |
-
-A modified file whose key changes gives a `REIDENTIFICATION` warning. Its old node is deleted, unless another file takes the old key, and a node is created, unless the graph already holds the new key. A file that is moved and given a new key in one commit is a delete and an add, and gives no warning.
-
-With a `prev` or a `delta` of other commits the changeset can be wrong. `StateMismatchError` is raised only where the compile meets a key or a path that does not fit.
-
-### 3.3 Mode selection
-
-| Mode | Chosen when | Method |
-|---|---|---|
-| Incremental | The diff has no path under `manifests/` | §3.2 |
-| Full refresh | The diff has a path under `manifests/`, or `old_ref` is `None` | `materialize(repo, new_ref)`, compared with `prev` by key |
-
-Full refresh applies the delete policy, and for a commit that compiles it gives the same warnings as incremental mode. A rules change that gives a new key to a file that did not change is refused with `REIDENTIFICATION_UNSUPPORTED`.
-
-### 3.4 Errors
-
-`compile_delta` reports errors as `CompileError` ops inside the changeset. A changeset with an error has no state ops. Errors arrive in rounds, and a round is reported once the one before it is clear:
-
-1. Problems with a manifest or a file: `MANIFEST_LOAD_ERROR`, `PARSE_ERROR`, `MISSING_IDENTITY_FIELD`, `IDENTITY_CONFLICT`, `DUPLICATE_KEY`. A manifest module that does not load, and manifest code that raises on a file, end the compile and are reported alone. Where the compiler runs the rules of one commit over the version of a file in the other, to tell whether a rules change moved a key or which policy governs a delete (§3.3, §3.5), a rule that raises counts as one that does not match the file and gives it no key.
-2. Problems between nodes: `DANGLING_REF` and `BLOCKED_DELETE`. Full refresh reports `DANGLING_REF`, `REIDENTIFICATION_UNSUPPORTED` and `BLOCKED_DELETE` one kind at a time, in that order.
-
-`materialize` raises the errors of round 1, or else the `DANGLING_REF` errors.
-
-### 3.5 Deletes
-
-A node is deleted when no file of the new commit resolves to its key. Its outgoing edges are deleted with it. Edges into it are deleted because their sources no longer resolve.
-
-The policy comes from the manifests of the target commit that match the node's old file, or from those that last matched it if none does:
-
-| `on_delete` | Effect |
-|---|---|
-| `"block"` on any of them | The delete is a `BLOCKED_DELETE` error while a surviving file still refers to the node and that reference continues an edge the node had. The error lists the edges |
-| `"cascade"` on all of them | The delete is allowed, and a reference that remains is an unresolved one (§1.1) |
-
-A reference written in the same commit as the delete does not hold the node, and neither does one that was repointed in it. If the commit also deletes or re-keys another node that had an edge into the deleted one, a new reference does hold it, because it may be the old reference in a renamed file.
-
-### 3.6 `apply_changeset(prev, changeset) -> Snapshot`
-
-Applies the state ops of a changeset to a snapshot in phase order (§5). It raises `PlanUnappliable` for a changeset that holds an error, and `ValueError` for an op whose precondition fails, such as creating a node that exists. `diff_snapshots(prev, new)` returns the ops that turn one snapshot into another.
-
-## 4. Ops
-
-State ops, each one statement against the database:
+### project and Node
 
 ```python
-CreateNode(key, labels, props)
-DeleteNode(key)
-SetProps(key, set, unset)        # properties to write, property names to remove
-AddLabel(key, label)
-RemoveLabel(key, label)
-CreateEdge(src_key, type, dst_key)
-DeleteEdge(src_key, type, dst_key)
+def project(self, ctx, node):
+    super().project(ctx, node)
+    record = ctx.data()
+    node.set("length_miles", record["length_km"] / 1.609, at="length_km")
+
+    if record.get("seasonal") is True:
+        node.label("Seasonal")
 ```
 
-Annotations, which change nothing:
+`super().project(ctx, node)` gives a property for each field. Without it, the method gives them all itself. `edges` and `parent_edges` apply in either case.
+
+| Method | Gives |
+|---|---|
+| `node.set(name, value)` | A property |
+| `node.label(name)` | A label |
+| `node.refer(type, key, target=, props=, on_missing=, incoming=)` | A relationship, with the arguments of `EdgeRule` |
+| `node.problem(message, code="REFUSED")` | An error of the record, under a code of your own in upper case |
+
+- Each takes `at="managers[0].agency"`, the place in the record that error messages name.
+- A property that gets two values from two places is a `PROPERTY_CONFLICT`. A second `node.set` for one place replaces the first.
+- Every field has to be read by some rule, or stand in `ignore_fields`. Any other is an `UNREAD_FIELD` error, so a misspelled field is found. A field is read by the default `project`, by an `EdgeRule`, by `record["name"]`, `record.get("name")` or `"name" in record`, and by a loop over the mapping.
+
+`ctx` is what a rule knows about its record:
+
+| Member | Returns |
+|---|---|
+| `ctx.path` | The path of the data file or the folder |
+| `ctx.data()` | The fields as a read-only dict. A missing field that is read with `record["name"]` is a `MISSING_FIELD` error |
+| `ctx.raw(name)` | The bytes of the data file or the marker, or of the part with this name |
+| `ctx.parent` | The parent with its `key`, `labels` and `path`, or `None` |
+| `ctx.exists(path)`, `ctx.children(path)` | Whether the commit has something at a path, and the names in a folder. A path starts at the root of the repository and holds no `.` or `..` |
+
+A `matches` that calls `ctx.data()` on a file that cannot be read makes that file an error. Test the path first: `ctx.path.startswith("tracks/") and "surface" in ctx.data()`.
+
+### How modules are loaded
+
+- The modules run in the order of their paths. Each class at the top level counts, so every class needs a name of its own there.
+- A module declares at least one manifest or the `GraphRules`. An `__init__.py` can be empty.
+- A module can import the standard library, graphstage and installed packages. A relative import, and an import that Python would read from the working directory, are refused.
+- To name a manifest of another module in a `target` or a `parent`, write `"regions"` or `Label("Region")`.
+- Modules share code under a name that the first of them registers:
 
 ```python
-PendingEdge(src_key, type, dst_key_ref)    # a deferred reference that is still unresolved
-CompileWarning(code, subject, detail)
-CompileError(code, subject, detail)        # a plan with one cannot be applied
+# manifests/_shared.py
+import sys
+
+from graphstage import FieldIdentity, NodeManifest
+
+sys.modules["refuge_rules"] = sys.modules[__name__]
+
+
+class Record(NodeManifest, abstract=True):
+    identity = FieldIdentity("id")
 ```
 
-The compiler gives, per key, a `CreateNode`, a `DeleteNode`, or one `SetProps` and any number of `AddLabel` and `RemoveLabel`. Per edge it gives a `CreateEdge` or a `DeleteEdge`. The ops run in the order of §5, whatever order the list has, so a changeset with two ops that this order would run wrongly is refused:
+```python
+# manifests/agencies.py
+from refuge_rules import Record
+```
 
-| Refused in one changeset | In the order of §5 it would |
+The name lasts while the manifests of the commit load, so the import stands at the top of a module.
+
+A rule has to give the same answer for the same commit on every machine and every day: no clock, no network, no random number, no file of its own, no state between calls. graphstage does not check this.
+
+Manifests run in the process that compiles, with its privileges and without a sandbox. They can read its files and its environment, a database password included. Compile only repositories that you trust. `gse apply` runs no manifest, so the machine with the password can be another one than the machine that runs `gse plan`.
+
+## 4. Compiling a commit
+
+### Finding the records
+
+graphstage walks the folders from the root down:
+
+1. Files that `ignore_paths` covers are left out.
+2. A folder that holds a marker is shown to the manifests of that marker. When one takes it, the folder is a record and the data files directly in it belong to it. When all turn it down, the marker is unclaimed.
+3. Every other data file is shown to the manifests whose layout takes a file.
+
+### Resolving references
+
+A reference resolves when a record has the key and carries the labels that `target` asks for. The order of files has no influence, and records can refer to each other.
+
+Several rules can give the same relationship, also from the records at both ends. Their properties are joined, and two values for one property are an `EDGE_CONFLICT`. Two entries of one field that give the same relationship are one as well.
+
+### Pending references
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+track: track-heron-walk
+```
+
+```python
+EdgeRule("track", "HAS_TRACK", on_missing="defer")
+```
+
+```
+Pending references (each waits for a record):
+  ? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)  [no source has the key track-heron-walk]
+```
+
+Every plan lists the references that wait in its target commit. The commit that brings the node creates the relationship, also when the file with the reference did not change.
+
+### Unclaimed files
+
+A data file that no manifest takes and no pattern of `ignore_paths` covers is not loaded. It gives an `UNCLAIMED_FILE` warning, one for each folder, with a hint such as a marker whose name is close to that of the file. The warning also names submodules, and links to a folder or out of the repository, because data files can lie there. The pattern `"vendor/**"` covers such a `vendor`.
+
+Under `Unused`, a plan lists the rules, the fields of `props_from`, the patterns and the files of a layout that applied to nothing. A `Part` with `optional=True` is left out. When the commit has errors, the list holds only what cannot follow from them.
+
+### One mistake, one entry
+
+A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each, is one entry with a count and the first 1,000 places.
+
+- A reference to a record with an error is no second error.
+- The data files below a folder without a key wait, and the entry of the folder counts them.
+- When a manifest does not load, the errors of the manifests are reported alone.
+- A file with a `PARSE_ERROR` shows its other mistakes once it can be read.
+
+## 5. The step between two commits
+
+A plan compares any two commits, in either direction. It has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
+
+| Change in the commit | Plan |
 |---|---|
-| A `CreateNode` and a `DeleteNode` of one key | Create the node and then delete it |
-| An `AddLabel` and a `RemoveLabel` of one label on one key | Add the label and then remove it |
-| A `CreateEdge` and a `DeleteEdge` of one edge | Create the edge and then delete it |
-| Two `CreateNode` of one key | Give the node the labels of both and the properties of the one that runs later in the phase |
-| Two `SetProps` of one key that name the same property | Let the one that runs later in the phase decide the property |
-| Two `DeleteNode` of one key, two `AddLabel` or two `RemoveLabel` of one label on one key, two `CreateEdge` or two `DeleteEdge` of one edge | Make one change twice |
-| A `CreateEdge` from or to a node that a `DeleteNode` deletes | Leave the node with a relationship, which stops its delete |
-| A `DeleteEdge` from or to a node that a `CreateNode` creates | Delete an edge of a node that did not exist |
+| A new record | Creates the node, its relationships, and those that waited for it |
+| An edited field | Sets the property. An edited reference deletes one relationship and creates another |
+| A removed field | Removes the property and the relationship it gave |
+| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule or a path reference depends on the path, or the parent changes |
+| An edited `id` | Deletes the node and creates another, with a `REIDENTIFICATION` warning. When the file moves as well, it is a deleted record and a new one |
+| A deleted record | Deletes the node and its relationships |
+| An edited manifest | Whatever the new rules change in the graph |
+| Another parent | Changes the relationship, with a `PARENT_CHANGED` warning when a rule for nesting gave it |
 
-A `CreateNode` or a `DeleteNode` passes beside a `SetProps`, an `AddLabel` or a `RemoveLabel` of its key: the phases update a node after they create it and before they delete it. Two `SetProps` of one key pass when no property is named in both.
+### Deletes
 
-`plan_to_json` and `plan_from_json` raise `PlanFormatError` for a refused changeset, and `apply_plan` and `cold_start` raise `EmitError`. The message names the key, the property, the label or the edge, and the two ops. `apply_changeset` and `order_state_ops` take a changeset without this check.
+The manifests of the *first* commit decide about a node that the second one no longer has:
 
-The joined changesets of two ranges can hold such a pair. Compile the whole range instead.
-
-Each state op is held to the rules below, whether the compiler, a caller or a plan file gives it:
-
-| Part of an op | Rule |
+| `on_delete` | When records that had a relationship with the node still refer to it |
 |---|---|
-| Key | A string of valid Unicode |
-| Label, relationship type | A string that is not empty and holds no NUL, backtick or backslash. The labels `_Staged` and `_StagingMeta` are reserved |
-| Property name | A string that is not empty and holds no NUL. `_key` is reserved |
-| Property value | A string of valid Unicode, an integer that fits 64 bits, a finite float or a boolean, or a flat list of such values of one type. The list can be empty |
+| `"block"` | A `BLOCKED_DELETE` error at each reference. Change the references in the same commit |
+| `"cascade"`, in every manifest that takes the record | The node is deleted |
 
-`plan_to_json` and `plan_from_json` raise `PlanFormatError` for an op that breaks one, and for an annotation with a field that is no string. `emit_op` raises `EmitError`. The message names the property and the type of its value.
+This concerns references under `on_missing="defer"` and path references. A path at which a record still lies refers to the node of that record. Under `"fail"` a reference that is left over is a `DANGLING_REF` in either case.
 
-| Error | Raised when | Fix |
+### Changed keys
+
+A record is followed from one commit to the other by its key, its path and its files. When its key changes together with its files or its path, the plan replaces the node. When only the manifests changed, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, because new nodes would lose what other programs added to the old ones. Keep the key, or clear the graph and load it again.
+
+### Mixed types
+
+A `MIXED_TYPES` warning names a node that the plan creates or changes and whose property has another type than on as many nodes of its kind or more, such as text among numbers. The properties of the relationships of one type are compared in the same way. Whole numbers and fractions count as one type.
+
+## 6. Ops and the plan file
+
+| Phase | Op | Fields |
 |---|---|---|
-| `PARSE_ERROR` | A matched file breaks §1.3 | Correct the file |
-| `MISSING_IDENTITY_FIELD` | The field of a `FieldIdentity` is absent or blank | Add the field |
-| `IDENTITY_CONFLICT` | Manifests matching one file give different keys | Make the identities agree, or narrow a predicate |
-| `DUPLICATE_KEY` | Two files resolve to one key | Change one key |
-| `DANGLING_REF` | A declared reference under `on_missing="fail"` has no target | Add the target, correct the value, or use `on_missing="defer"` |
-| `BLOCKED_DELETE` | A node under `on_delete="block"` is deleted while files still refer to it | Change the referring files in the same commit, or keep the node |
-| `REIDENTIFICATION_UNSUPPORTED` | A rules change would re-key unchanged files | §11 |
-| `MANIFEST_LOAD_ERROR` | A manifest module fails to load or declares something invalid, or manifest code raises on a file | Correct the manifest |
+| 1 | `CreateNode` | `key`, `labels`, `props` |
+| 2 | `SetProps` | `key`, `set`, `unset` |
+| 2 | `AddLabel`, `RemoveLabel` | `key`, `label` |
+| 3 | `CreateEdge` | `src`, `type`, `dst`, `props` |
+| 3 | `SetEdgeProps` | `src`, `type`, `dst`, `set`, `unset` |
+| 4 | `DeleteEdge` | `src`, `type`, `dst` |
+| 5 | `DeleteNode` | `key` |
 
-| Warning | Raised when |
-|---|---|
-| `REIDENTIFICATION` | A modified file's key changed (§3.2) |
-| `NO_MANIFESTS` | The target commit declares no manifest |
+The ops run by phase, and by key within a phase. A plan has at most one op for a node, for its properties, for each of its labels and for a relationship. Ops that do not go together, such as a `CreateNode` and a `DeleteNode` of one key, are refused with `OpError`.
 
-## 5. Ordering
+`gse plan` writes the plan to `plan.json`:
 
-`order_state_ops` sorts a changeset into five phases, and by canonical JSON within a phase:
-
-| Phase | Ops |
-|---|---|
-| 1 | `CreateNode` |
-| 2 | `SetProps`, `AddLabel`, `RemoveLabel` |
-| 3 | `CreateEdge` |
-| 4 | `DeleteEdge` |
-| 5 | `DeleteNode` |
-
-An op needs other things to exist and uses no value another op produces, so the order between op types is fixed: nodes exist before the edges that join them, and edges are gone before their nodes.
-
-The one database constraint the order relies on is the uniqueness of `_key` on `_Staged` nodes. A constraint added by others can reject a state that exists only part-way through a plan, and the apply then fails.
-
-## 6. Emit
-
-Every managed node carries the label `_Staged` and its key in the property `_key`. One op is one statement:
-
-```
-CreateNode : MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key
-             SET n:L1:L2
-SetProps   : MATCH (n:_Staged {_key: $key}) SET n += $set
-AddLabel   : MATCH (n:_Staged {_key: $key}) SET n:L
-RemoveLabel: MATCH (n:_Staged {_key: $key}) REMOVE n:L
-CreateEdge : MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})
-             MERGE (a)-[:T]->(b)
-DeleteEdge : MATCH (a:_Staged {_key: $src})-[r:T]->(b:_Staged {_key: $dst})
-             DELETE r
-DeleteNode : MATCH (n:_Staged {_key: $key}) DELETE n
+```json
+{
+  "graphstage_plan": 2,
+  "from": {"commit": "ed28567c...", "compile_version": 1, "rules": "230246d8...", "tree": "8be4ac2e..."},
+  "to": {"commit": "991866a7...", "compile_version": 1, "rules": "230246d8...", "tree": "405fc809..."},
+  "foreign_relationships": "fail",
+  "ledger": null,
+  "errors": [],
+  "warnings": [],
+  "ops": [
+    {"op": "SetProps", "key": "refuge-quillbrook", "set": {"opened": {"$date": "1987-05-03"}}, "unset": []}
+  ],
+  "pending": [],
+  "names": [],
+  "unused": [],
+  "strays": []
+}
 ```
 
-- Keys, property names and values are parameters. A removed property is a `null` in `$set`.
-- A `SetProps` that sets a property to `0.0` or `-0.0` removes it first, in one statement: `SET n += $zeros, n += $set`. Neo4j takes the two as equal and skips a write of one over the other. On Neo4j 2026.11 the removal does not help: an apply that changes `0.0` to `-0.0`, or back, leaves the old value, and the database differs from the commit until a first load writes the node again.
-- Labels and relationship types are written into the text. A name that is not a plain identifier is quoted with backticks, which is why one that holds a backtick or a backslash is refused (§4).
-- `DeleteNode` is a plain `DELETE`, which fails on a node that still has relationships.
-
-The statements are openCypher and are tested against Neo4j 5.
-
-## 7. Apply
-
-The ledger is one node, `(:_StagingMeta {singleton: true, applied_ref})`, holding the full id of the commit the graph reflects.
-
-`apply_plan(driver, plan)` runs one transaction:
-
-1. Write-lock the ledger node and read `applied_ref`. If it differs from the plan's `from_ref`, raise `StalePlanError`. Otherwise set it to the plan's `to_ref`.
-2. Run the plan's statements in phase order.
-3. Commit.
-
-| Situation | Result |
+| Name | Holds |
 |---|---|
-| The plan holds a `CompileError` | `PlanUnappliable`, before any connection |
-| An op breaks the rules of §4, or two ops do not go together (§4) | `EmitError`, before any connection |
-| A ref of the plan is not a full commit id | `LedgerError`, before any connection |
-| No ledger, more than one, or one whose `applied_ref` is missing or not a full commit id | `LedgerError` |
-| The ledger has no `singleton`, because an earlier version created it | The apply creates the constraint `graphstage_one_ledger` and sets `singleton`. If the database refuses the constraint, as it does to a user who may not change its schema, or holds another constraint under that name, the plan is applied without either, and the next apply tries again |
-| Two applies start from the same commit | The second waits for the first, then gets `StalePlanError` |
-| The database refuses a statement inside the transaction, or refuses the commit with an error that the driver files under `ClientError`, or with a temporary error of the transaction, whose code starts with `Neo.TransientError.Transaction.` | `ApplyError`, which names the op of a refused plan statement or the step of a statement of the apply's own; the transaction is rolled back |
-| The connection is lost during the commit, the commit returns without a new bookmark, or the database answers the commit with another error, such as `DatabaseUnavailable`, or a cluster's `NotALeader`, which the driver files under `TransientError` | The driver's `IncompleteCommit`, raised from the database's error where there is one. The plan may or may not have been applied, and the ledger says which: applying it again is refused if it was |
-| The database refuses the user, the database name or a statement before the transaction opens, as with a wrong password | The driver's `Neo4jError`. The graph and the ledger are unchanged |
-| The connection cannot be made, or is lost before the commit | The driver's `DriverError`, or a `ValueError` for an address that it cannot resolve. The graph and the ledger are unchanged |
-| A node to delete has a relationship the plan does not manage | `ApplyError` naming the node and the relationship types |
-| The `stopped` function returns true between two statements | `ApplyInterrupted`; the transaction is rolled back |
+| `from`, `to` | The commit, its git tree, and what gave its graph: a digest of the rules and the version of the compiler. `from` is `null` for a first load and for a plan from the graph |
+| `ledger` | For a plan from the graph, the ledger as it was read |
+| `errors`, `warnings` | Entries with `code`, `file`, `place`, `key`, `rule`, `side`, `count`, `places`, and the printed text in `subject` and `detail` |
+| `pending` | The references that wait, with the end that is `missing` and the `reason` |
+| `names` | Labels, relationship types and names of properties that are new to the graph, with a count. A misspelled name shows here |
+| `unused` | Rules that applied to nothing |
+| `strays` | For a plan from the graph, what it removes first because no op can name it: pairs of an element id and the line that `gse plan` prints |
 
-An `ApplyError` for a refusal by the database reads `the database refused <op or step>: <the database's message>; the transaction was rolled back, so the graph and the ledger are unchanged`.
+- Dates and times are `{"$date": "1987-05-02"}`, `{"$datetime": "2026-11-02T09:00:00+00:00"}` and `{"$time": "09:30:00"}`.
+- The same two commits give the same file, byte for byte.
+- A plan with errors is written too, holds no ops, and cannot be applied.
+- A file with another format number, a missing or unknown name, or an op that breaks a rule is refused.
 
-| Call | Steps of its own that the message can name |
+## 7. The database
+
+graphstage writes to Neo4j 5.
+
+| graphstage owns | Mark |
 |---|---|
-| `apply_plan` | `the lock on the ledger`, `the move of the ledger`, `the look for relationships that the plan does not manage` |
-| `cold_start` | `the count of the managed nodes`, `the read of the ledger`, `the creation of the ledger` |
-| Both | `the plan at commit` |
+| Its nodes | The label `_Staged`, and the key in `_key` |
+| Its relationships | The property `_staged: true` |
+| The ledger | One node `(:_StagingMeta)` |
+| Two constraints | `graphstage_staged_key`: `_key` is unique among `_Staged` nodes. `graphstage_one_ledger`: there is one ledger |
 
-| On an `ApplyError` | For a refusal by the database | Otherwise, as for a relationship the plan does not manage |
+### What other programs can add
+
+| Another program | graphstage |
+|---|---|
+| Creates nodes of its own | Never touches them |
+| Creates relationships without `_staged`, also to, from and between staged nodes, and of a type that graphstage uses there | Leaves them. They matter when a node at an end is deleted |
+| Adds, changes or removes a label or a property on a staged node, or a property on a relationship with `_staged: true` | Counts it as drift. A load between two commits writes what the commits changed and leaves the rest |
+| Deletes a staged node, or a relationship with `_staged: true` | Counts it as drift. A plan that changes what is gone, or links to it, is refused by `gse apply`, and `gse load` goes on with a plan from the graph |
+
+`gse check` lists drift, and a plan from the graph removes it. [gse load](#gse-load) says when a load makes such a plan. A program that wants to keep results of its own puts them on its own nodes.
+
+### Relationships of other programs on a deleted node
+
+| `foreign_relationships`, or `--foreign` | Result |
+|---|---|
+| `fail` | The load is refused before it writes anything, and the message names the relationships. One that is added during a load in several transactions stops it part of the way |
+| `detach` | They are deleted with the node, and the load lists them |
+
+### The ledger
+
+| Property | Holds |
+|---|---|
+| `applied_ref` | The full id of the commit that the graph is at. Absent while a load in several transactions has not ended |
+| `rules`, `compile_version` | The rules and the compiler that gave the graph |
+| `release` | The version of graphstage |
+| `loads` | The number of loads |
+| `loading_from`, `loading_to`, `loading_plan` | For a load that has not ended: its two commits, and a digest of its plan |
+| `loading_step` | How many of its transactions were stored |
+| `loading_id` | The call that runs it. Absent once that call has stopped with an error |
+
+The digest in `rules` covers everything under `manifests/`, the files of each installed package that a manifest imports, and the versions of Python (such as 3.13), PyYAML and libyaml. When it differs from that of the commit that a plan starts from, `gse apply` refuses the plan, and `gse load` plans from the graph.
+
+### Transactions
+
+- A plan of at most 5,000 rows is one transaction, where each op is a row. A larger one is several, in the order of the phases. `--transaction-rows` sets the number.
+- Each transaction locks the ledger, checks it, and moves it together with the graph. Of two loads at the same time, one waits and then finds the ledger moved.
+- Between the transactions of one load, other programs see a graph between the two commits.
+- A deadlock or another temporary refusal is tried again for up to 30 seconds.
+
+### Interrupted loads
+
+A load that stops between two of its transactions leaves the graph between two commits, with a mark on the ledger. `gse ledger` then ends with status 3, and `gse check` and other plans are refused. `gse apply` with the same plan file finishes the load, and `gse load` goes on to that commit or to another one.
+
+| The load stopped | The next call |
+|---|---|
+| With an `ApplyError`, with Ctrl-C, or with an `IncompleteCommit` from a database that can be reached again | Goes on at once |
+| Because its process or its connection ended | Waits until nothing was stored for 60 seconds, or for `--takeover-wait` seconds, since the first call could still be at work |
+
+### Failures
+
+| What happens | Raised in Python | Afterwards |
 |---|---|---|
-| `code` | The database's status code, such as `Neo.TransientError.Transaction.DeadlockDetected` | `None` |
-| `retryable` | The driver's `is_retryable()` for the refusal. True for a deadlock and for a wait that ran past the server's time limit on locks, where the same call can succeed when it is made again. False for a transaction that an operator or a time limit on transactions ended, and for a permission that the user lacks | `False` |
-| `__cause__` | The driver's exception | `None` |
+| The database refuses a statement or a commit | `ApplyError` with the status code in `code`, and `retryable` | The transaction is rolled back |
+| A statement finds less than the plan says is there | `ApplyError` without a `code` | Rolled back. `gse load` goes on with a plan from the graph |
+| The connection is lost during a commit | The driver's `IncompleteCommit` | The transaction may be stored. `gse load` reads the ledger and goes on from there. Run `gse apply` again: a plan that was applied is refused |
+| No connection, or a wrong password | The driver's error | Nothing was written |
+| The graph is at another commit, or another load has not ended | `StalePlanError` | Nothing was written |
+| Another call has taken over this load | `StalePlanError` | The other call finishes it |
+| The graph was loaded under other rules | `RulesDiffer` | Nothing was written |
+| The ledger is missing, damaged or of an earlier release | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
 
-Making the call again is safe, because the ledger refuses a plan that was applied. After a wait behind another apply, the second call usually gets `StalePlanError`, since that apply has moved the ledger.
+For a load in several transactions, the message says how many were stored.
 
-Neo4j answers a commit that changed the database with a new bookmark, a string that names the newest transaction of the database, and the driver keeps the latest one on the session. `apply_plan` and `cold_start` compare the session's bookmarks before the commit with those after it:
-
-| The driver's commit returns | Result |
-|---|---|
-| With a new bookmark | The call returns |
-| Without one | The driver's `IncompleteCommit`, since the server has not confirmed the commit |
-| Without one, for a plan whose `from_ref` equals its `to_ref` | The call returns. A plan that `gse plan` compiles from a commit to itself changes nothing, and a commit that changed nothing brings no new bookmark on Neo4j 5 |
-
-On Neo4j 5.2 to 5.5 and 5.11 and later, a commit returns without a new bookmark when the server has closed the connection after its answer to the last statement and before the commit arrives, as `CALL dbms.killConnection` and a shutdown make it do: the server has rolled the transaction back, and still sends an answer that the driver takes for one to the commit. Neo4j 5.6 to 5.10 close the socket there, and the driver raises. Neo4j 5.1 carries the commit out after `dbms.killConnection`.
-
-A server that is shutting down when the commit arrives carries the commit out and answers `DatabaseUnavailable`.
-
-`cold_start(driver, plan)` starts a database from a plan with no `from_ref`, as `build_init_plan` makes. It creates two uniqueness constraints, `graphstage_staged_key` on `_Staged._key` and `graphstage_one_ledger` on the ledger's `singleton`, then in one transaction refuses a database that has a ledger or `_Staged` nodes, creates the ledger at the plan's commit and runs the plan.
-
-Neo4j builds the index of a constraint first, under the constraint's name, and refuses the constraint while an index of that name stands without one:
-
-| Index of the name `graphstage_staged_key` or `graphstage_one_ledger` that no constraint owns | Result |
-|---|---|
-| A RANGE index on the nodes of the constraint's label, over its one property, as an interrupted load can leave behind | Dropped, and the constraint is created |
-| Any other index, and one that the database does not let the user read with `SHOW INDEXES` | Kept. `cold_start` raises the driver's `ClientError` with the code `Neo.ClientError.Schema.IndexWithNameAlreadyExists`, whose message names the index, before it writes the ledger or a node. `apply_plan` goes on without the constraint |
-
-`CREATE CONSTRAINT ... IF NOT EXISTS` goes by the name, so Neo4j keeps another constraint that has one of the two names and reports no error. Each constraint is read back with `SHOW CONSTRAINTS` once it is created:
-
-| Constraint of the name `graphstage_staged_key` or `graphstage_one_ledger` | Result |
-|---|---|
-| On the nodes of the constraint's label, over its one property, with an index that it owns: a uniqueness constraint or a node key | The load goes on |
-| Any other: on another label or property, on more than one property, on relationships, or one that owns no index | Kept. `cold_start` raises `LedgerError`, whose message quotes the constraint and gives the statement that drops it, before it writes the ledger or a node. `apply_plan` goes on without the constraint of its own, and leaves the ledger without `singleton` |
-| None, where a constraint of another name already holds the property unique and Neo4j creates no second | The load goes on |
-| One that the database does not let the user read | The load goes on |
-
-Each call opens a session of its own, so threads that share one driver can call `apply_plan` and `cold_start` at the same time.
-
-Data of other origin in the same database:
-
-| Kind | Treatment |
-|---|---|
-| A property or a label graphstage did not write, on a managed node | Kept until a commit gives the node one of that name, or deletes the node |
-| A relationship graphstage did not write, on a managed node | Stops the delete of that node, and the apply fails |
-| A relationship between two managed nodes with the type and direction of an edge in the plan | Taken for that edge, whoever wrote it. `CreateEdge` leaves it in place with its properties, and `DeleteEdge` deletes every one of them |
-| A node without the `_Staged` label | Left alone |
-
-Settings come from the environment, and from `.env` in the current folder for variables the environment lacks:
+### Settings
 
 | Variable | Default |
 |---|---|
-| `LOCAL_NEO4J_URI` | `neo4j://127.0.0.1:7687`; the scheme is one of `neo4j`, `neo4j+s`, `neo4j+ssc`, `bolt`, `bolt+s`, `bolt+ssc` |
+| `LOCAL_NEO4J_URI` | `neo4j://127.0.0.1:7687` |
 | `LOCAL_NEO4J_USER` | `neo4j` |
-| `LOCAL_NEO4J_PASSWORD` | empty |
+| `LOCAL_NEO4J_PASSWORD` | Empty |
 
-Inside a container (`IN_CONTAINER=1`, or `/.dockerenv` exists) a `localhost`, `127.0.0.1` or `0.0.0.0` host is replaced with `host.docker.internal`.
+A variable that the environment lacks is read from `.env` in the current folder. The address holds a scheme, a host and a port and nothing else. Inside a container, a local host is replaced with `host.docker.internal`.
 
-## 8. Invariants
+## 8. Loading, checking, repairing, clearing
 
-| Invariant | Statement |
+### gse load
+
+`gse load <ref>` brings the database to a commit from wherever it is:
+
+| The database | Plan |
 |---|---|
-| Oracle | `apply_changeset(prev, compile_delta(prev, repo, old, new, git_delta(repo, old, new))) == materialize(repo, new)` whenever the changeset has no error |
-| Idempotence | `diff_snapshots(s, s) == []`, and a range that changes no file compiles to no state ops |
-| Determinism | The same repository and refs give the same `plan.json`, byte for byte |
-| Squash equals fold | A plan over a range, applied to the graph at its start, gives the same graph as the plans of its commits applied in turn |
-| Same errors | `compile_delta` and `materialize` report the same errors for a commit, apart from `BLOCKED_DELETE` and `REIDENTIFICATION_UNSUPPORTED`, which depend on the graph before it |
+| Has no graph | From nothing |
+| Is at another commit | From that commit |
+| Is at that commit | None |
+| Was loaded under other rules, or by another version of the compiler | From the graph |
+| Holds a load that did not end | From the graph |
+| Is at a commit that the repository lacks or that has errors | From the graph |
+| Lacks something that the plan from its commit changes, as after a delete by hand | From the graph |
 
-## 9. Demo repository
-
-`tests/support/fixture_repo.py` builds a repository of 21 commits with fixed ids, each showing one behaviour. The code and the tests name its commits by label, `A0` to `F2`. [tests/README.md](tests/README.md) lists them.
-
-## 10. Command line
+A plan from the graph also removes drift. The load prints what it takes from the database, at most 50 lines of it, because it may be kept nowhere else:
 
 ```
-gse plan <from_ref> <to_ref> [--repo PATH] [--out FILE]
-gse apply <plan.json>
-gse apply --init <ref> [--repo PATH]
-gse --version
+planning from the graph as the database holds it, because the rules or the compiler changed since ed28567 was loaded
+the plan removes or replaces 2 thing(s) that the database holds:
+  (refuge-quillbrook) visits: 3 in the database, nothing in the commit
+  (refuge-quillbrook) label Popular: in the database alone
 ```
 
-| Command | Does |
-|---|---|
-| `gse plan` | Compiles the range, writes the plan to `--out` (default `plan.json`), then prints it. A ref is anything git resolves to a commit |
-| `gse apply <plan.json>` | Applies a plan file (§7) and prints `applied: ledger moved <from> -> <to>` |
-| `gse apply --init <ref>` | Compiles the whole tree at `ref` and cold-starts the database from it |
-| `gse --version` | Prints `graphstage <version>`, the version of the installed package |
+Three guards refuse a load before it writes anything:
 
-`--repo` defaults to the current folder. The repository can be bare.
+| Refused | Lifted by |
+|---|---|
+| A commit without nodes, over a graph that has some | `--allow-empty` |
+| A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
+| A commit that does not come after the one that the graph is at, or any commit when the clone lacks that one | `--allow-rewind` |
+
+### gse check
+
+`gse check` compares the staged nodes and relationships with the commit in the ledger, with one line for each difference:
+
+```
+the graph differs from 991866a in 2 place(s):
+  (refuge-quillbrook) name: "Quillbrook" in the database, "Quillbrook Preserve" in the commit
+  (refuge-quillbrook) label Popular: in the database alone
+`gse plan --from-graph 991866a` and `gse apply plan.json` bring the graph back to 991866a
+```
+
+It also names staged nodes without a key or with that of another node, and relationships with `_staged: true` that are there twice or have an end outside the graph.
+
+### A plan from the graph
+
+`gse plan --from-graph <ref>` compares the commit with what the database holds. Applying it removes all drift, labels and properties of other programs on staged nodes included. A staged node without a key and the copy of a relationship go too. No op can name these, so the plan lists them under `Strays`, and `gse apply` removes them first. `--foreign` covers the relationships of other programs on such a node as well. The plan is refused once a load has moved the graph.
+
+### gse clear
+
+`gse clear` removes the ledger and the staged nodes with all their relationships, and says how many relationships of other programs went with them. Other nodes and the two constraints stay. A run that is cut short is finished by another run.
+
+A graph that an earlier release loaded is cleared and loaded again.
+
+## 9. The command line
+
+A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command as `gse`.
+
+| Command | Does | Database |
+|---|---|---|
+| `gse plan <from> <to>` | Prints the plan between two commits and writes it to `plan.json` | |
+| `gse plan --init <ref>` | The same for a first load | |
+| `gse plan --from-graph <ref>` | The same from what the database holds | Reads |
+| `gse apply plan.json` | Applies a plan file | Writes |
+| `gse load <ref>` | Plans and applies in one call | Writes |
+| `gse check <ref>` | Compares the graph with its commit. With a ref, the graph has to be at that commit | Reads |
+| `gse show <key or path> <ref>` | Prints what became of one record: its key, labels, each property with its place, relationships and errors | |
+| `gse ledger` | Prints the commit that the graph is at | Reads |
+| `gse clear` | Removes the graph | Writes |
+
+| Option | For |
+|---|---|
+| `--repo <path>` | `plan`, `load`, `check`, `show`: the data repository, by default the current folder |
+| `--database <name>` | All but `show`: a database of the server other than its default one |
+| `--out <file>` | `plan`: another name for the plan file |
+| `--print-plan` | `load`: every op, in place of a summary |
+| `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
+| `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
+| `--limit N` | `check`: how many differences to print, by default 50 |
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Done |
-| 2 | The plan holds an error, or the command failed. A failure prints one `error:` line on stderr |
-| 130 | Interrupted. During an apply the first Ctrl-C rolls the transaction back at the next statement, and a second ends the process at once |
+| 0 | Success. For `check`, the graph equals its commit |
+| 1 | `check`: the graph differs |
+| 2 | A failure, a plan with errors, or a wrong argument |
+| 3 | `load`: a guard refused. `ledger`: a load has not ended |
+| 130 | Ctrl-C. `apply`, `load` and `clear` stop between two statements and roll back the open transaction. A second Ctrl-C quits at once |
 
-`gse plan` prints, in order: the ops by phase, the open obligations, the warnings, the errors, a summary line and the name of the file it wrote.
+Messages go to standard error, and plans and results to standard output.
 
+## 10. The Python interface
+
+```python
+from graphstage import Compiler, render_plan
+from graphstage.db import connect, resolve_settings
+from graphstage.load import check_graph, load
+
+compiler = Compiler("path/to/repository")
+print(render_plan(compiler.plan("HEAD~1", "HEAD")))
+
+with connect(resolve_settings()) as driver:
+    load(driver, compiler, "HEAD")
+    print(check_graph(driver, compiler).is_equal)
 ```
-Plan: 6ca9758 -> 773115c
-Phase 1 — create nodes:
-  + (bob :Person) props: email, id, name, team
-Pending obligations (visible, not applied):
-  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
-Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
 
-wrote plan.json
-```
-
-`plan.json` is UTF-8 JSON with sorted keys:
-
-| Key | Holds |
+| Name | Does |
 |---|---|
-| `graphstage_plan` | The format number, `1` |
-| `from_ref`, `to_ref` | Full commit ids. `from_ref` is `null` in a cold-start plan |
-| `ops` | The state ops in execution order |
-| `pending`, `warnings`, `errors` | The annotations |
-| `statements` | The Cypher text and parameters of each op, for review. `gse apply` generates them again from `ops` |
+| `Compiler.compile(ref)` | Returns a `Compiled` with `graph`, `sources`, `pending`, `errors`, `warnings` and `unused`. Raises `RulesError` when the manifests do not load |
+| `Compiler.plan(from_ref, to_ref)` | Returns a `Plan`. `None` for `from_ref` plans from nothing |
+| `write_plan`, `read_plan`, `render_plan` | The text of a plan file, the plan of such a text, and the printed form |
+| `diff(old, new)`, `apply_ops(graph, ops)` | The ops between two graphs, and the graph after them |
+| `read_document(data, suffix)` | The values of a data file |
+| `graphstage.db` | `connect`, `resolve_settings`, `apply_plan`, `read_ledger`, `read_graph`, `clear_graph` |
+| `graphstage.load` | `load`, `check_graph`, `plan_from_graph` |
 
-The reader ignores other top-level keys, which a tool can add, and op fields that §4 does not list. `plan_to_json` writes neither.
+- A compiler keeps what it has read, so later calls evaluate only the records that differ.
+- The mistakes of a commit are data: `Compiled.errors` and `Plan.errors`. A refused call raises a `GraphStageError`.
+- `graphstage.db` and `graphstage.load` need the Neo4j driver of `pip install "graphstage[apply]"`.
 
-## 11. Limits
+## 11. Error and warning codes
+
+An error leaves the plan without ops, and a warning does not. `gse show <path>` prints the errors of one record.
+
+| Code | Kind | Cause | Fix |
+|---|---|---|---|
+| `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a key, a list of them is empty, or an entry lacks the field of `key_from` or `type_from` | Correct the value or the entry |
+| `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
+| `BLOCKED_DELETE` | Error | A node goes while records still refer to it, under `on_delete = "block"` | Change the references in the same commit |
+| `DANGLING_REF` | Error | No node has the key, or the one that has it lacks the labels of `target` | Correct the key, add the record, or use `on_missing="defer"` |
+| `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |
+| `EDGE_CONFLICT` | Error | One relationship gets two values for a property, or two entries of one field give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
+| `IDENTITY_CONFLICT` | Error | The manifests that take a record give it different keys | Leave `identity` out of the one that only adds a label |
+| `MANIFEST_LOAD_ERROR` | Error | A module does not run, a declaration is wrong, or there is no `GraphRules` or more than one | Correct the module |
+| `MARKER_CONFLICT` | Error | A folder holds the markers of two kinds | Move one to a folder of its own |
+| `MISSING_FIELD` | Error | A rule reads `record["name"]`, and the record lacks it | Add the field, or read it with `record.get("name")` |
+| `MISSING_IDENTITY_FIELD` | Error | The field of `FieldIdentity` is absent or empty | Add it |
+| `MISSING_PART` | Error | A folder lacks a `Part` | Add the file, or set `optional=True` |
+| `MIXED_TYPES` | Warning | A property has another type than on as many nodes of the kind, or relationships of the type, or more | Give it one type |
+| `NEEDS_PARENT` | Error | A record under `parent_required` lies in no other record | Move it |
+| `NO_IDENTITY` | Error | No manifest gives a folder a key | Set `identity` |
+| `NO_RULE_FOR_PARENT` | Error | No `ParentEdge` fits the parent, under `nesting = "fail"` | Add a `ParentEdge`, or move the record |
+| `PARENT_CHANGED` | Warning | A record lies in the folder of another record than before, or of none | None, if this was meant |
+| `PARSE_ERROR` | Error | A file breaks a rule of [What a file must be](#what-a-file-must-be), or holds a refused spelling | Correct the lines that it names |
+| `PART_CONFLICT` | Error | Two files of a folder have one field | Keep it in one |
+| `PROPERTY_CONFLICT` | Error | A property gets two values from two places | Give each a name of its own |
+| `REIDENTIFICATION` | Warning | A record has another key, so its node is replaced | None, if this was meant |
+| `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and its files did not change | Keep the key, or `gse clear` and `gse load` |
+| `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
+| `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
+| `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, the `layout` or `matches`, or list it in `ignore_paths` |
+| `UNLISTED_LABEL` | Error | `node.label` gives a label that no manifest declares and `node_labels` leaves out | Correct or list it |
+| `UNLISTED_TYPE` | Error | A type from the data is not in `relationship_types` | Correct or list it |
+| `UNREAD_FIELD` | Error | No rule reads a field | Read it, or list it in `ignore_fields` |
+
+`node.problem` adds `REFUSED` and the codes that a manifest gives it.
+
+## 12. Limits
 
 | Area | Limit |
 |---|---|
-| Property values | Strings, numbers and booleans. Nested mappings, nulls and dates are refused, and so is a list in a data file |
-| Edges | No properties, one edge per field and rule, and one edge of a type between two nodes in each direction |
-| Identity changes | A rules change that re-keys unchanged files is refused. To change a dataset's identity, start a new database with `gse apply --init` |
-| Renames under `PathIdentity` | A rename deletes the node and creates another, and path references to the old path stop resolving |
-| Merge commits | A range is compiled from its two end commits. Whatever lies between them, including merges, plays no part |
-| Scale | Every compile evaluates every file of the target commit, and `gse plan` first rebuilds the graph at the starting commit. An apply sends one statement per op |
-| Manifest code | Unsandboxed, with no time limit |
-| Database | Tested against Neo4j 5. The default database of the server is used |
-| Drift | An apply trusts the ledger. A managed node changed or deleted by hand is not detected, and a statement that matches no node changes nothing |
-| Plan files | A plan file is trusted as written and is not tied to the repository it came from |
-| Partial clones | The compiler reads the local object store only. Compile in a full clone |
+| Values | No mapping, no null, no empty list and no list of several types. No date without a day, no duration and no point |
+| Relationships | One of a type between two nodes in each direction |
+| Records | One data file or one folder gives one node. The entries of a list give relationships and no nodes |
+| Keys | A change of the rules alone cannot give existing records other keys |
+| Memory | A compile evaluates every record of a commit and holds its graph in memory |
+| Git | The commits have to be complete on disk. A partial clone (`--filter`) lacks files |
+| Constraints of your own | A plan creates before it deletes. A unique `name` can refuse a node that takes over the name of one that the same plan deletes |
+| Large loads | A load in several transactions is visible while it runs |

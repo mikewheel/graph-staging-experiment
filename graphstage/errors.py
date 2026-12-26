@@ -1,159 +1,157 @@
-"""The exceptions the package defines. Each derives from `GraphStageError`.
+"""The exceptions of the package. Each derives from `GraphStageError`.
 
-`compile_delta` reports a problem with the repository as a `CompileError` op
-inside the changeset (SPEC §4). The callers that cannot return a changeset
-raise instead:
+A problem with a commit is data: `Compiled.errors` and `Plan.errors` list every
+one of them. An exception is for a call that cannot return such a list, or that
+was refused.
 
-- `materialize` returns a Snapshot, so a commit that does not compile raises
-  `CompileFailed`, which carries the CompileError ops. `compile_delta` gives
-  the same ones for the commit, and two more kinds that depend on the graph
-  before it: `BLOCKED_DELETE` and `REIDENTIFICATION_UNSUPPORTED`.
-- `apply_changeset` and the database apply raise `PlanUnappliable` for a
-  plan that holds an error.
-
-A failure of the connection to the database is raised as the driver gives it.
-The database apply raises the driver's `IncompleteCommit` itself for a commit
-that brought no new bookmark and for an error at commit that is no refusal
-(SPEC §7).
-
-`DataFileError`, `ManifestLoadError` and `MissingIdentityFieldError` pass a
-problem from the code that finds it to the code that can name the file and
-build the CompileError op.
-
-A call that breaks a function's own contract raises ValueError or TypeError:
-`apply_changeset` for an op that does not fit the snapshot, `EdgeRule`,
-`FieldIdentity`, `NodeRecord`, `CreateNode` and `SetProps` for an argument they
-cannot use, `resolve_settings` for an address that is no Bolt URI, `phase_of`
-and `emit_op` for a value that is no state op, and the functions that order,
-write or apply a changeset for an item that is no op.
+A failure of the connection to the database is raised as the driver gives it,
+and so is a commit whose outcome is unknown (the driver's `IncompleteCommit`).
+A call that breaks a function's own contract raises ValueError or TypeError.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .ops import CompileError
+    from .ops import CompileError, CompileWarning
 
 
 class GraphStageError(Exception):
     """Base class of the package's exceptions."""
 
-
-class DataFileError(GraphStageError):
-    """A data file that a manifest matches breaks the input rules
-    (SPEC §1.3). Reported as a PARSE_ERROR."""
-
-    def __init__(self, path: str, detail: str):
-        super().__init__(f"{path}: {detail}")
-        self.path = path
-        self.detail = detail
+    def __reduce__(self):
+        """How `pickle` copies an exception to another process: by its state,
+        since the arguments of `__init__` are not those that `args` holds."""
+        return _copied, (type(self), self.args, vars(self))
 
 
-class MissingIdentityFieldError(GraphStageError):
-    """The field of a FieldIdentity is absent from the file, or blank.
-    Reported as a MISSING_IDENTITY_FIELD naming the file and the manifest."""
+def _copied(
+    kind: type[GraphStageError],
+    args: tuple,
+    state: dict[str, object],
+) -> GraphStageError:
+    exc = kind.__new__(kind, *args)
+    vars(exc).update(state)
 
-    def __init__(self, field: str, state: str = "absent"):
-        super().__init__(f"identity field {field!r} is {state}")
-        self.field = field
-        self.state = state
-
-
-class ManifestLoadError(GraphStageError):
-    """A manifest module failed to load, declared something invalid, or
-    raised while evaluating a file. Reported as a MANIFEST_LOAD_ERROR."""
-
-    def __init__(self, path: str, detail: str):
-        super().__init__(f"{path}: {detail}")
-        self.path = path
-        self.detail = detail
+    return exc
 
 
-class CompileFailed(GraphStageError):
-    """Raised by `materialize` for a commit that does not compile. `errors`
-    holds the CompileError ops."""
-
-    def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(
-            f"{e.code}({e.subject})"
-            for e in errors
-        ) or "unknown"
-        super().__init__(f"compile failed: {detail}")
-        self.errors = tuple(errors)
-
-
-class StateMismatchError(GraphStageError, ValueError):
-    """The previous state or the delta given to `compile_delta` does not fit
-    the commits it was given for (SPEC §3.2). `gse plan` builds both itself, so
-    there it means that a manifest gave two answers for one file (SPEC §2.4)."""
-
-
-class PlanUnappliable(GraphStageError):
-    """A changeset that holds a CompileError op was offered for application
-    (SPEC §3.6, §7)."""
-
-    def __init__(self, errors: tuple["CompileError", ...]):
-        detail = "; ".join(
-            f"{e.code}({e.subject})"
-            for e in errors
-        ) or "unknown"
-        super().__init__(f"plan is unappliable: {detail}")
-        self.errors = tuple(errors)
-
-
-class EmitError(GraphStageError):
-    """An op breaks the rules of SPEC §4, as with a label that cannot be
-    written safely into Cypher text or a dict as a property value, or two ops
-    of a changeset do not go together, as a CreateNode and a DeleteNode of one
-    key. The compiler produces no such op, so this is raised for ops built by
-    hand."""
-
-
-class StalePlanError(GraphStageError):
-    """The ledger is not at the plan's from_ref: the graph moved since this
-    plan was compiled (SPEC §7)."""
-
-
-class LedgerError(GraphStageError):
-    """The ledger node is missing or duplicated or at no full commit id, a cold
-    start found a ledger or managed nodes in the database, or another
-    constraint under one of the names that it gives to its own, or a plan has
-    refs that do not suit the call: one for `cold_start` given to `apply_plan`,
-    the other way round, or a ref that is no full commit id."""
+# --- reading a repository -----------------------------------------------------
 
 
 class UnknownRefError(GraphStageError):
-    """A git ref given to the compiler names no commit in the repository."""
+    """A git ref names no commit or tree of the repository."""
 
 
 class MissingObjectError(GraphStageError):
-    """A git object the compile needs is not in the repository's object
-    store, as in a partial clone. The compiler reads what is on disk and
-    does not fetch."""
+    """A git object that a compile needs is not in the repository's object
+    store, as in a partial clone. graphstage reads what is on disk and fetches
+    nothing."""
+
+
+class DocumentError(GraphStageError):
+    """A data file breaks the rules for data files. `problems` lists each
+    refused value as `(line, message)`, with None for a problem of the whole
+    file."""
+
+    def __init__(self, problems: tuple[tuple[int | None, str], ...]):
+        self.problems = tuple(problems)
+        super().__init__(
+            "; ".join(
+                message if line is None else f"line {line}: {message}"
+                for line, message in self.problems
+            )
+        )
+
+
+def _listed(errors: tuple[CompileError, ...]) -> str:
+    return "; ".join(
+        f"{error.code} {error.subject}: {error.detail}"
+        for error in errors
+    )
+
+
+class RulesError(GraphStageError):
+    """The manifests of a commit do not load. `errors` holds a CompileError for
+    each problem of each module."""
+
+    def __init__(self, errors: tuple[CompileError, ...]):
+        self.errors = tuple(errors)
+        super().__init__(_listed(self.errors))
+
+
+# --- plans --------------------------------------------------------------------
+
+
+class PlanUnappliable(GraphStageError):
+    """A plan that holds an error was offered for application, or a load was
+    asked for a commit that does not compile. `errors` holds the errors, and
+    `warnings` what may explain them: a data file that no manifest takes can
+    be the node that a reference does not find."""
+
+    def __init__(
+        self,
+        errors: tuple[CompileError, ...],
+        warnings: tuple[CompileWarning, ...] = (),
+    ):
+        self.errors = tuple(errors)
+        self.warnings = tuple(warnings)
+        super().__init__(f"the plan holds errors: {_listed(self.errors)}")
 
 
 class PlanFormatError(GraphStageError, ValueError):
-    """A plan file is not JSON, or is not a plan this version can read. Also
-    raised for a plan that could not be read back once written."""
+    """A plan file is not JSON, or is no plan that this version can read."""
+
+
+class OpError(GraphStageError, ValueError):
+    """An op holds what the graph cannot, such as an empty label, or two ops of
+    a plan do not go together. The compiler makes no such op."""
+
+
+# --- the database -------------------------------------------------------------
+
+
+class LedgerError(GraphStageError):
+    """The ledger node is missing, doubled or damaged, was written by an
+    earlier release, or does not suit the call."""
+
+
+class StalePlanError(GraphStageError):
+    """The database is at another commit than the plan starts from."""
+
+
+class RulesDiffer(StalePlanError):
+    """The database is at the plan's commit, and was loaded under other rules,
+    or by a release that gives another graph for them."""
+
+
+class LoadRefused(GraphStageError):
+    """A guard of `load` stopped it before it wrote anything. `guard` is the
+    name of the argument that lifts the guard, and `compared` holds what it
+    looked at."""
+
+    def __init__(
+        self,
+        message: str,
+        guard: str,
+        compared: Mapping[str, object],
+    ):
+        super().__init__(message)
+        self.guard = guard
+        self.compared = dict(compared)
 
 
 class ApplyError(GraphStageError):
-    """The database refused a statement inside the transaction of an apply,
-    or its commit, or a node that the plan deletes has a relationship that the
-    plan does not manage. The transaction rolled back, so the graph and the
-    ledger are unchanged.
+    """The database refused a statement of an apply or its commit, or a
+    statement did not find what the plan says is there. The transaction rolled
+    back.
 
-    For a refusal by the database, `code` is the status code that the
-    database gave, such as `Neo.TransientError.Transaction.DeadlockDetected`,
-    `retryable` is the driver's `is_retryable()` for it, which says whether
-    the same apply can succeed when it is run again, and `__cause__` is the
-    driver's exception. Running an apply again is safe, because the ledger
-    refuses a plan that was applied. Without a driver error behind it, `code`
-    is None and `retryable` is False."""
-
-    code: str | None = None
-    retryable: bool = False
+    For a refusal by the database, `code` is its status code, `retryable` says
+    whether the same apply can succeed when it is run again, and `__cause__` is
+    the driver's exception. Running an apply again is safe: the ledger refuses
+    a plan that was applied."""
 
     def __init__(
         self,
@@ -162,14 +160,25 @@ class ApplyError(GraphStageError):
         retryable: bool = False,
     ):
         super().__init__(*args)
+        self.code = code
+        self.retryable = retryable
 
-        if code is not None:
-            self.code = code
 
-        if retryable:
-            self.retryable = True
+class ForeignRelationships(ApplyError):
+    """A node that the plan deletes has relationships of other programs, and
+    the repository says `foreign_relationships = "fail"`. `relationships` holds
+    the first of them, and `more` says whether there are others."""
+
+    def __init__(
+        self,
+        message: str,
+        relationships: tuple = (),
+        more: bool = False,
+    ):
+        super().__init__(message)
+        self.relationships = tuple(relationships)
+        self.more = more
 
 
 class ApplyInterrupted(GraphStageError):
-    """An apply was asked to stop before its commit. The transaction rolled
-    back, so the graph and the ledger are unchanged."""
+    """An apply was asked to stop. The open transaction rolled back."""

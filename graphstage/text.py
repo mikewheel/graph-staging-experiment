@@ -9,7 +9,11 @@ printed, or sent to the database.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
+from datetime import date, time
 
+LONGEST = 80  # characters of a value in a message
+MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
 
@@ -19,19 +23,68 @@ def stable(text: str) -> str:
     return _ADDRESS.sub("", text)
 
 
+def conflict_line(text: str) -> int | None:
+    """The line at which git marked a merge conflict in a file, or None."""
+    marks = [
+        number
+        for number, line in enumerate(text.split("\n"), 1)
+        if line.startswith("<<<<<<< ")
+    ]
+
+    return marks[0] if marks else None
+
+
+def cut(text: str, longest: int = LONGEST) -> str:
+    """`text`, or its start and three dots when it is longer."""
+    return text if len(text) <= longest else f"{text[:longest - 3]}..."
+
+
 def shown(value: object) -> str:
-    """A value as an error message quotes it: its `repr`, without memory
-    addresses, cut to a readable length. Python refuses to print an integer
-    of more than 4,300 digits, so such a number is given by its size."""
+    """A value as an error message quotes it: its `repr`, with sets in sorted
+    order and without memory addresses, cut to a readable length. A date or a
+    time is written as in a data file. Python refuses to print an integer of
+    more than 4,300 digits, so such a number is given by its size."""
     try:
-        text = stable(repr(value))
+        text = stable(_written(value))
     except Exception:
         text = f"<{type(value).__name__} object>"
 
         if isinstance(value, int):
             text = f"<an integer of {value.bit_length()} bits>"
 
-    return text if len(text) <= 80 else text[:77] + "..."
+    return cut(text)
+
+
+def _written(value: object) -> str:
+    """The `repr` of a value, with the elements of each set in the order of
+    their texts. Python puts them in another order in each process."""
+    kind = type(value)
+
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+
+    if kind is dict:
+        items = ", ".join(
+            f"{_written(name)}: {_written(content)}"
+            for name, content in value.items()
+        )
+
+        return f"{{{items}}}"
+
+    if kind not in (list, tuple, set, frozenset) or not value:
+        return repr(value)
+
+    elements = list(map(_written, value))
+
+    if kind is list:
+        return f"[{', '.join(elements)}]"
+
+    if kind is tuple:
+        return f"({', '.join(elements)}{',' if len(elements) == 1 else ''})"
+
+    text = f"{{{', '.join(sorted(elements))}}}"
+
+    return text if kind is set else f"frozenset({text})"
 
 
 def failure(exc: BaseException) -> str:
@@ -95,3 +148,61 @@ def visible_block(text: str, indent: str) -> str:
         visible(line)
         for line in text.splitlines()
     )
+
+
+def arrow(src: str, rel: str, dst: str) -> str:
+    """A relationship by its type and the keys of its two nodes, as printed."""
+    return f"({visible(src)})-[{visible(rel)}]->({visible(dst)})"
+
+
+def near(name: str, known: Iterable[str]) -> str | None:
+    """The first of the known names that `name` is close to, or None.
+
+    Close is one letter added, left out, changed or swapped with its
+    neighbour, a final `s` or `es`, or a difference in letter case and
+    underscores alone."""
+    return next(
+        (
+            other
+            for other in known
+            if other != name and _is_close(name, other)
+        ),
+        None,
+    )
+
+
+def close_to(name: str, known: Iterable[str]) -> str:
+    """The end of a message about an unknown name: the known one that it is
+    close to, or nothing."""
+    close = near(name, sorted(known))
+
+    return f"; {close} is close" if close else ""
+
+
+def _is_close(a: str, b: str) -> bool:
+    if a.replace("_", "").lower() == b.replace("_", "").lower():
+        return True
+
+    short, long = sorted((a, b), key=len)
+
+    if long in (f"{short}s", f"{short}es"):
+        return True
+
+    start = next(
+        (
+            at
+            for at, (left, right) in enumerate(zip(short, long))
+            if left != right
+        ),
+        len(short),
+    )
+
+    if len(long) == len(short) + 1:
+        return short[start:] == long[start + 1 :]
+
+    if len(long) > len(short):
+        return False
+
+    swapped = short[start + 1 : start + 2] + short[start : start + 1] + short[start + 2 :]
+
+    return short[start + 1 :] == long[start + 1 :] or swapped == long[start:]

@@ -1,32 +1,60 @@
 # Glossary
 
+## A data repository
+
 | Term | Meaning |
 |---|---|
-| Data file | A `.yaml`, `.yml` or `.json` file outside `manifests/`. One file is one node, and its top-level fields are the node's properties |
-| Manifest | A `NodeManifest` subclass in a Python file under `manifests/` of the data repository. It says which files it matches, the label their nodes get, how a node is keyed and which fields are references |
-| Manifest module | A `.py` file under `manifests/`. The loader runs each one from the commit being compiled, in sorted path order |
-| Second name | An entry of Python's `sys.modules` that a manifest module writes for itself, under which the modules after it [import its code](shared-manifest-code.md). It lasts until the manifest modules of the commit have loaded |
-| Dataset | The files that the manifests of one module govern. An `EdgeRule` names its target dataset by module name: `target="teams"` is `manifests/teams.py` |
-| Key | The string that identifies a node across commits. All keys share one namespace |
-| Identity | How a manifest derives a key: `FieldIdentity("id")` reads a field of the file, and `PathIdentity()` uses the file's path |
-| Label | The name a manifest gives the nodes it matches. A file matched by several manifests is one node with every label |
-| Declared edge | An edge from an `EdgeRule`: the named field holds the key of the target node |
-| Path reference | A string field whose value is the path of another data file. It becomes an edge named after the field, with no rule declared |
-| Pending edge | A declared reference under `on_missing="defer"` whose target does not exist. Every plan lists it until the target arrives |
-| Snapshot | A graph as a plain value: nodes with labels and properties, and edges |
-| `materialize` | The function that builds the snapshot of one commit from nothing |
-| `compile_delta` | The function that compiles the change between two commits into a changeset, given the snapshot at the first |
-| Op | One elementary change: create or delete a node, set properties, add or remove a label, create or delete an edge |
-| Changeset | The list of ops, warnings, errors and pending edges that one compile returns |
-| Plan | A changeset with the two commits it leads from and to. `plan.json` is its file form |
-| Phase | One of the five steps a plan runs in: create nodes, set properties and labels, create edges, delete edges, delete nodes |
-| Incremental mode | The compile mode for a diff that leaves `manifests/` alone |
-| Full refresh | The compile mode for a diff that changes `manifests/`: the target commit is built whole and compared with the previous snapshot |
-| Ledger | The node `(:_StagingMeta {applied_ref})` in the database, which holds the commit the graph reflects |
-| Cold start | Writing the whole graph of one commit to an empty database, with `gse apply --init` |
-| Stale plan | A plan whose starting commit differs from the ledger's. `gse apply` refuses it |
-| `_Staged`, `_key` | The label and the property every node managed by graphstage carries |
-| `on_missing` | What an `EdgeRule` does with a reference that has no target: `"fail"` (default) or `"defer"` |
-| `on_delete` | What a manifest does with the delete of a node others refer to: `"block"` (default) or `"cascade"` |
-| Demo repository | The generated repository under `fixtures/`, whose 21 commits each show one behaviour |
-| Golden file | A complete plan file under `tests/golden/` that a test compares byte for byte |
+| Record, or source | What becomes one node: a data file, or a folder with a marker file. The Python interface and some messages say *source* |
+| Data file | A `.yaml`, `.yml` or `.json` file outside `manifests/` |
+| Field | A name at the top of a data file, with its value |
+| Marker | The file that makes a folder a record, such as `refuge.yaml` in `Folder("refuge.yaml")` |
+| Part | Another data file in the folder of a record, whose fields join those of the marker |
+| Manifest | A Python class under `manifests/` that extends `NodeManifest`: the rules for one kind of node |
+| `GraphRules` | The class that holds the rules of the graph as a whole. A repository has one class that extends it |
+| Rules | All that is under `manifests/` in a commit. A plan and the ledger hold an id of them, a digest |
+| Declaration | A rule that is written as a value, such as an `EdgeRule`. Where none fits, a method named `project` says in Python what a record gives |
+
+## The graph of a commit
+
+| Term | Meaning |
+|---|---|
+| Key | The text that identifies a node from commit to commit. All kinds of nodes share one set of keys |
+| Identity | Where a manifest takes the key from: a field with `FieldIdentity("id")`, or the path with `PathIdentity()` |
+| Reference | A value of a record that names another record, by its key or by the path of its file |
+| Target | Which nodes a reference can lead to |
+| Pending reference | A reference under `on_missing="defer"` to a record that does not exist yet. Every plan lists it until a commit adds the record |
+| Parent | The record of the nearest folder around a record |
+| Nesting | The relationship between a record and its parent: `PARENT_OF`, unless a `ParentEdge` names another type |
+| Unclaimed file | A data file that no manifest takes and that `ignore_paths` does not cover. It is not in the graph, and gives an `UNCLAIMED_FILE` warning |
+| Unused rule | A rule that applied to no record. Plans list it, because a misspelled field is the usual reason |
+
+## Plans
+
+| Term | Meaning |
+|---|---|
+| Compile | Work out the graph of a commit from its data files and its rules |
+| Plan | The changes that lead from the graph of one commit to that of another. `gse plan` prints it and writes it to `plan.json` |
+| Plan from the graph | A plan that starts from what the database holds: `gse plan --from-graph` |
+| Op | One change of a plan, such as a node to create or a property to set |
+| Phase | One of the five steps in which ops run: create nodes, set properties and labels, create relationships, delete relationships, delete nodes |
+| The invariant | A plan from commit A to commit B, applied to the graph of A, gives the graph that B gives when it is built from nothing |
+
+## The database
+
+| Term | Meaning |
+|---|---|
+| Staged node | A node that graphstage wrote. It has the label `_Staged`, and its key in the property `_key` |
+| Staged relationship | One that graphstage wrote, with the property `_staged: true` |
+| Ledger | The node `(:_StagingMeta)`, which says which commit the graph is at |
+| Load | Bringing the database to a commit, with `gse load`, or with `gse apply plan.json` |
+| Guard | A check that makes `gse load` refuse to empty the graph, to delete most of it, or to go back to an older commit. An option lifts each |
+| Drift | A staged node or relationship that differs from the commit in the ledger, because another program or a person changed it. `gse check` lists it |
+| Stray | A staged node without a key of its own, or a staged relationship that no op can name, such as the copy of another. A plan from the graph lists strays and removes them first |
+| Foreign relationship | One that another program added to a staged node. A load leaves it alone, and `foreign_relationships` says what happens when the node goes |
+
+## This repository
+
+| Term | Meaning |
+|---|---|
+| Demo repository | The repository of people, teams and projects that `just fixture` builds under `fixtures/`. Each of its 30 commits shows one behaviour |
+| Golden file | A plan file under `tests/golden/` that a test compares byte for byte |

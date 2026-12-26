@@ -21,10 +21,6 @@ shell:
 test *args:
     {{ run }} pytest "$@"
 
-# Run the tests of what git reports for the demo commits
-test-diff *args:
-    {{ run }} pytest -m diff "$@"
-
 # Run the compiler tests; with a database reachable, some of them WIPE it
 test-compiler *args:
     {{ run }} pytest -m compiler "$@"
@@ -33,13 +29,13 @@ test-compiler *args:
 test-neo4j *args:
     {{ run }} pytest -m neo4j "$@"
 
-# Build both demo repositories under fixtures/
+# Build the demo repository at fixtures/people-and-teams
 fixture:
     {{ run }} python tools/make_fixture.py
 
-# Print the raw git deltas of every demo commit
-hello:
-    {{ run }} python scripts/hello_diffdelta.py
+# Write the golden plan files under tests/golden/ again
+goldens:
+    {{ run }} python tools/regen_goldens.py
 
 # Check that the container can reach the Neo4j named in .env
 check-neo4j:
@@ -64,7 +60,8 @@ notebook:
 
 # Run the notebook top to bottom and save its outputs in place
 nb-exec:
-    {{ run }} jupyter nbconvert --to notebook --execute --inplace notebooks/explore_diffdeltas.ipynb
+    {{ run }} jupyter nbconvert --to notebook --execute --inplace \
+        --ExecutePreprocessor.record_timing=False notebooks/two_commits.ipynb
 
 # Build the docs site into docs/_build/html
 docs:
@@ -83,8 +80,8 @@ layout *paths:
 layout-fix *paths:
     {{ run }} python tools/check_layout.py --fix "$@"
 
-# Start a file under debugpy and wait for VS Code to attach on port 5678
-debug file="scripts/hello_diffdelta.py":
+# Run a file or `-m <module>` under debugpy once VS Code has attached on port 5678
+debug +program:
     @echo "Waiting for VS Code to attach (Run and Debug -> 'Attach to Docker (port 5678)')..."
     {{ compose }} run --rm --service-ports dev \
-        python -m debugpy --listen 0.0.0.0:5678 --wait-for-client {{ file }}
+        python -m debugpy --listen 0.0.0.0:5678 --wait-for-client "$@"

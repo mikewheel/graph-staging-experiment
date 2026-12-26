@@ -1,80 +1,21 @@
 {
+  "graphstage_plan": 2,
+  "from": {"commit": "ea99c6d1c6bd64fa8021371775815fdfa3c767d6", "compile_version": 1, "rules": "the id of the rules", "tree": "1785608ec8cdc0478ebc30ced1dd56583ac2c154"},
+  "to": {"commit": "cd39f697afe47529e91e239faeaba5f524d5267e", "compile_version": 1, "rules": "the id of the rules", "tree": "92c32a8ed72d8582cf923010be509835f0b396ab"},
+  "foreign_relationships": "fail",
+  "ledger": null,
   "errors": [],
-  "from_ref": "a556a6cd34556aa78354c8f2748eb109db1dd58c",
-  "graphstage_plan": 1,
+  "warnings": [
+    {"op": "CompileWarning", "code": "REIDENTIFICATION", "count": 1, "detail": "The key was alice and is alicia: the node alice is deleted, and alicia is created", "file": "people/alice.yaml", "key": "alicia", "place": "", "places": [["people/alice.yaml", ""]], "rule": null, "side": null, "subject": "people/alice.yaml"}
+  ],
   "ops": [
-    {
-      "key": "alicia",
-      "labels": [
-        "Person"
-      ],
-      "op": "CreateNode",
-      "props": {
-        "email": "alice@acme.example",
-        "id": "alicia",
-        "name": "Alicia Nguyen",
-        "team": "analytics"
-      }
-    },
-    {
-      "dst": "analytics",
-      "op": "CreateEdge",
-      "src": "alicia",
-      "type": "MEMBER_OF"
-    },
-    {
-      "dst": "analytics",
-      "op": "DeleteEdge",
-      "src": "alice",
-      "type": "MEMBER_OF"
-    },
-    {
-      "key": "alice",
-      "op": "DeleteNode"
-    }
+    {"op": "CreateNode", "key": "alicia", "labels": ["Person"], "props": {"id": "alicia", "name": "Alicia Nguyen", "team": "analytics"}},
+    {"op": "CreateEdge", "dst": "analytics", "props": {}, "src": "alicia", "type": "MEMBER_OF"},
+    {"op": "DeleteEdge", "dst": "analytics", "src": "alice", "type": "MEMBER_OF"},
+    {"op": "DeleteNode", "key": "alice"}
   ],
   "pending": [],
-  "statements": [
-    {
-      "cypher": "MERGE (n:_Staged {_key: $key}) SET n = $props, n._key = $key\nSET n:Person",
-      "params": {
-        "key": "alicia",
-        "props": {
-          "email": "alice@acme.example",
-          "id": "alicia",
-          "name": "Alicia Nguyen",
-          "team": "analytics"
-        }
-      }
-    },
-    {
-      "cypher": "MATCH (a:_Staged {_key: $src}), (b:_Staged {_key: $dst})\nMERGE (a)-[:MEMBER_OF]->(b)",
-      "params": {
-        "dst": "analytics",
-        "src": "alicia"
-      }
-    },
-    {
-      "cypher": "MATCH (a:_Staged {_key: $src})-[r:MEMBER_OF]->(b:_Staged {_key: $dst})\nDELETE r",
-      "params": {
-        "dst": "analytics",
-        "src": "alice"
-      }
-    },
-    {
-      "cypher": "MATCH (n:_Staged {_key: $key}) DELETE n",
-      "params": {
-        "key": "alice"
-      }
-    }
-  ],
-  "to_ref": "88480e1a33093d2dae1ce06316b4f4f6d0d3ab52",
-  "warnings": [
-    {
-      "code": "REIDENTIFICATION",
-      "detail": "identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created",
-      "op": "CompileWarning",
-      "subject": "people/alice.yaml"
-    }
-  ]
+  "names": [],
+  "unused": [],
+  "strays": []
 }

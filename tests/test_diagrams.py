@@ -83,6 +83,20 @@ def test_every_diagram_file_and_icon_file_is_in_use():
     assert stored == used
 
 
+@pytest.mark.parametrize("diagram", DRAWN, ids=lambda diagram: diagram.name)
+def test_a_page_shows_the_diagram(diagram):
+    pages = [
+        *REPO_ROOT.glob("*.md"),
+        *REPO_ROOT.glob("*/*.md"),
+    ]
+    shown = f"diagrams/{diagram.name}.svg)"
+
+    assert any(
+        shown in page.read_text(encoding="utf-8")
+        for page in pages
+    )
+
+
 def test_an_unknown_icon_is_reported_by_name():
     diagram = make_diagrams.Diagram("example", 100, 100, "An example.")
     diagram.icon("no-such-icon", 0, 0)

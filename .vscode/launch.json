@@ -4,27 +4,10 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Hello DiffDelta",
-      "type": "debugpy",
-      "request": "launch",
-      "program": "${workspaceFolder}/scripts/hello_diffdelta.py",
-      "console": "integratedTerminal",
-      "justMyCode": false
-    },
-    {
       "name": "Debug current file",
       "type": "debugpy",
       "request": "launch",
       "program": "${file}",
-      "console": "integratedTerminal",
-      "justMyCode": false
-    },
-    {
-      "name": "Pytest: git diff tests",
-      "type": "debugpy",
-      "request": "launch",
-      "module": "pytest",
-      "args": ["-m", "diff", "-x"],
       "console": "integratedTerminal",
       "justMyCode": false
     },

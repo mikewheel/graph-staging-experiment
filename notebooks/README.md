@@ -2,13 +2,13 @@
 
 | Notebook | What it shows |
 |---|---|
-| `explore_diffdeltas.ipynb` | The raw diff records git produces for the commits of the demo repository, which are the compiler's input |
+| `two_commits.ipynb` | Two commits of the demo repository: the files and the rules, the graph, what one record became, and the plan between the two |
 
-The notebook is committed with its outputs, so it reads without being run.
+The notebook is committed with its outputs, so it reads without being run. It needs no database.
 
 ```bash
 just notebook     # Jupyter Lab at http://localhost:8888, token: graphstage
 just nb-exec      # run it top to bottom and save the outputs in place
 ```
 
-Its last code cell connects to the database named in `.env` and counts the graph's nodes and edges. It writes nothing.
+Each run builds the demo repository at `fixtures/people-and-teams` again.

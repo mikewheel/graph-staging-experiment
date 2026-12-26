@@ -1,0 +1,21 @@
+{
+  "graphstage_plan": 2,
+  "from": {"commit": "8f80747b00de6959fe13f90776a6f0c16e8f61f3", "compile_version": 1, "rules": "the id of the rules", "tree": "56e6dc0e8f2382ac6cd41585919f87a6d41a8d54"},
+  "to": {"commit": "b6e04e2f109469e18674a0a0084f485427300692", "compile_version": 1, "rules": "the id of the rules", "tree": "4283659fc85c4a5fa6b0b171b629e5ba6264e1fc"},
+  "foreign_relationships": "fail",
+  "ledger": null,
+  "errors": [],
+  "warnings": [],
+  "ops": [
+    {"op": "CreateEdge", "dst": "atlas-beta", "props": {}, "src": "atlas", "type": "HAS_MILESTONE"},
+    {"op": "CreateEdge", "dst": "atlas-launch", "props": {}, "src": "atlas", "type": "HAS_MILESTONE"},
+    {"op": "DeleteEdge", "dst": "atlas-beta", "src": "atlas", "type": "PARENT_OF"},
+    {"op": "DeleteEdge", "dst": "atlas-launch", "src": "atlas", "type": "PARENT_OF"}
+  ],
+  "pending": [],
+  "names": [
+    ["relationship type", "HAS_MILESTONE", 2]
+  ],
+  "unused": [],
+  "strays": []
+}

@@ -31,10 +31,12 @@ The Sphinx source directory is the repository root and the configuration is `doc
 | Reference | `SPEC.md` |
 | Folder guides | the `README.md` of `graphstage/`, `tests/`, `tools/`, `scripts/`, `notebooks/` and `docs/` |
 | Plans | `plans/*.md` |
-| API reference | `docs/api/*.md`, one stub per module, which autodoc fills from the docstrings |
+| API reference | `docs/api/*.md`, one page per module, which autodoc fills from the docstrings |
 | Diagrams | `docs/diagrams/*.svg`, drawn by `tools/make_diagrams.py` |
 
 `include_patterns` in `conf.py` names each markdown file outside `docs/` that joins the site. `docs/_extra/index.html` redirects the site root to `docs/index.html`.
+
+The docstrings are written like the pages: `code` in single backticks, and markdown tables. Two functions in `conf.py` turn them into what autodoc reads, and leave constants out of the API reference.
 
 ## Publish
 
@@ -48,6 +50,6 @@ The Sphinx source directory is the repository root and the configuration is `doc
 | To | Do |
 |---|---|
 | Add a markdown page | Add it to a `toctree` in `index.md`. A file outside `docs/` also goes in `include_patterns` in `conf.py`. |
-| Add a module to the API reference | Copy a stub under `api/` and add it to `api/index.md`. |
-| Change a diagram | Edit its function in `tools/make_diagrams.py`, run `just diagrams` and commit the SVG. |
+| Add a module to the API reference | Copy a page under `api/`, and name it in a table and in the `toctree` of `api/index.md`. `tests/test_docs_site.py` fails for a module without a page. |
+| Change a diagram | Edit its function in `tools/make_diagrams.py`, run `just diagrams`, look at the picture and commit the SVG. |
 | Update quoted terminal output | Run the command against the demo repository and paste what it prints. The demo repository has the same commit ids on every machine. |

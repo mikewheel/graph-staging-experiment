@@ -1,612 +1,811 @@
-"""What a manifest author imports (SPEC §2).
+"""What the author of a manifest imports.
 
-YAML and JSON files are data, one file per node. Python files under
-manifests/ are rules. A NodeManifest subclass has a predicate `matches(ctx)`
-that says which files it labels, an optional `identity` that keys them, and
-`edges` rules that name the fields holding references. Each is a function of
-one commit's tree, seen through a FileContext.
+Data files hold the records of a graph. The Python files under `manifests/`
+hold the rules that turn the records into nodes and relationships: one
+`GraphRules` class for the graph as a whole, and a `NodeManifest` class for
+each kind of node.
 
-Manifest code must be pure: no file system, clock, network or randomness,
-and no state kept between calls. Nothing enforces this.
+The rules are part of the commit, and the same commit has to give the same
+graph on every machine and on every day. So a rule reads what it is given and
+nothing else: no clock, no network, no file of its own, no random number, and
+no state kept from one call to the next. graphstage does not check this.
 
-The defaults refuse: a declared reference with no target fails the compile
-unless its rule says `on_missing="defer"`, and the delete of a node that
-others refer to is blocked unless the manifest says `on_delete="cascade"`.
+A wrong argument of a class or a function of this module raises ValueError,
+and the commit does not compile until it is corrected.
 """
 
 from __future__ import annotations
 
-import json
-import math
+import inspect
 import re
-from collections import Counter
-from dataclasses import dataclass
-from typing import ClassVar, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import KW_ONLY, dataclass, field
+from typing import TYPE_CHECKING, ClassVar
 
-import yaml
+from .gitio import is_data_name
+from .model import RESERVED_PROPS, frozen_props
+from .text import is_quotable, shown
+from .values import Value, value_problem
 
-from .errors import DataFileError, MissingIdentityFieldError
-from .model import Scalar
-from .text import is_name, is_unicode, printable, shown
+if TYPE_CHECKING:  # pragma: no cover
+    from .facts import SourceContext
+    from .node import Node
 
-# One exists()/children() call a rule made, with the answer it got.
-TreeQuery = tuple[str, str, object]
-
-# Neo4j (and openCypher) integers are 64-bit.
-INT_MIN, INT_MAX = -(2**63), 2**63 - 1
-
-"""
-The size a data file may have (SPEC §1.3): how deep its collections nest, and
-how many keys and values it holds when each YAML alias counts as a copy of
-the value it names. Fixed numbers give a file the same reading at any call
-depth, and stop a few aliases from expanding into billions of values.
-"""
-MAX_NESTING = 100
-MAX_VALUES = 1_000_000
-
-# Reserved names (SPEC §1.3): the compiler's own addressing scheme.
-RESERVED_PROP = "_key"
-RESERVED_LABELS = ("_Staged", "_StagingMeta")
-
-"""
-A Cypher-safe unquoted identifier, which labels and declared edge types must
-be. `\\Z` is the end of the text; `$` also matches before a trailing newline.
-"""
-IDENTIFIER_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_]*\Z")
-
-"""
-Path references (SPEC §1.1): a string shaped like the path
-of a data file in a git tree. The lookup against the tree decides whether it
-is a reference, so this only spares the lookup for strings no tree can hold.
-"""
-PATH_REF_RE = re.compile(r"\A(?:[^/\x00]+/)*[^/\x00]*\.(?:ya?ml|json)\Z")
+PLAIN_NAME = "a name of letters, digits and underscores that starts with a letter"
+_PLAIN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
-def is_path_reference(value: str) -> bool:
-    """Whether a string could be the path of a data file in a tree: relative,
-    ending in a data-file extension, with no empty, `.` or `..` segment."""
-    if PATH_REF_RE.fullmatch(value) is None:
-        return False
-
-    return not any(
-        segment in (".", "..")
-        for segment in value.split("/")
-    )
+def is_plain_name(value: object) -> bool:
+    """Whether a value can be a label or a relationship type: letters, digits
+    and underscores, with a letter first."""
+    return isinstance(value, str) and _PLAIN_NAME.fullmatch(value) is not None
 
 
 def canon(field: str) -> str:
-    """The convention layer's edge-type canonicalization — snake/kebab/camel
-    to UPPER_SNAKE. One fixed, deterministic mapping, frozen forever:
+    """The relationship type that a field's name gives, in upper case with
+    underscores::
 
-        canon("mentor")     == "MENTOR"
-        canon("reportsTo")  == "REPORTS_TO"
-        canon("works-with") == "WORKS_WITH"
+        canon("mentor")      MENTOR
+        canon("reportsTo")   REPORTS_TO
+        canon("works-with")  WORKS_WITH
+
+    Nothing for a name with a letter outside ASCII, which no type can hold.
     """
-    s = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)
-    s = re.sub(r"[^A-Za-z0-9]+", "_", s)
+    if not field.isascii():
+        return ""
 
-    return s.strip("_").upper()
+    parted = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)
+
+    return re.sub(r"[^A-Za-z0-9]+", "_", parted).strip("_").upper()
 
 
-@dataclass(frozen=True)
-class FileContext:
-    """One data file, as manifest code sees it (SPEC §2.1): its `path` from
-    the repository root, the parsed `data()`, the `raw()` bytes, and two
-    questions about the tree around it, `exists(path)` and `children(path)`.
-    Every answer comes from the git tree of one commit, so the same commit
-    always gives the same answers."""
+# --- checks that several declarations share -----------------------------------
 
-    path: str
-    text: str
-    tree: object | None = None  # the TreeView this file was read from
+"""
+Each returns None, or what is wrong with a value as the rest of a sentence
+that starts with the name of what holds it.
+"""
 
-    def raw(self) -> bytes:
-        return self.text.encode("utf-8", "surrogateescape")
 
-    def exists(self, path: str) -> bool:
-        """Does any path (blob or directory) exist in this file's tree?"""
-        answer = self.tree is not None and path in self.tree.tree
-        self._note("exists", path, answer)
+def names_problem(value: object) -> str | None:
+    """For a value that has to be a tuple or a list of names. One text is
+    refused, because each of its letters would be read as a name."""
+    if isinstance(value, str):
+        return f"must be a tuple of names, got the text {shown(value)}; write ({value!r},)"
 
-        return answer
+    is_a_list_of_names = isinstance(value, (tuple, list)) and all(
+        isinstance(name, str) and name
+        for name in value
+    )
 
-    def children(self, path: str) -> list[str]:
-        """Immediate child paths of a directory in this tree, sorted
-        (repo-relative; empty for a missing or non-directory path)."""
-        answer = self._children(path)
-        self._note("children", path, tuple(answer))
+    return None if is_a_list_of_names else f"must be a tuple of names, got {shown(value)}"
 
-        return answer
 
-    def data(self) -> dict:
-        """The file's top-level fields as written. The file is parsed once,
-        and each call returns its own copy of the mapping.
+def field_problem(name: object) -> str | None:
+    """For the name of one field of a file or an entry. A path into a field,
+    which `ignore_fields` takes, would name nothing here."""
+    if not isinstance(name, str) or not name:
+        return f"must be the name of a field, got {shown(name)}"
 
-        A file that does not parse to a mapping reads as `{}`, so a predicate
-        can test content on any file in the repo. The input discipline
-        (SPEC §1.3) applies to the files a manifest claims: see `file_props`.
-        """
-        return dict(self._parsed().fields)
+    listed = re.fullmatch(r"([^\[\].]+)\[\d*\]", name)
 
-    def _children(self, path: str) -> list[str]:
-        if self.tree is None:
-            return []
+    if listed:
+        return f"names the field {name!r}; write {listed[1]!r}, also for a field that holds a list"
 
-        folder = path.strip("/")
-        at_root = folder in ("", ".")
-
-        try:
-            entry = self.tree.tree if at_root else self.tree.tree[folder]
-        except KeyError:
-            return []
-
-        if not hasattr(entry, "__iter__"):
-            return []
-
-        prefix = "" if at_root else f"{folder}/"
-
-        return sorted(
-            f"{prefix}{child.name}"
-            for child in entry
+    if re.search(r"[\[\].]", name):
+        return (
+            f"names the field {name!r}, and takes one name, where this is a path into a field; `project` "
+            "reads a field whose own name holds a dot or a bracket"
         )
-
-    def _note(self, kind: str, path: str, answer: object) -> None:
-        queries = self.__dict__.get("_queries")
-
-        if queries is None:
-            queries = []
-            object.__setattr__(self, "_queries", queries)
-
-        queries.append((kind, path, answer))
-
-    def _parsed(self) -> "_Parsed":
-        parsed = self.__dict__.get("_parse")
-
-        if parsed is None:
-            parsed = _parse(self.path, self.text)
-            object.__setattr__(self, "_parse", parsed)
-
-        return parsed
-
-
-def tree_queries(ctx: FileContext) -> tuple[TreeQuery, ...]:
-    """Every exists()/children() call made on this context, with its answer."""
-    return tuple(ctx.__dict__.get("_queries", ()))
-
-
-def same_answers(queries: Sequence[TreeQuery], tree: object) -> bool:
-    """Whether `tree` gives every recorded tree query the answer it got before."""
-    probe = FileContext("", "", tree=tree)
-
-    for kind, path, answer in queries:
-        now = probe.exists(path) if kind == "exists" else tuple(probe.children(path))
-
-        if now != answer:
-            return False
-
-    return True
-
-
-@dataclass(frozen=True)
-class _Parsed:
-    """One data file's content, read once."""
-
-    fields: dict  # the top-level mapping as written; {} when there is none
-    problem: str | None  # why the file is not a readable mapping
-    repeated: tuple[str, ...]  # field names the file spells more than once
-
-
-class _Unreadable(Exception):
-    """Why a data file's text does not parse."""
-
-
-def _too_deep() -> _Unreadable:
-    return _Unreadable(f"nested more than {MAX_NESTING} levels deep")
-
-
-def _too_many(counting: str = "") -> _Unreadable:
-    return _Unreadable(f"holds more than {MAX_VALUES:,} keys and values{counting}")
-
-
-@dataclass
-class _Open:
-    """A collection the YAML composer is still reading."""
-
-    anchor: str | None
-    count_before: int  # keys and values read before it started
-    levels: int = 0  # the deepest nesting among what it holds so far
-
-
-class _FieldLoader(yaml.SafeLoader):
-    """SafeLoader that remembers the keys a mapping spells more than once,
-    where PyYAML keeps the last one and says nothing, and that measures the
-    document while the composer reads it. A document past MAX_NESTING or
-    MAX_VALUES is refused before any of it is built."""
-
-    def __init__(self, stream: str):
-        super().__init__(stream)
-        self.repeated: list[str] = []
-        self._count = 0  # keys and values read so far, with aliases written out
-        self._open: list[_Open] = []
-        self._measured: dict[str, tuple[int, int]] = {}  # anchor -> (count, levels)
-
-    def get_event(self):
-        """Every event the composer consumes passes through here once."""
-        event = super().get_event()
-        self._measure(event)
-
-        return event
-
-    def _measure(self, event: yaml.Event) -> None:
-        if isinstance(event, yaml.AliasEvent):
-            if any(
-                collection.anchor == event.anchor
-                for collection in self._open
-            ):
-                raise _Unreadable(f"alias *{event.anchor} sits inside the value it names")
-
-            # An alias that no anchor defines counts as one value; the composer refuses it next.
-            count, levels = self._measured.get(event.anchor, (1, 0))
-            self._add(count, levels)
-
-        elif isinstance(event, yaml.ScalarEvent):
-            self._add(1, 0)
-
-            if event.anchor is not None:
-                self._measured[event.anchor] = (1, 0)
-
-        elif isinstance(event, yaml.CollectionStartEvent):
-            self._add(1, 1)
-            self._open.append(_Open(event.anchor, self._count - 1))
-
-        elif isinstance(event, yaml.CollectionEndEvent):
-            done = self._open.pop()
-            levels = done.levels + 1
-
-            if done.anchor is not None:
-                self._measured[done.anchor] = (self._count - done.count_before, levels)
-
-            if self._open:
-                self._open[-1].levels = max(self._open[-1].levels, levels)
-
-    def _add(self, count: int, levels: int) -> None:
-        """Count a value of `count` keys and values that nests `levels`
-        collections deep, at the place the composer has reached."""
-        if len(self._open) + levels > MAX_NESTING:
-            raise _too_deep()
-
-        self._count += count
-
-        if self._count > MAX_VALUES:
-            raise _too_many(", counting each alias as a copy of the value it names")
-
-        if self._open:
-            self._open[-1].levels = max(self._open[-1].levels, levels)
-
-    def construct_mapping(self, node, deep=False):
-        if not isinstance(node, yaml.MappingNode):
-            return super().construct_mapping(node, deep=deep)  # raises: `!!map` on a scalar or a list
-
-        seen: set = set()
-
-        for key_node, _ in node.value:
-            if not isinstance(key_node, yaml.ScalarNode) or key_node.tag == "tag:yaml.org,2002:merge":
-                continue
-
-            key = self.construct_object(key_node)
-
-            if key in seen:
-                self.repeated.append(str(key))
-
-            seen.add(key)
-
-        return super().construct_mapping(node, deep=deep)
-
-
-class _JsonObject(dict):
-    """A JSON object that remembers the names it spells more than once.
-    `json` keeps the last value and says nothing."""
-
-    def __init__(self, pairs: list[tuple[str, object]]):
-        super().__init__(pairs)
-        counts = Counter(name for name, _ in pairs)
-        self.repeated = [
-            name
-            for name, count in counts.items()
-            if count > 1
-        ]
-
-
-def _measure_json(value: object) -> None:
-    """Refuse a JSON value past MAX_NESTING or MAX_VALUES. `json` reads
-    nesting as deep as the C stack allows, which varies with the Python
-    version and the platform."""
-    count = 0
-    depth = 0  # the number of collections around each value of `level`
-    level = [value]
-
-    while level:
-        count += len(level)
-        inside: list[object] = []
-
-        for item in level:
-            if not isinstance(item, (dict, list)):
-                continue
-
-            if depth == MAX_NESTING:
-                raise _too_deep()
-
-            if isinstance(item, dict):
-                count += len(item)
-                inside.extend(item.values())
-            else:
-                inside.extend(item)
-
-        if count + len(inside) > MAX_VALUES:
-            raise _too_many()
-
-        depth += 1
-        level = inside
-
-
-def _read_yaml(text: str) -> tuple[object, list[str]]:
-    loader = None
-
-    try:
-        loader = _FieldLoader(text)
-
-        return loader.get_single_data(), loader.repeated
-    except _Unreadable:
-        raise
-    except yaml.YAMLError as exc:
-        raise _Unreadable(f"unparseable YAML: {exc}") from exc
-    except RecursionError:
-        raise _Unreadable("nested too deeply to read") from None
-    except Exception as exc:
-        """
-        PyYAML builds each value as it reads it, and the constructors raise
-        errors of their own: ValueError for 2024-02-30 or a date-shaped part
-        number, KeyError for `!!bool maybe`.
-        """
-        raise _Unreadable(
-            f"a value does not read as its YAML type ({exc}); quote it if it is text"
-        ) from exc
-    finally:
-        if loader is not None:
-            loader.dispose()
-
-
-def _read_json(text: str) -> tuple[object, list[str]]:
-    body = text.removeprefix("\ufeff")
-
-    if not body.strip():
-        return None, []
-
-    try:
-        raw = json.loads(body, object_pairs_hook=_JsonObject)
-    except RecursionError:
-        raise _too_deep() from None
-    except ValueError as exc:
-        raise _Unreadable(f"unparseable JSON: {exc}") from exc
-
-    _measure_json(raw)
-
-    return raw, raw.repeated if isinstance(raw, _JsonObject) else []
-
-
-def _parse(path: str, text: str) -> _Parsed:
-    """Read a data file's text. A `.json` file is JSON; `.yaml` and `.yml`
-    are YAML 1.1. An empty file of either kind has no fields."""
-    if not is_unicode(text):
-        return _Parsed({}, "not valid UTF-8", ())
-
-    try:
-        raw, repeated = _read_json(text) if path.endswith(".json") else _read_yaml(text)
-    except _Unreadable as exc:
-        return _Parsed({}, str(exc), ())
-
-    if raw is None:
-        return _Parsed({}, None, ())
-
-    if not isinstance(raw, Mapping):
-        return _Parsed({}, f"top level must be a mapping, got {type(raw).__name__}", ())
-
-    return _Parsed(dict(raw), None, tuple(repeated))
-
-
-def scalar_problem(value: Scalar) -> str | None:
-    """Why a scalar cannot be a property value, or None (SPEC §1.3)."""
-    if isinstance(value, str) and not is_unicode(value):
-        return f"{value!r} holds an unpaired surrogate, which is not valid Unicode"
-
-    if isinstance(value, float) and not math.isfinite(value):
-        # JSON has no form for one, and a plan file is JSON.
-        return "a float must be finite (no nan or inf)"
-
-    if isinstance(value, int) and not isinstance(value, bool) and not INT_MIN <= value <= INT_MAX:
-        return f"integer {shown(value)} does not fit in 64 bits"
 
     return None
 
 
-def file_props(ctx: FileContext) -> dict[str, Scalar]:
-    """The properties of a file some manifest claims: a flat mapping of
-    str -> scalar. Enforces the input discipline (SPEC §1.3): unparseable
-    content, content past MAX_NESTING or MAX_VALUES, a non-mapping top level,
-    repeated or empty or non-string field names, non-scalar values
-    (lists/maps/null), integers outside 64 bits, non-finite floats, the
-    reserved `_key` field, a symbolic link, and a file name, field name or
-    string that is not valid Unicode all raise DataFileError, and the compile
-    reports PARSE_ERROR for the file."""
-    if not is_unicode(ctx.path):
-        raise DataFileError(printable(ctx.path), "the file's name is not valid UTF-8")
+def call_problem(function: object, *arguments: str) -> str | None:
+    """For a value that is called with the named arguments. A function whose
+    parameters Python cannot tell passes."""
+    wanted = f"({', '.join(arguments)})"
 
-    if ctx.tree is not None and ctx.tree.kind(ctx.path) == "link":
-        raise DataFileError(
-            ctx.path,
-            "is a symbolic link; data is read from regular files, and links are not followed",
+    if not callable(function):
+        return f"must be a function that takes {wanted}, got {shown(function)}"
+
+    if inspect.iscoroutinefunction(function) or inspect.isasyncgenfunction(function):
+        return "is an `async def`, and nothing awaits what a call of it returns"
+
+    if inspect.isgeneratorfunction(function):
+        return "holds a `yield`, so a call of it runs none of its lines"
+
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        return None
+
+    try:
+        signature.bind(*arguments)
+    except TypeError:
+        return f"is called with {wanted}, and takes {signature}"
+
+    return None
+
+
+def choice_problem(value: object, *choices: str) -> str | None:
+    """For a value that has to be one of a few texts."""
+    if isinstance(value, str) and value in choices:
+        return None
+
+    return f"must be {' or '.join(f'"{choice}"' for choice in choices)}, got {shown(value)}"
+
+
+def property_problem(name: object) -> str | None:
+    """For the name of a property, also one that comes from a data file. The
+    sentence starts with what gives the name."""
+    if not isinstance(name, str) or not name:
+        return f"names the property {shown(name)}, and a name is text that is not empty"
+
+    if name in RESERVED_PROPS:
+        return f"names the property {name}, which graphstage writes for itself"
+
+    if not is_quotable(name) or not name.isprintable():
+        return (
+            f"names the property {name!r}, and a name cannot hold a backtick, a backslash or a "
+            "character that does not print"
         )
 
-    parsed = ctx._parsed()
-
-    if parsed.problem is not None:
-        raise DataFileError(ctx.path, parsed.problem)
-
-    if parsed.repeated:
-        raise DataFileError(ctx.path, f"field {shown(parsed.repeated[0])} appears more than once")
-
-    props: dict[str, Scalar] = {}
-
-    for field, value in parsed.fields.items():
-        if not isinstance(field, str):
-            raise DataFileError(ctx.path, f"field names must be strings, got {shown(field)}")
-
-        if not is_name(field):
-            raise DataFileError(ctx.path, f"field name {field!r} cannot be stored as a property name")
-
-        if field == RESERVED_PROP:
-            raise DataFileError(ctx.path, f"{RESERVED_PROP!r} is reserved for the compiler")
-
-        if not isinstance(value, (str, int, float, bool)) or value is None:
-            raise DataFileError(
-                ctx.path,
-                f"field {field!r}: scalars only (str/int/float/bool), got {type(value).__name__}",
-            )
-
-        problem = scalar_problem(value)
-
-        if problem is not None:
-            raise DataFileError(ctx.path, f"field {field!r}: {problem}")
-
-        props[field] = value
-
-    return props
+    return None
 
 
-# --- identity strategies ------------------------------------------------------
+def _require(owner: str, name: str, problem: str | None) -> None:
+    """Refuse an argument of a constructor that has a problem."""
+    if problem is not None:
+        raise ValueError(f"{owner}: {name} {problem}")
+
+
+def _keep_plain(rule: object, *names: str) -> None:
+    """Hold the texts of a declaration as plain strings. A member of a string
+    enum equals its value and prints as something else."""
+    for name in names:
+        value = getattr(rule, name)
+
+        if value is not None:
+            object.__setattr__(rule, name, str.__str__(value))
+
+
+# --- the form of a source -----------------------------------------------------
 
 
 @dataclass(frozen=True)
-class FieldIdentity:
-    """The node's key is a field inside the file. Survives renames (fixture
-    B1); the sharp edge is that editing the field re-keys the node — a typo
-    fix destroys history, loudly (fixture B2)."""
+class File:
+    """The layout of a kind of node whose record is one data file. It is the
+    default::
 
-    field: str
+        class Agencies(NodeManifest):
+            label = "Agency"
+            identity = FieldIdentity("id")
+
+            def matches(self, ctx):
+                return ctx.path.startswith("agencies/")
+    """
+
+
+def _require_data_file(owner: str, name: object) -> None:
+    if not isinstance(name, str) or not is_data_name(name) or "/" in name:
+        raise ValueError(
+            f"{owner}: takes the name of one data file, without a folder, such as "
+            f'"refuge.yaml" (a data file ends in .yaml, .yml or .json), got {shown(name)}'
+        )
+
+
+@dataclass(frozen=True)
+class Part:
+    """A data file of a node folder whose fields join those of the marker.
+
+    ``optional=True`` allows the file to be absent. ``into="sources"`` puts
+    the whole content of the file under one field of that name, which a part
+    that holds a list needs."""
+
+    name: str
+    optional: bool = False
+    into: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.field, str) or not self.field:
-            raise ValueError(f"FieldIdentity: the field name must be a non-empty string, got {self.field!r}")
+        _require_data_file("Part", self.name)
+        owner = f'Part("{self.name}")'
 
-    def key(self, ctx: FileContext) -> str:
-        data = ctx.data()
+        if not isinstance(self.optional, bool):
+            raise ValueError(f"{owner}: optional must be True or False, got {shown(self.optional)}")
 
-        if self.field not in data:
-            raise MissingIdentityFieldError(self.field)
+        if self.into is not None and not (isinstance(self.into, str) and self.into):
+            raise ValueError(
+                f'{owner}: into must be the name of a field, such as "sources", got '
+                f"{shown(self.into)}"
+            )
 
-        key = str(data[self.field])
-
-        if not key.strip():
-            raise MissingIdentityFieldError(self.field, "blank")
-
-        return key
-
-    def describe(self) -> str:
-        return f'FieldIdentity("{self.field}")'
+        _keep_plain(self, "name", "into")
 
 
 @dataclass(frozen=True)
-class PathIdentity:
-    """The node's key is the file's tree path. The repo-wide default when no
-    matching manifest proposes anything: tree-unique by construction, zero
-    configuration — and a file rename is a delete plus a create (fixture B1,
-    the documented tradeoff)."""
+class Ignored:
+    """A data file that belongs to a node folder and is kept out of the graph.
+    graphstage does not read it, so an edit of it changes nothing."""
 
-    def key(self, ctx: FileContext) -> str:
-        return ctx.path
+    name: str
 
-    def describe(self) -> str:
-        return "PathIdentity"
+    def __post_init__(self) -> None:
+        _require_data_file("Ignored", self.name)
+        _keep_plain(self, "name")
 
 
-IdentityStrategy = FieldIdentity | PathIdentity
+@dataclass(frozen=True, init=False)
+class Folder:
+    """The layout of a kind of node whose record is a folder. The marker names
+    the file that makes a folder a record of this kind::
 
-# The repo-wide default, applied only when NO matching manifest proposes.
-DEFAULT_IDENTITY = PathIdentity()
+        refuges/quillbrook-preserve/     layout = Folder(
+          refuge.yaml                        "refuge.yaml",
+          contact.yaml                       Part("contact.yaml", optional=True),
+          sources.yaml                       Part("sources.yaml", into="sources"),
+          history.yaml                       Ignored("history.yaml"),
+          tracks/                        )
+
+    The folder is one node with the fields of `refuge.yaml` and `contact.yaml`,
+    and with the list of `sources.yaml` in the field `sources`. The files in
+    `tracks/` are records of their own, and the refuge is their parent."""
+
+    marker: str
+    parts: tuple[Part, ...]
+    ignored: tuple[str, ...]
+
+    def __init__(self, marker: str, *pieces: Part | Ignored) -> None:
+        _require_data_file("Folder", marker)
+        names = [marker]
+
+        for piece in pieces:
+            if not isinstance(piece, (Part, Ignored)):
+                raise ValueError(
+                    f'Folder("{marker}"): each further argument is a Part("contact.yaml") or an '
+                    f'Ignored("history.yaml"), got {shown(piece)}'
+                )
+
+            if piece.name in names:
+                raise ValueError(f'Folder("{marker}"): names the file {piece.name} twice')
+
+            names.append(piece.name)
+
+        parts = tuple(
+            piece
+            for piece in pieces
+            if isinstance(piece, Part)
+        )
+        ignored = tuple(
+            piece.name
+            for piece in pieces
+            if isinstance(piece, Ignored)
+        )
+        object.__setattr__(self, "marker", str.__str__(marker))
+        object.__setattr__(self, "parts", parts)
+        object.__setattr__(self, "ignored", ignored)
 
 
-# --- edge rules ---------------------------------------------------------------
+# --- which nodes a relationship may reach -------------------------------------
+
+
+@dataclass(frozen=True)
+class Label:
+    """One label, as the `target` of an `EdgeRule` or the `parent` of a
+    `ParentEdge`. It serves a class that refers to nodes of its own kind, and
+    one that refers to a kind whose class is in another module::
+
+        EdgeRule("near", "NEAR", target=Label("Refuge"))
+
+    The label is one that a manifest declares, or that `GraphRules.node_labels`
+    lists."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        if not is_plain_name(self.name):
+            raise ValueError(f"Label: a label is {PLAIN_NAME}, got {shown(self.name)}")
+
+        _keep_plain(self, "name")
+
+
+@dataclass(frozen=True)
+class AnyOf:
+    """What `any_of` returns."""
+
+    alternatives: tuple
+
+
+Target = "type[NodeManifest] | Label | str | AnyOf | None"
+
+
+def any_of(*alternatives) -> AnyOf:
+    """One of several, for a target or for a layout::
+
+        EdgeRule("managers", "MANAGED_BY", target=any_of("agencies", Label("Person")))
+        layout = any_of(File(), Folder("track.yaml", Part("shape.yaml", optional=True)))
+
+    The first takes an agency or a person. The second is for a kind whose
+    record is a data file in one place and a folder in another."""
+    flat = []
+
+    for alternative in alternatives:
+        flat.extend(alternative.alternatives if isinstance(alternative, AnyOf) else [alternative])
+
+    forms = [
+        type(one)
+        for one in flat
+        if isinstance(one, (File, Folder))
+    ]
+
+    if forms and not (len(flat) == 2 and set(forms) == {File, Folder}):
+        raise ValueError(
+            'any_of: a layout is any_of(File(), Folder("track.yaml")), one of each, got '
+            f"{shown(alternatives)}"
+        )
+
+    if not flat:
+        raise ValueError("any_of: needs at least one alternative")
+
+    for one in [] if forms else flat:
+        if one is None:
+            raise ValueError("any_of: None takes any node, so leave the target out")
+
+        _require("any_of", "an alternative", gate_problem(one))
+
+    return AnyOf(tuple(flat))
+
+
+def gate_problem(gate: object) -> str | None:
+    """What is wrong with the form of a `target` or a `parent`, as the rest of
+    a sentence that starts with its name, or None. Whether the module or the
+    label exists is for the loader to say."""
+    if gate is None or isinstance(gate, Label) or (isinstance(gate, str) and gate):
+        return None
+
+    if isinstance(gate, AnyOf) and not isinstance(gate.alternatives[0], (File, Folder)):
+        return None
+
+    if isinstance(gate, (tuple, list)):
+        return f"is a {type(gate).__name__}; any_of(...) takes one of several, got {shown(gate)}"
+
+    if isinstance(gate, type) and issubclass(gate, NodeManifest) and gate is not NodeManifest:
+        if is_abstract(gate):
+            return (
+                f"is {gate.__name__}, a class with abstract=True, which has no labels; name a "
+                'class that extends it, or a label with Label("Track")'
+            )
+
+        return None
+
+    return (
+        'must be a manifest class, Label("Track"), the name of a module under manifests/ such as '
+        f'"tracks", any_of(...), or None for any node, got {shown(gate)}'
+    )
+
+
+# --- relationships ------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class EdgeRule:
-    """A declared edge: `field`'s value is a KEY of a node in the `target`
-    dataset (the manifest module manifests/<target>.py). Resolution is
-    label-gated — a global key of the wrong type never satisfies the rule
-    (SPEC §1.1).
+    """Relationships from a field of a data file. A rule has one of three
+    forms. Each example shows fields of the record `refuge-quillbrook` on the
+    left, the rule on the right, and what the two give below.
 
-    on_missing: "fail" (framework default — unresolved reference is a
-    CompileError DANGLING_REF) or "defer" (node lands, the obligation is
-    reported as a visible PendingEdge and re-checked on every later compile).
+    **The field holds a key, or a list of keys**::
+
+        region: region-harbor             EdgeRule("region", "IN_REGION")
+        near:                             EdgeRule("near", "NEAR")
+          - refuge-fernhollow
+          - refuge-otterbank
+
+        (refuge-quillbrook)-[IN_REGION]->(region-harbor)
+        (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
+        (refuge-quillbrook)-[NEAR]->(refuge-otterbank)
+
+    **The field holds a list of entries.** `key_from` names the field of an
+    entry that holds the key, and `props_from` the fields that become
+    properties of the relationship::
+
+        managers:                         EdgeRule(
+          - agency: agency-tamberly-lands     "managers",
+            role: owner                       "MANAGED_BY",
+            since: 2019                       key_from="agency",
+          - agency: agency-fernhollow         props_from=("role", "since"),
+            role: warden                  )
+
+        (refuge-quillbrook)-[MANAGED_BY {role: "owner", since: 2019}]->(agency-tamberly-lands)
+        (refuge-quillbrook)-[MANAGED_BY {role: "warden"}]->(agency-fernhollow)
+
+    **The field holds a list of entries that name their own type.**
+    `type_from` names the field of an entry that holds the relationship type,
+    and stands in the place of a type in the rule::
+
+        links:                            EdgeRule(
+          - type: NEAR                        "links",
+            to: refuge-fernhollow             type_from="type",
+            miles: 12                         key_from="to",
+          - type: HAS_TRACK                   props_from=("miles",),
+            to: track-otter-loop          )
+
+        (refuge-quillbrook)-[NEAR {miles: 12}]->(refuge-fernhollow)
+        (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
+
+    The names that end in `_from` are all names of fields of an entry. A field
+    that holds one entry is read as a list of one. A record without the field
+    gives no relationship. An empty list is an error, and so are two entries
+    with one key and one type.
+
+    `target`
+        Which nodes the key may lead to: a manifest class, ``Label("Agency")``,
+        the name of a module under `manifests/` such as ``"agencies"`` or
+        ``"reserves/agencies"``, or ``any_of(...)`` of these. Without one, any
+        node.
+
+    `on_missing`
+        What to do when no such node has the key. ``"fail"`` makes it an
+        error. ``"defer"`` leaves the relationship out and lists it as pending
+        in every plan, until a commit brings the node.
+
+    `props_from`
+        A mapping gives a property another name than the field has:
+        ``props_from={"since": "member_since"}`` copies the field
+        `member_since` to the property `since`.
+
+    `incoming`
+        ``True`` turns the relationship around, so that it starts at the other
+        node and ends at this one.
     """
 
     field: str
-    type: str
-    target: str
+    type: str | None = None
+    target: Target = None
     on_missing: str = "fail"
+    _: KW_ONLY
+    type_from: str | None = None
+    key_from: str | None = None
+    props_from: Sequence[str] | Mapping[str, str] = ()
+    incoming: bool = False
 
     def __post_init__(self) -> None:
-        for name in ("field", "type", "target"):
+        _require("EdgeRule", "field", field_problem(self.field))
+        _keep_plain(self, "field")
+        owner = f'EdgeRule("{self.field}")'
+        self._check_the_type(owner)
+        self._check_the_entry(owner)
+        _require(owner, "target", gate_problem(self.target))
+        _require(owner, "on_missing", choice_problem(self.on_missing, "fail", "defer"))
+
+        if not isinstance(self.incoming, bool):
+            raise ValueError(f"{owner}: incoming must be True or False, got {shown(self.incoming)}")
+
+    def _check_the_type(self, owner: str) -> None:
+        if (self.type is None) == (self.type_from is None):
+            has = "neither" if self.type is None else "both"
+
+            raise ValueError(
+                f'{owner}: takes a type, such as "IN_REGION", or type_from, the field of an entry '
+                f"that holds the type, and has {has}"
+            )
+
+        if self.type is None:
+            return
+
+        if not is_plain_name(self.type):
+            raise ValueError(f"{owner}: type must be {PLAIN_NAME}, got {shown(self.type)}")
+
+        _keep_plain(self, "type")
+
+    def _check_the_entry(self, owner: str) -> None:
+        """Check the arguments that name fields of an entry, and give
+        `props_from` its one form: pairs of a property and a field."""
+        for name in ("type_from", "key_from"):
             value = getattr(self, name)
 
-            if not isinstance(value, str) or not value:
-                raise ValueError(f"EdgeRule: {name} must be a non-empty string, got {value!r}")
+            if value is not None:
+                _require(owner, name, field_problem(value))
 
-        if not isinstance(self.on_missing, str) or self.on_missing not in ("fail", "defer"):
-            raise ValueError(
-                f'EdgeRule(field={self.field!r}): on_missing must be "fail" or "defer", '
-                f"got {self.on_missing!r}"
+        _keep_plain(self, "type_from", "key_from")
+        fields = self.props_from
+
+        if isinstance(fields, Mapping):
+            _require(owner, "props_from", names_problem([*fields, *fields.values()]))
+            pairs = tuple(fields.items())
+        else:
+            _require(owner, "props_from", names_problem(fields))
+            pairs = tuple(
+                (name, name)
+                for name in fields
             )
 
-        if not IDENTIFIER_RE.fullmatch(self.type):
+        for name, read in pairs:
+            _require(owner, "props_from", field_problem(read))
+            _require(owner, "props_from", property_problem(name))
+
+        for name, given in (("type_from", self.type_from), ("props_from", pairs)):
+            if given and self.key_from is None:
+                raise ValueError(
+                    f"{owner}: {name} names fields of an entry, so the rule needs key_from too, "
+                    'the field of an entry that holds the key, such as key_from="to"'
+                )
+
+        plain = tuple(
+            (str.__str__(name), str.__str__(read))
+            for name, read in pairs
+        )
+        object.__setattr__(self, "props_from", plain)
+
+
+@dataclass(frozen=True)
+class ParentEdge:
+    """The relationship between a record and the record whose folder it lies
+    in. `start` says at which of the two it starts::
+
+        ParentEdge("HAS_TRACK", parent=Refuges, start="parent")
+
+        refuges/quillbrook-preserve/              the refuge is the parent
+          refuge.yaml
+          tracks/otter-loop/                      the track is the child
+            track.yaml
+
+        start="parent"   (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
+        start="child"    (track-otter-loop)-[HAS_TRACK]->(refuge-quillbrook)
+
+    It stands in the `parent_edges` of the child's manifest, or in
+    `GraphRules.nesting` for every pair that no manifest names.
+
+    `parent`
+        Which parents the rule is for, in the forms of `EdgeRule.target`.
+        Without one, any parent.
+
+    `props`
+        Properties of the relationship: a mapping, or a function
+        ``(ctx, parent)`` that returns one, where `parent` is `ctx.parent`.
+    """
+
+    type: str
+    _: KW_ONLY
+    parent: Target = None
+    start: str | None = None  # has to be given, and the check says what to write
+    props: Mapping[str, Value] | Callable[..., Mapping[str, Value]] | None = field(
+        default=None,
+        hash=False,
+    )
+
+    def __post_init__(self) -> None:
+        if not is_plain_name(self.type):
+            raise ValueError(f"ParentEdge: type must be {PLAIN_NAME}, got {shown(self.type)}")
+
+        _keep_plain(self, "type")
+        owner = f'ParentEdge("{self.type}")'
+        _require(owner, "parent", gate_problem(self.parent))
+
+        if self.start not in ("parent", "child"):
             raise ValueError(
-                f"EdgeRule(field={self.field!r}): type {self.type!r} is not a safe "
-                "relationship identifier"
+                f'{owner}: start must be "parent", for (parent)-[{self.type}]->(record), or "child", for '
+                f"(record)-[{self.type}]->(parent), got {shown(self.start)}"
             )
 
+        if self.props is None:
+            return
 
-# --- the manifest base class --------------------------------------------------
+        if not isinstance(self.props, Mapping):
+            _require(owner, "props", call_problem(self.props, "ctx", "parent"))
+
+            return
+
+        _require(owner, "props", names_problem(list(self.props)))
+
+        for name, value in self.props.items():
+            _require(owner, "props", property_problem(name))
+            _require(owner, f"props[{name!r}]", value_problem(value))
+
+        object.__setattr__(self, "props", frozen_props(self.props))
+
+
+# --- the key of a node --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FieldIdentity:
+    """The key of a node is a field of its record::
+
+        id: refuge-quillbrook        identity = FieldIdentity("id")
+
+    The node keeps its key when the file or the folder moves. An edit of the
+    field gives another node: the old one is deleted and a new one created."""
+
+    field: str
+
+    def __post_init__(self) -> None:
+        _require("FieldIdentity", "field", field_problem(self.field))
+        _keep_plain(self, "field")
+
+
+@dataclass(frozen=True)
+class PathIdentity:
+    """The key of a node is the path of its file or folder, such as
+    `refuges/quillbrook.yaml`. A record that moves becomes another node."""
+
+
+# --- the classes that a repository extends ------------------------------------
+
+
+class GraphRules:
+    """The rules of the graph as a whole. A repository declares one subclass,
+    in any module under `manifests/`::
+
+        from graphstage import GraphRules
+
+
+        class Graph(GraphRules):
+            ignore_paths = ("lookups/**", ".github/**")
+
+    A class with a docstring alone takes every default.
+
+    `ignore_paths`
+        Patterns for data files that are no part of the graph, such as the
+        configuration of other tools. A pattern is a path from the root of the
+        repository, in which ``*`` stays inside one folder and ``**`` crosses
+        folders. A data file that no manifest takes and no pattern covers
+        gives a warning.
+
+    `nesting`
+        The relationship between a record and the record whose folder it lies
+        in, for a pair that no `ParentEdge` and no `node.refer` of the child's
+        manifests names. By default ``(parent)-[PARENT_OF]->(child)``.
+        ``"fail"`` makes such a pair an error, and ``"ignore"`` gives it no
+        relationship.
+
+    `relationship_types`
+        The relationship types of the graph, such as ``("HAS_TRACK",
+        "NEAR")``, with the type that `nesting` gives. Any other type is then
+        an error. By default every type is allowed.
+
+    `node_labels`
+        The labels that `node.label` may give besides those that manifests
+        declare. By default it may give any label.
+
+    `foreign_relationships`
+        What a load does with a node that is to be deleted and that has
+        relationships of other programs. ``"fail"``, the default, refuses the
+        load and lists them. ``"detach"`` deletes them with the node.
+    """
+
+    ignore_paths: ClassVar[Sequence[str]] = ()
+    nesting: ClassVar[ParentEdge | str] = ParentEdge("PARENT_OF", start="parent")
+    relationship_types: ClassVar[Sequence[str] | None] = None
+    node_labels: ClassVar[Sequence[str] | None] = None
+    foreign_relationships: ClassVar[str] = "fail"
 
 
 class NodeManifest:
-    """One rule-set: which files this manifest matches, what label they get,
-    how they are keyed, and which of their fields are edges.
+    """The rules of one kind of node: which records are of this kind, and what
+    each of them gives the graph::
 
-    Subclass in a Python file under manifests/ — the compiler loads manifest
-    code from the git tree of the commit it compiles, never the working
-    directory, so rules are versioned with the data they govern.
+        class Tracks(NodeManifest):
+            label = "Track"
+            identity = FieldIdentity("id")
+            layout = Folder("track.yaml")
+            edges = [EdgeRule("surface", "HAS_SURFACE", target="surfaces")]
+            parent_edges = [ParentEdge("HAS_TRACK", parent=Label("Refuge"), start="parent")]
 
-    Class attributes::
+    A field that holds a value, or a list of values of one type, becomes a
+    property of the node. One that holds a mapping, or a list of mappings,
+    needs `flatten`, an `EdgeRule` with `key_from`, or a `project` method. A
+    record that several manifests take is one node, with the labels of all of
+    them.
 
-        label      REQUIRED. The label stamped on matching nodes. Labels
-                   stack: a file matched by several manifests is ONE node
-                   carrying every matching label (fixture D1).
-        identity   An identity proposal (FieldIdentity/PathIdentity), or None
-                   to propose nothing. All proposals for one file must agree
-                   (the unanimity rule) — conflict fails the compile; zero
-                   proposals fall to the repo default, PathIdentity.
-        edges      Declared EdgeRules over this manifest's files.
-        on_delete  "block" (framework default — deleting a node that files
-                   still refer to fails the compile with BLOCKED_DELETE) or
-                   "cascade" (the delete is allowed, and a reference that
-                   remains is handled like any other unresolved one).
+    `label`, `labels`
+        The label of the nodes, or several: ``labels = ("Place", "Refuge")``.
+        A manifest sets one of the two.
+
+    `identity`
+        Where the key of a node comes from: ``FieldIdentity("id")`` or
+        ``PathIdentity()``. ``None``, the default, is for a manifest that adds
+        a label to records which another manifest gives a key. When no manifest
+        gives one, the key of a data file is its path, and a folder is an
+        error.
+
+    `layout`
+        The form of a record: ``File()``, the default, ``Folder(...)``, or
+        ``any_of(File(), Folder(...))`` for a kind that has both. A manifest
+        that adds a label to the records of another one has the layout of
+        that one: ``layout = Refuges.layout``.
+
+    `edges`
+        A list of `EdgeRule`, for relationships that a field gives.
+
+    `parent_edges`
+        A list of `ParentEdge`, for the relationship with the record around
+        this one. The first rule that fits the parent applies, and
+        `GraphRules.nesting` when none does.
+
+    `parent_required`
+        ``True`` makes a record that lies in no other record an error. A
+        method ``(self, ctx)`` answers for each record.
+
+    `on_delete`
+        ``"block"``, the default, refuses a commit that deletes a record while
+        another record still refers to it. ``"cascade"`` allows it.
+
+    `flatten`
+        Fields that hold a mapping whose values become properties:
+        ``flatten = ("address",)`` gives `address_street` and `address_village`.
+        ``flatten = {"address": "home_"}`` sets another prefix and gives
+        `home_street`, and ``{"address": ""}`` gives `street`.
+
+    `ignore_fields`
+        Fields that are left out of the graph on purpose. In
+        ``("notes", "address.floor", "sources[].url")`` the second is a field
+        of the mapping `address`, and the third is the field `url` of each
+        entry of the list `sources`.
+
+    A base class that is no kind of node says so, and sets no label::
+
+        class Record(NodeManifest, abstract=True):
+            identity = FieldIdentity("id")
+
+
+        class Agencies(Record):
+            label = "Agency"
     """
 
-    label: ClassVar[str]
-    identity: ClassVar[IdentityStrategy | None] = None
+    label: ClassVar[str | None] = None
+    labels: ClassVar[Sequence[str] | None] = None
+    identity: ClassVar[FieldIdentity | PathIdentity | None] = None
+    layout: ClassVar[File | Folder | AnyOf] = File()
     edges: ClassVar[Sequence[EdgeRule]] = ()
+    parent_edges: ClassVar[Sequence[ParentEdge]] = ()
+    parent_required: ClassVar[bool | Callable[..., bool]] = False
     on_delete: ClassVar[str] = "block"
+    flatten: ClassVar[Sequence[str] | Mapping[str, str]] = ()
+    ignore_fields: ClassVar[Sequence[str]] = ()
 
-    def matches(self, ctx: FileContext) -> bool:
-        """The label predicate: a pure function of one FileContext."""
-        raise NotImplementedError(f"{type(self).__name__} must implement matches(ctx)")
+    def __init_subclass__(cls, *, abstract: bool = False) -> None:
+        super().__init_subclass__()
+
+        if abstract:
+            type.__setattr__(cls, _ABSTRACT, True)
+
+    def matches(self, ctx: SourceContext) -> bool:
+        """Whether a record is of this kind. Returns ``True`` or ``False``::
+
+            def matches(self, ctx):
+                return ctx.path.startswith("agencies/")
+
+        `ctx.path` is the path of the file or the folder from the root of the
+        repository, and `ctx.data()` returns its fields.
+
+        A manifest whose layout takes a data file has to define it. For a
+        ``Folder(...)`` the marker decides, and a manifest can define it to
+        turn some of the folders down."""
+        return True
+
+    def project(self, ctx: SourceContext, node: Node) -> None:
+        """What the record gives the node. By default each field of the record
+        becomes a property. A manifest defines it to compute a value or to
+        read a part of the record that has another form::
+
+            def project(self, ctx, node):
+                super().project(ctx, node)
+                record = ctx.data()
+                node.set("length_miles", record["length_km"] / 1.609, at="length_km")
+
+                if record.get("seasonal") is True:
+                    node.label("Seasonal")
+
+        The rules in `edges` and `parent_edges` apply in either case."""
+        from .node import take_the_fields
+
+        take_the_fields(node)
+
+
+_ABSTRACT = "_graphstage_abstract"
+
+
+def is_abstract(cls: type) -> bool:
+    """Whether a class was declared with `abstract=True`. Its subclasses were
+    not, unless they say so too."""
+    return vars(cls).get(_ABSTRACT, False)

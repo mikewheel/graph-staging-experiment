@@ -4,35 +4,33 @@ Programs for maintaining the repository.
 
 | Tool | Run | Writes |
 |---|---|---|
-| `make_fixture.py` | `just fixture` | The two demo repositories under `fixtures/` |
-| `regen_goldens.py` | `docker compose run --rm dev python tools/regen_goldens.py` | The golden plan files under `tests/golden/` |
+| `make_fixture.py` | `just fixture` | The demo repository at `fixtures/people-and-teams` |
+| `regen_goldens.py` | `just goldens` | The golden plan files under `tests/golden/` |
 | `check_layout.py` | `just layout`, `just layout-fix` | With `--fix`, the Python files and notebooks it corrects |
 | `make_diagrams.py` | `just diagrams` | The diagrams under `docs/diagrams/` |
 
-## `make_fixture.py` — build the demo repositories
+## `make_fixture.py` — build the demo repository
 
 ```bash
-just fixture                      # or: python tools/make_fixture.py [dest_root]
+just fixture                      # or: python tools/make_fixture.py [folder]
 ```
 
-Deletes and rebuilds two variants of the demo repository:
+Deletes `fixtures/people-and-teams`, builds it again and lists its commits. `fixtures/` is gitignored.
 
-| Folder | People are keyed by |
+The commits are declared in `tests/support/fixture_repo.py`, each as the files that it changes, with a fixed author and fixed times. Every build therefore gives the same commit ids, and documents can quote real output.
+
+| Change | Effect on the ids |
 |---|---|
-| `fixtures/people-and-teams` | The `id` field (`FieldIdentity`) |
-| `fixtures/people-and-teams-path-identity` | The file path (`PathIdentity`) |
+| A commit at the end of the list | The others keep theirs. On `main` it names the commit before it with `after="G2"` |
+| Any other change | The commits from there on get new ids. Update the ids in `tests/test_demo_repository.py`, the golden plans, the notebook and the output quoted in the documents in the same commit |
 
-The variants hold the same commits and differ in one file, `manifests/people.py`. The commits are declared in `tests/support/fixture_repo.py`, which the tests import, and are written with a fixed author and fixed times, so every build gives the same commit ids. `fixtures/` is gitignored.
-
-A new commit goes at the end of the plan, which keeps the existing ids. A change that moves them also needs the pinned ids in `tests/test_diff_layer.py`, the golden plans and the output quoted in the docs updated in the same commit.
-
-## `regen_goldens.py` — rewrite the golden plan files
+## `regen_goldens.py` — write the golden plan files again
 
 ```bash
-docker compose run --rm dev python tools/regen_goldens.py
+just goldens                      # or: python tools/regen_goldens.py
 ```
 
-Rewrites `tests/golden/*.json`: complete plan files for seven demo commits and one cold start. An unchanged compiler writes the same bytes. When the files do change, the diff shows how the plan format or the compiled plans moved, and the commit message says why.
+Writes `tests/golden/*.json`: the plan files of six demo commits and of one first load. The compiler writes the same bytes as before unless a plan or the plan format changed, so the diff of these files shows such a change.
 
 ## `check_layout.py` — check and fix Python layout
 

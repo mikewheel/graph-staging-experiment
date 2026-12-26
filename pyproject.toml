@@ -14,9 +14,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The Neo4j driver, which `gse apply` and the database tests need.
+# The Neo4j driver, which the commands that use a database and their tests need.
 # `gse plan` runs without it.
 apply = ["neo4j>=5.28"]
+# The test runner. The database tests need `apply` as well.
+test = ["pytest>=8.4"]
 # The Sphinx docs site (docs/README.md).
 docs = ["sphinx>=8", "furo>=2024.8", "myst-parser>=4"]
 
@@ -34,7 +36,6 @@ addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
-    "diff: what git and pygit2 report for the commits of the demo repository",
     "compiler: the compiler, the plans and the command line",
     "neo4j: needs a reachable Neo4j, which the tests wipe; skipped when none answers",
 ]

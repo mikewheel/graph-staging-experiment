@@ -1,8 +1,8 @@
 # graphstage
 
-graphstage keeps a graph database in step with a git repository of data files. Each YAML or JSON file is a node, Python classes committed beside the files say what the files mean, and the difference between two commits compiles to a plan that is applied to Neo4j in one transaction.
+graphstage keeps a graph database in step with a git repository of data files. A YAML or JSON file is a node, and so is a folder with a marker file. Python classes committed beside the files say what the files mean, and the difference between two commits compiles to a plan that is applied to Neo4j.
 
-![Data files and manifests in a git repository are compiled into a plan, which is applied to Neo4j in one transaction](diagrams/overview.svg)
+![Data files and manifests in a git repository are compiled into a plan, which is applied to Neo4j](diagrams/overview.svg)
 
 | To | Read |
 |---|---|
@@ -51,16 +51,8 @@ Docs site <README>
 :caption: Plans
 
 Overview <../plans/README>
-Complete use <../plans/complete-use>
-Sources <../plans/sources>
-Projection <../plans/projection>
-Other programs <../plans/shared-database>
-Engine <../plans/engine>
-Loading <../plans/loading>
-Operations <../plans/operations>
-Trust <../plans/trust>
 Data model <../plans/data-model>
-Identity <../plans/identity>
+Operations <../plans/operations>
 Scale <../plans/scale>
-History and backends <../plans/history-and-backends>
+Trust <../plans/trust>
 ```

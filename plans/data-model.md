@@ -2,192 +2,315 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [List values](#list-values) | Flat lists of one scalar type, with a null still an error | M |
-| [Unquoted YAML values](#unquoted-yaml-values) | Refuse an unquoted key or reference that does not read back as written | S |
-| [References from a list](#references-from-a-list) | Each element of a list is one reference | S, after list values |
-| [Edge properties](#edge-properties) | A node per relationship now, properties on the edge when one-hop queries need them | S now, M to L later |
-| [Smaller gaps](#smaller-gaps) | Five fixes | S each |
+| [Declarations in place of code](#declarations-in-place-of-code) | Three arguments that replace common `project` methods | S to M |
+| [Several nodes from one file](#several-nodes-from-one-file) | A node for each value of a list | M |
+| [Several relationships of one type](#several-relationships-of-one-type) | A name for each relationship, taken from the entry that gives it | L |
+| [Pending references](#pending-references) | Mark those that a plan opens, and let a job fail on them | S |
+| [Changing a key](#changing-a-key) | An op that renames a node in place, switched on for each manifest | M to L |
+| [A schema of the graph](#a-schema-of-the-graph) | The ends of each relationship type | S |
+| [Smaller gaps](#smaller-gaps) | Four fixes | S each |
 
-## List values
+## Declarations in place of code
 
-For a repository that declares `GraphRules`, [`project` and the node builder](projection.md#project-and-the-node-builder) builds option A: a list of one scalar type is a list property, and an empty list is an error that says to leave the field out.
+Three kinds of data need a `project` method.
 
 ### Today
 
-- A value in a data file is a string, a 64-bit integer, a finite float or a boolean. A list, a mapping, a null and an unquoted date are each a `PARSE_ERROR`.
-- Values are compared by type and text, so `1`, `1.0` and `true` are three values.
-- Snapshots, ops and plan files can hold a flat list whose elements share one type (`SPEC.md` §4), so a caller that builds its own snapshots can use lists.
-- Neo4j 5.26 stores a list whose elements share one scalar type, and the empty list. It refuses a list of mixed types, a list that holds a null, a nested list and a map. It stores `[1, 2.0]` as two floats without an error.
-- A field with several values is written as one string with a separator, or as one node per value.
+**A place in a list.** The order of the stops of a walk is data:
+
+```yaml
+# walks/harbour-loop.yaml
+id: walk-harbour-loop
+stops: [refuge-quillbrook, refuge-fernhollow]
+```
+
+```
+(walk-harbour-loop)-[CALLS_AT {position: 1}]->(refuge-quillbrook)
+(walk-harbour-loop)-[CALLS_AT {position: 2}]->(refuge-fernhollow)
+```
+
+```python
+def project(self, ctx, node):
+    super().project(ctx, node)
+
+    for number, key in enumerate(ctx.data()["stops"], start=1):
+        node.refer("CALLS_AT", key, props={"position": number}, at=f"stops[{number - 1}]")
+```
+
+**A label from a value.**
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+kind: wetland
+```
+
+```
+(refuge-quillbrook :Refuge:Wetland)
+```
+
+```python
+def project(self, ctx, node):
+    super().project(ctx, node)
+    node.label(ctx.data()["kind"].capitalize(), at="kind")
+```
+
+A manifest for each label, with `matches` on the value, does the same without `project` and takes a class for each value.
+
+**A key two levels down.**
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+contact:
+  office:
+    agency: agency-tamberly-lands
+```
+
+```
+(refuge-quillbrook)-[CONTACT]->(agency-tamberly-lands)
+```
+
+```python
+def project(self, ctx, node):
+    super().project(ctx, node)
+    node.refer("CONTACT", ctx.data()["contact"]["office"]["agency"], at="contact.office.agency")
+```
+
+A key one level down has a declaration: `flatten = ("contact",)` with `EdgeRule("contact", "CONTACT", key_from="agency")` reads `contact.agency`.
 
 ### Options
 
-| Option | What changes | Size | Leaves open |
+| Option | The three examples | Size | Leaves open |
 |---|---|---|---|
-| A. Flat lists of one scalar type | A value is a scalar or a list of scalars of one type. Every other shape stays an error | M | Maps, typed dates |
-| B. Lists in declared fields only | A manifest names its list fields and says whether each is ordered or a set. A list in another field stays an error | M | Maps, typed dates |
-| C. A null means the field is absent | `nickname:` and `nickname: null` give no property | S | A value blanked by accident removes its property, and the edge a reference field gave, without an error |
-| D. Typed dates | An unquoted date becomes a Neo4j `DATE` or `DATETIME`, with a tagged form in plan files | M to L | PyYAML's date pattern also matches part numbers such as `1234-56-78`, and keeps microseconds only |
-| E. Field types declared in the manifest | `fields = {"tags": List(Text), "born": Date, "zip": Text}`. The reader converts and validates the declared fields | L | Nothing in principle. It also covers text that reads as a number |
-| F. Lists and maps stored as JSON text | One canonical string per value | S | Cypher cannot query inside the value, and a reference inside it cannot become an edge |
+| A. As today | A `project` method of three to five lines each | | The method is written again in each manifest, or kept in a shared base class |
+| B. An argument for each | `EdgeRule("stops", "CALLS_AT", position_as="position")`<br>`labels_from = {"kind": {"wetland": "Wetland", "grassland": "Grassland"}}`<br>`EdgeRule("contact.office.agency", "CONTACT")` | S for each, M for the last | Rules with a condition or a calculation stay in `project` |
+| C. A function in place of an argument | `EdgeRule("stops", "CALLS_AT", props=lambda entry, number: {"position": number})` | S | It is code again, and a mistake in it has no place in the record |
 
 ### Recommended
 
-A, with a null still an error. It accepts what Neo4j stores unchanged, and no file that compiles today changes meaning. A prototype of A kept the compiler's invariant over 7,283 random transitions and loaded into Neo4j as typed lists. E is the place for dates once they are wanted.
+B, one argument at a time, when a second manifest repeats the same method.
 
-### Steps
-
-1. `manifest.py`, `file_props`: accept a list under the rules that `ops.py` has for a property value. `[1, 2.0]` and `[true, 1]` stay errors, and so does a list in an identity field.
-2. `FileContext.data()`: return a deep copy, so that a predicate cannot change a list.
-3. Tests: accepted and refused lists in `test_input_discipline.py`, and a changed list in a data file in `test_scalar_types.py`.
-4. `SPEC.md` §1, and the value rules of `AGENTS.md`.
-
-### Decide
-
-- Whether `tags: []` is a stored empty list or the same as no field.
-- Whether the order of elements is data. For a set, the reader can sort the elements and a reorder stops being a change.
-
-## Unquoted YAML values
-
-For a repository that declares `GraphRules`, [The reader](sources.md#the-reader) goes further than option B: a plain scalar has one spelling per type, so every whole number reads back as written, and a fraction or a truth value as a key or a reference is an error.
-
-### Today
-
-`.yaml` and `.yml` files are read by PyYAML's YAML 1.1 rules, which change some unquoted text:
-
-| Written | Read as |
+| Argument | Rule |
 |---|---|
-| `country: NO`, `flag: yes`, `on`, `off` | A boolean |
-| `zip: 01234` | 668 |
-| `port_map: 22:22`, `duration: 1:30:00` | 1342, 5400 |
-| `pop: 1_000_000`, `mask: 0b1010` | 1000000, 10 |
-| `version: 1.10` | 1.1 |
-| `phone: +15551234567` | An integer |
-
-- Keys and references take the same readings: `id: 0123` gives the key `83`, and `id: no` in one file with `id: off` in another is `DUPLICATE_KEY False`.
-- An unquoted date is refused with the type name `date` and no advice to quote it. A nested object in a `.json` file is reported as `_JsonObject`.
-- The printed plan lists property names without values, so a changed value shows only in `plan.json`.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. Fix the messages | The date message says to quote the value, and a JSON object is named as one | S | Every silent change |
-| B. Read-back rule for keys and references | An unquoted value in an identity field or a declared reference field must print back as written. Otherwise it is a `PARSE_ERROR` that says to quote it | S | Properties such as `zip: 01234` |
-| C. Refuse what YAML 1.1 and 1.2 read differently | An unquoted `yes`, `no`, `on`, `off`, base-60 number, octal or underscored number in any field is a `PARSE_ERROR` that names both readings | M | `1.10`, `+15551234567`, `007` and `0x1F`, which both versions change. Many errors on the first upgrade |
-| D. Read by YAML 1.2 rules | Only `true` and `false` are booleans, and base-60 numbers are gone | M to L | Leading zeros. Values of files that compile today change, so each loaded graph needs a migration, and the ledger has to record which reader built it |
-| E. Field types declared in the manifest | Option E of list values | L | |
-
-B and C refuse spellings that a loaded commit may hold, and `gse plan` cannot start from a commit that does not compile. A switch on the manifest (`strict_scalars = True`) avoids that. Rules are loaded from the tree being compiled, so an older commit is read by its own rules in both directions, and switching the rule on is a manifest edit, which compiles as a full refresh. The default stays off, because a default applies to old commits too.
-
-### Recommended
-
-A and B, with B behind the manifest switch. A changed reading does its damage in keys, where two files collide or a reference misses. B caught all ten key spellings tried against it (`0123`, `007`, `010`, `no`, `12:30`, `1.10`, `+15551234567`, `1_000`, `0x1F`, and `team: 01`) and left the test suite passing. C adds little for a repository whose files are written by a library, which quotes such text.
+| `position_as` | The name of a property that holds the place in the list, from 1. With `props_from` beside it, both apply |
+| `labels_from` | A mapping from field to a mapping from value to label. A value that the mapping lacks is an error, so a misspelled value gives no label. The labels count as declared ones |
+| A path as the field | `contact.office.agency`, and `visits[].agency` for the field of each entry, as `ignore_fields` writes them |
 
 ### Steps
 
-1. Messages: "quote it if it is text" for a date, and "a JSON object" for a nested object.
-2. `NodeManifest.strict_scalars`, validated at load as `on_delete` is.
-3. `manifest.py`: keep the written text of each unquoted top-level scalar. For a manifest with the switch on, compare it with `str(value)` for the identity field and for each `EdgeRule.field`.
-4. Tests: the ten spellings are refused; `id: 42`, a quoted id and a field that is no key are accepted; a plan runs from a commit without the switch to one with it, and back.
-5. `SPEC.md` §1.3 and §2, and the table of unquoted YAML in `AGENTS.md`.
+1. `manifest.py`: the arguments with their checks at load.
+2. `facts.py`: the values and the places that they give, as `node.refer` and `node.label` do.
+3. `show.py`: the rule beside each label and relationship.
+4. Tests: each example in this order: data, declaration, graph, and the message for a wrong value.
 
-An id that already reads differently has the changed reading as its key. Quote such ids, and the references to them, in a commit of their own before switching the rule on. Each is a delete and a create with a `REIDENTIFICATION` warning.
-
-## References from a list
-
-For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) builds option B for a field with an `EdgeRule` and the direction of option C as `incoming=True`, with `key=` and `props_from=` on `EdgeRule` for a list of mappings. A list of paths in a field without a rule stays a list of text. Two entries that name one target are one relationship whose properties are joined, and a rule that a list holds at least one entry is the manifest's own check with `node.problem`.
+## Several nodes from one file
 
 ### Today
 
-- One field gives at most one edge.
-- Three shapes cover relationships to several nodes: a reference on the "many" side, a node per relationship, and numbered fields with one rule each. `AGENTS.md` describes them.
+One file or folder gives one node. A list of plain values is a property:
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+tags: [wetland, birds]
+```
+
+```
+(refuge-quillbrook :Refuge {tags: ["wetland", "birds"]})
+```
+
+For a node that refuges share, each value needs a file of its own, such as `tags/wetland.yaml` with `id: wetland`, and `EdgeRule("tags", "TAGGED")`.
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
-| A. Keep the three shapes | A test that pins the node-per-relationship shape | S | A list on the "one" side, such as `members: [alice, bob]` in a team file |
-| B. Each element of a list is one reference | In a declared field each element is a key. In an undeclared field each element is checked for a path | S, after list values | Data on each link. The order stays in the property |
-| C. A direction on `EdgeRule` | `direction="in"` makes the edge run from the target to the file that holds the field | L | Lists. It separates the file that owns an edge from the node the edge starts at, throughout `compile.py` and the delete policy |
+| A. As today | A property, or a file for each value | | A file with one field for each tag |
+| B. A rule that creates its target | `EdgeRule("tags", "TAGGED", creates="Tag")` gives `(Tag:wetland :Tag {name: "wetland"})`. The node goes when no record names it | M | Properties of such a node besides its name |
+| C. A record for each entry of a list | A layout `Entries("tracks")`, whose records are the mappings in a field, each with a key, labels and rules of its own | L | Which file a duplicate key belongs to, and what a record's `ctx` holds |
 
 ### Recommended
 
-B, after list values. It changes one function, `_resolve_edges`, and adds no op and no Cypher. The edge diff and the delete policy work on its result unchanged. A prototype kept the invariant over the same 7,283 transitions, with up to eight edges from one field.
+B for tags and other plain values. C when a source delivers many records in one file and writing a file for each is no option.
 
 ### Steps
 
-1. `_resolve_edges`: loop over the elements in the declared branch and in the path-reference branch, with the label check, `on_missing` and the `DANGLING_REF` or pending report per element.
-2. Fix the semantics in tests:
-   - A duplicate element gives one edge.
-   - Each distinct missing element gives one `DANGLING_REF` or one pending entry.
-   - A reorder is a property update with no edge op.
-   - An element that names a deleted node blocks the delete as a scalar reference does.
-3. A randomized test over declared lists, path lists, both delete policies and rule edits.
-4. `SPEC.md` §1.1 and §2.3, and the modelling table of `AGENTS.md`.
+1. `manifest.py`: `creates`, with a label and optionally the start of the key.
+2. `compiler.py`: a node that several records give, and an error when a file has the same key.
+3. `step.py`: such a node leaves with the last record that names it, without a `BLOCKED_DELETE`.
+4. Tests: two records with one tag, a tag that is no longer named, and a tag with a file of its own.
 
-### Decide
-
-- Whether a duplicate element is an error.
-- Whether a rule can require at least one element.
-
-## Edge properties
-
-For a repository that declares `GraphRules`, [Relationships](projection.md#relationships) puts properties on relationships, written as `props_from=` on `EdgeRule` or as `node.refer(..., props=...)`. It differs from options B and C in four places: `SetEdgeProps` runs in the third phase, two statements that give one relationship different values are `EDGE_CONFLICT`, the marker comes with the second release ([Ownership](shared-database.md#ownership)), and a plan is format 2 whenever either side declares `GraphRules` ([Plan format 2](engine.md#plan-format-2)).
+## Several relationships of one type
 
 ### Today
 
-- An edge is a source key, a type and a target key, held in a set. It has no properties, and two nodes have at most one edge of a type in each direction.
-- `CreateEdge` is a `MERGE` on the bare pattern, so it adopts a relationship of that type that something else created between two managed nodes. `DeleteEdge` deletes every relationship of that type between the pair, that one included.
-- Data on a relationship is modelled as a node per relationship, which adds two graph elements per link and a second hop to queries.
+Two nodes have at most one relationship of a type in each direction. An agency that managed a refuge in two roles gives an error:
 
-### Options
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+managers:
+  - {agency: agency-tamberly-lands, role: owner, since: 1974}
+  - {agency: agency-tamberly-lands, role: warden, since: 2010}
+```
 
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. Keep a node per relationship | A test that pins the shape | S | One-hop relationships that carry data |
-| B. Properties from sibling fields | `EdgeRule(field="team", type="MEMBER_OF", target="teams", props={"since": "team_since"})` copies fields of the same file to the edge. `CreateEdge` gains `props`, and a `SetEdgeProps` op is added | M to L | The data is stored on the node too. One file gives two targets different properties only through numbered fields |
-| C. A reference written as a mapping | `manager: {to: people/a.yaml, since: 2024}`, also as a list element. Built on the ops of B | S to M, after B | One property set per source, type and target |
-| D. Relationship files compiled to keyed relationships | A manifest marks a file as an edge. The relationship carries the file's key as `_key` and the other fields as properties. Ops address it by key, and each relationship type gets a uniqueness constraint, which needs Neo4j 5.7 | L | Writing a link without a file of its own. It is the only option with two edges of one type between two nodes |
+```
+x EDGE_CONFLICT refuges/quillbrook.yaml: managers[1]: (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands)
+  is stated twice; role is 'warden' here and 'owner' in refuges/quillbrook.yaml: managers[0], ...
+```
 
-Four parts of B and C to settle before building them:
-
-| Part | Choice |
+| Way around it | Gives |
 |---|---|
-| Plan format | Write format 2 only for a plan that carries edge properties, and read 1 and 2. Raising the format for every plan changes all golden plans and refuses every plan file written earlier |
-| Relationships created by others | `SET r = $props` after a `MERGE` that adopted a foreign relationship overwrites its properties. A marker on managed relationships, `MERGE (a)-[r:T {_staged: true}]->(b)`, limits create, update and delete to managed ones. It changes the statement text of every plan, and each loaded graph needs one pass that marks its relationships |
-| The mapping form | Accept a mapping only in a field an `EdgeRule` declares. Elsewhere the properties of a mapping whose `to` names no file would be dropped without a message |
-| Ordering | `SetEdgeProps` belongs in phase 2, "set props / flip labels" |
+| A type for each role, with `type_from="role"` | `OWNER` and `WARDEN` |
+| A record for each period, such as `terms/quillbrook-1974.yaml` with `refuge`, `agency`, `role` and `since` | A node between the two, and a second hop in each query |
+
+### Options
+
+| Option | What changes | Size | Leaves open |
+|---|---|---|---|
+| A. As today | One of the two ways above | | |
+| B. A name for each relationship | `EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role", "since"), named_by="since")`. The value of `since` tells the two relationships apart | L | |
 
 ### Recommended
 
-A now. B and then C when queries need a relationship that carries data in one hop. Prototypes of B and C kept the invariant over 3,357 and 3,892 random transitions and matched Neo4j in 200 database states each.
+A, until a repository has such data and needs one hop. B touches the graph model, every op of a relationship, the plan file and the statements. In Neo4j a relationship with a name can be found through an index on its type, which needs 5.7 or newer to be unique.
 
-Write speed is a weak reason to build B. Sent one statement at a time, a link as a node took 2.97 ms and a relationship with properties 1.05 ms. [Batched](scale.md#apply-in-batches), the difference nearly disappears.
+### Steps for B
 
-### Steps for B and C
+1. `model.py`, `ops.py`: a relationship is known by start, type, end and name.
+2. `compiler.py`, `step.py`, `plan.py`: the same, and a new plan format.
+3. `statements.py`: `MERGE` on the name. `staged.py` and `load.py`: the name in what `gse check` compares.
+4. Tests: the invariant over random histories with named relationships.
 
-1. The plan reader refuses an op field it does not know ([smaller gaps](#smaller-gaps)).
-2. Decide how relationships created by others are treated.
-3. `model.py`: properties per edge on `Snapshot`, compared with value types. `ops.py`: `CreateEdge.props` and `SetEdgeProps`. `emit.py`: `MERGE` on the bare pattern, then `SET r = $props`. `compile.py`: `_resolve_edges` returns properties per edge, and two rules that give one edge different properties are an `EDGE_PROP_CONFLICT`.
-4. `loader.py`: validate `EdgeRule.props` at load.
-5. Tests: the round trip and phase of the new op, the statement shapes, the invariant over create, update, unset and repoint, a manifest edit that adds `props`, relationship properties in `test_apply_neo4j.py`, and one new golden plan.
-6. C: a mapping in a declared field gives the target and the edge's properties, and the node keeps the target as its property.
-7. `SPEC.md` §1, §4 and §6.
+## Pending references
+
+### Today
+
+```
+Pending references (each waits for a record):
+  ? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)  [no source has the key track-heron-walk]
+```
+
+- Under `on_missing="defer"` a reference to an absent record waits, and the commit that brings the record creates the relationship.
+- Each plan lists every waiting reference of its target commit. The plan file adds the file and the place of each.
+- Nothing tells the references that the plan opened from those that waited before, and `gse plan` ends with status 0 for both.
+- A misspelled key under `defer` therefore waits forever among those that are meant to.
+- An error for a missing key, `DANGLING_REF`, gives the key as it was written and suggests no other.
+
+### Options
+
+| Option | What changes | Size | Leaves open |
+|---|---|---|---|
+| A. New and carried | The plan lists the references that it opens, and counts the older ones in one line | S | |
+| B. A status for a job | `gse plan --fail-on-new-pending` ends with a status of its own when the plan opens one. The plan file stays appliable | S, after A | References that waited before |
+| C. The closest key | `no source has the key refuge-fernholow; refuge-fernhollow is close`, for pending references and for `DANGLING_REF` | S | |
+| D. `gse pending <ref>` | A command that lists every waiting reference with file, place, and the commit that opened it | M | |
+| E. A limit | `gse plan --max-pending N` | S | Which reference is the mistake |
+
+### Recommended
+
+A, B and C. D when a graph keeps so many waiting references that a list in the plan is no longer read. The commit that opened a reference takes one walk over the history, 1.6 s for 2,000 commits.
+
+### Steps
+
+1. `step.py`: compare the pending references of both sides, and mark each as new or carried. A plan from nothing has only new ones.
+2. `plan.py`: the mark in the file and in the printed form.
+3. `compiler.py`: the closest key among the nodes with the labels of the target.
+4. `__main__.py`: `--fail-on-new-pending`.
+5. Tests: new in the plan that opens it and carried in the next, the exit status, and a key that is close to two others.
+
+## Changing a key
+
+### Today
+
+```diff
+ # refuges/quillbrook.yaml
+-id: refuge-quilbrook
++id: refuge-quillbrook
+```
+
+```
+Phase 1 — create nodes:
+  + (refuge-quillbrook :Refuge) props: id
+Phase 5 — delete nodes:
+  - (refuge-quilbrook)
+Warnings:
+  ! REIDENTIFICATION refuges/quillbrook.yaml: The key was refuge-quilbrook and is refuge-quillbrook: ...
+```
+
+| Change | Plan |
+|---|---|
+| An edited `id`, or a move under `PathIdentity` | Delete and create, with a `REIDENTIFICATION` warning |
+| A move and an edited `id` in one plan | Delete and create, without a warning |
+| Two records swap ids | Each node keeps its key and gets the fields of the other record, with a warning |
+| A manifest that gives other keys to unchanged files | Refused with `REIDENTIFICATION_UNSUPPORTED`. Clear the graph and load it again |
+
+A relationship that another program put on the old node is lost with it. Under `foreign_relationships = "fail"` it stops the load.
+
+### Options
+
+| Option | What changes | Size | Leaves open |
+|---|---|---|---|
+| A. As today | Nothing | | Relationships of other programs |
+| B. A `RekeyNode` op | `SET n._key = $new` in a phase before the creates. The node keeps its relationships. For 1,000 records with two relationships each the plan has 1,000 ops in place of 6,000 | M to L | Swaps and chains of keys, since Neo4j checks uniqueness at each write |
+| C. Refuse it | `on_rekey = "refuse"` in a manifest makes an edited id an error | S | An id that was wrong from the start |
+
+B needs a rule for when a changed key is one record renamed. A wrong guess renames the wrong node, and no comparison of graphs shows it.
+
+| Rule | Catches | Misses |
+|---|---|---|
+| The same path with another key, where a manifest says `on_rekey = "rename"` | An edited `id` | A move with an edit. A file that is reused for another record renames the old node |
+| Former keys in the file: `FieldIdentity("id", formerly="former_ids")` | Moves, and plans over many commits | Records whose file nobody edits |
+| A list of old and new keys under `manifests/` | Any case that a person can name | Each edit of the list changes the rules |
+| A declared change of rule: `FieldIdentity("code", was=FieldIdentity("id"))` | A new identity for a whole dataset | Single files |
+
+### Recommended
+
+A while ids do not change, or while no other program adds relationships that cost work to add again. Then B, with the first rule and `"replace"` as the default of `on_rekey`.
+
+### Steps for B
+
+1. `ops.py`, `plan.py`: `RekeyNode(old, new)` and its phase.
+2. `step.py`: the pairs of old and new keys, applied to the old graph before the comparison, so that the rest of the plan follows from it.
+3. `statements.py`, `db.py`: the statement, with a check that the old key is there and the new one is free.
+4. `manifest.py`: `on_rekey`.
+5. Tests: the invariant with renames, a relationship of another program that survives, and a rename whose node is missing.
 
 ### Decide
 
-- Whether two edges of one type between two nodes are needed without a file per link. Only D gives that.
-- Whether `CreateEdge` replaces a relationship's properties (`SET r = $props`, the database equals the commit) or adds to them (`SET r += $props`, properties set by others survive, as they do on nodes).
+- Whether one path with two keys is always one record in the data.
+- What a swap of keys does: today's warning, a refusal, or a rename through a third key.
+
+## A schema of the graph
+
+### Today
+
+- `relationship_types` in `GraphRules` lists the types that the graph can have. `target` of an `EdgeRule` limits the end of each rule. Nothing limits both ends of a type for the whole graph, or for a type that comes from the data through `type_from`.
+- A property that has another type than on most nodes of its kind gives a `MIXED_TYPES` warning.
+
+### Options
+
+| Option | What changes | Size | Leaves open |
+|---|---|---|---|
+| A. The ends of a type | `relationship_types = {"HAS_TRACK": (Label("Refuge"), Label("Track"))}` | S | |
+| B. The types of properties | `properties = {"name": str, "acres": float}` in a manifest, where a wrong type or a missing field is an error | M | A second description of the data, beside a schema that the repository may have |
+
+### Recommended
+
+A. A repository that needs B can check its files with a schema tool before the commit, or call `node.problem` in `project`.
+
+### Steps
+
+1. `rules.py`: a mapping beside the tuple of today.
+2. `compiler.py`: the check of both ends once a reference is resolved.
+3. Tests: a wrong start, a wrong end, and a type from the data.
 
 ## Smaller gaps
 
-[Plan format 2](engine.md#plan-format-2) closes the first row for a repository that declares `GraphRules`: a reader that does not know the format refuses the file. Under the declaration a text of a default `project` that ends in a data ending and is the path of no file node or marker is listed in the plan's `unused` ([What a plan says about names](projection.md#what-a-plan-says-about-names)), a blank reference is `BAD_REFERENCE`, and a key longer than 4,000 bytes is `BAD_VALUE` ([The reader](sources.md#the-reader)).
-
 | Gap | Today | Change |
 |---|---|---|
-| Unknown field in an op | Ignored, so a plan written by a later version loses data without a message | Refuse it |
-| Edge type from a field name | A field that holds a path gives a type from its ASCII letters and digits: `größe` gives `GR_E`, and `導師` gives no edge and no message | Refuse a path reference in a field whose name has other characters, and say to declare an `EdgeRule` |
-| A path that names no file | `friend: people/alicia.yaml` stays a property with no report when the file is absent | A warning for a value shaped like a data-file path that names none |
-| Blank reference | `team: ""` under a rule is a `DANGLING_REF` | Decide whether a blank value means no reference |
-| Key length | A key longer than the limit of Neo4j's index, about 8 kB, fails at apply | Refuse it at compile |
+| A moved file and path references | `mentor: refuges/fernhollow.yaml` gives a relationship while the file is there. After a move of that file the relationship is deleted, and the plan has no warning | A warning for a text that ends like a data file and names none |
+| A type from the name of a field | A path reference in the field `größe` has the type `GR_E` | An error that asks for an `EdgeRule`, as for a name without any such letter |
+| A record that keeps its key and loses a label | A file moves from `refuges/` to `reserves/`. A reference with `target=Label("Refuge")` and `on_missing="defer"` becomes pending, and `on_delete="block"` does not hold it | Decide whether `"block"` also guards a label that a reference needs |
+| A delete that `"block"` lets through | A referring record moves to another path and takes the key of a second record, which takes the first key. The reference becomes pending and the target is deleted. Without the move the plan is refused | Follow a referring record through its reference as well as through its key and path |

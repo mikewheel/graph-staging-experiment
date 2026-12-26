@@ -1,133 +1,199 @@
 # tests
 
-The test suite, the demo repository most of it runs on, and the golden plan files.
+The test suite, the demo repository, and the golden plan files.
 
-![fixture_repo.py builds the demo repository, which the three groups of tests run on](../docs/diagrams/tests.svg)
+![fixture_repo.py builds the demo repository, which the tests and the documents use](../docs/diagrams/tests.svg)
 
 ## Run
 
 | Command | Runs |
 |---|---|
 | `just test` | Every test |
-| `just test-diff` | `pytest -m diff` |
-| `just test-compiler` | `pytest -m compiler`, which includes most of the database tests |
-| `just test-neo4j` | `pytest -m neo4j` |
 | `just test -m "not neo4j"` | Every test that needs no database |
+| `just test-compiler` | The tests of graphstage itself, `pytest -m compiler`, which includes most of the database tests |
+| `just test-neo4j` | The tests that need a database, `pytest -m neo4j` |
 
-Arguments after the recipe name go to pytest, as in `just test -k rekey -x`.
+Arguments after the recipe name go to pytest, as in `just test -k nesting -x`. Outside the dev container, `pip install -e ".[apply,test]"` and `pytest` do the same.
 
-The database tests run `MATCH (n) DETACH DELETE n` before and after each test, on the database that `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name in the environment or in the repository's `.env`. They are skipped when `LOCAL_NEO4J_URI` is not set, and when that database does not answer or refuses the password.
+### The database
 
-`just neo4j` takes a Neo4j release as its argument and serves it at the same address with the same password, so `.env` stays as it is:
+The database tests delete everything in the database that they reach, before and after each test. `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name it, in the environment or in the repository's `.env`.
+
+| Setting | Effect |
+|---|---|
+| `LOCAL_NEO4J_URI` is not set, or nothing answers there | The database tests are skipped |
+| `GRAPHSTAGE_NEEDS_NEO4J=1` | They fail instead. The workflow sets it to notice a database that did not start |
+
+`just neo4j` starts an empty Neo4j that the dev container reaches at `neo4j://neo4j:7687`. It takes a release as its argument. Run `just neo4j-down` before a change of release, because an older one cannot open the data of a newer one:
 
 | Commands | Server |
 |---|---|
 | `just neo4j` | The image `neo4j:5`, which is the 5.26 line |
-| `just neo4j-down`, then `just neo4j 5.1.0` | The oldest Neo4j 5 image, with an empty database |
-| `just neo4j-down`, then `just neo4j` | `neo4j:5` again, with an empty database |
+| `just neo4j-down`, then `just neo4j 5.1.0` | The oldest Neo4j 5 image |
 
-`just neo4j-down` comes first because an older release cannot open the data of a newer one. The releases differ in what they do to an apply whose connection they close before its commit, and `test_apply_neo4j.py` holds each of them to the same result.
+### More random histories
 
-Two tests of `test_compiler_contract.py` are strict expected failures. They describe the graph after commit F2, a change of identity rule that the compiler refuses to plan.
+Two tests make random histories of a small repository. A seed gives the same history on every run.
 
-On a release after Neo4j 5, such as 2026.11, both cases of `test_a_change_of_sign_on_a_zero_reaches_the_database` are expected failures, because the server keeps the sign of a stored zero (SPEC §6).
+| Variables | Test | Default |
+|---|---|---|
+| `GRAPHSTAGE_INVARIANT_ROUNDS`, `GRAPHSTAGE_INVARIANT_SEED` | `test_invariant.py`, without a database | 30 histories from seed 1 |
+| `GRAPHSTAGE_LOAD_ROUNDS`, `GRAPHSTAGE_LOAD_SEED` | `test_load_neo4j.py`, with a database | 12 histories from seed 1 |
+
+A failure names its seed. `GRAPHSTAGE_INVARIANT_ROUNDS=1 GRAPHSTAGE_INVARIANT_SEED=17 pytest tests/test_invariant.py` runs that history alone.
+
+### In a pull request
+
+`.github/workflows/tests.yml` runs on each pull request and on each push to `main`.
+
+| Job | Runs |
+|---|---|
+| `python` | Every test on each supported release of Python, without a database |
+| `database` | The database tests against a Neo4j 5 container, with `GRAPHSTAGE_NEEDS_NEO4J` |
+| `docs` | The build of the docs site with warnings as errors, and the layout check |
 
 ## How results are checked
 
-Most tests write down no expected graph. They build one commit's graph twice and compare:
+A plan is right when it turns the graph of one commit into the graph of the other, as each commit gives it from nothing:
 
 ```python
-apply_changeset(state_before, compile_delta(...)) == materialize(repo, commit)
+old, new = compiler.compile(a), compiler.compile(b)
+assert apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 ```
 
-The left side folds the compiled changesets from the first commit on, and the right side builds the commit from nothing. Expected values written by hand cover what the comparison cannot: the wording of errors and warnings, the Cypher text, and the ops of the demo commits.
+| Where | What is compared |
+|---|---|
+| `test_invariant.py` | Every pair of commits of random histories, in both directions |
+| `test_demo_repository.py` | The demo history from its first commit to its last |
+| `test_load_neo4j.py` | The database after each load of a random history, with the graph of the commit |
+
+This equation holds for a graph that is wrong in the same way on both sides. The other tests therefore write a small commit down and state the nodes, relationships and messages that it has to give.
 
 ## Test modules
 
-| Module | Marker | Covers |
-|---|---|---|
-| `test_diff_layer.py` | `diff` | What pygit2 reports for each demo commit, with and without rename detection, and the pinned commit ids. It calls no graphstage code |
-| `test_compiler_contract.py` | `compiler` | The comparison above at every commit of the demo history, and the expected ops of each demo commit |
-| `test_derived_views.py` | `compiler` | Edges of files outside the diff: targets that arrive, leave, are re-keyed or lose a label |
-| `test_delete_policy.py` | `compiler` | `on_delete="block"`: which deletes and re-keys are refused, in both modes |
-| `test_full_refresh.py` | `compiler` | Commits that change `manifests/`, and the refusal to re-key through a rules change |
-| `test_tree_queries.py` | `compiler` | Predicates that call `ctx.exists()` or `ctx.children()` |
-| `test_rekey_warnings.py` | `compiler` | The `REIDENTIFICATION` warning against the plan's ops |
-| `test_error_sets.py` | `compiler` | `compile_delta` and `materialize` report the same errors for a broken commit, apart from those that depend on the graph before it |
-| `test_state_mismatch.py` | `compiler` | What `compile_delta` raises for a previous state or a delta of another commit |
-| `test_input_discipline.py` | `compiler` | Which files are candidates, what a data file may hold, identity values, path references, duplicate keys |
-| `test_scalar_types.py` | `compiler` | Property values compared with their types, lists included |
-| `test_manifest_loading.py` | `compiler` | What the loader accepts as a manifest module, what a manifest may import, and the code that manifest modules share within one compile |
-| `test_tree_entries.py` | `compiler` | Symbolic links, submodules, objects missing from the repository |
-| `test_ir_and_ordering.py` | `compiler` | The five phases, one node op per key, determinism of the order |
-| `test_emit.py` | `compiler` | The Cypher text and parameters of every op |
-| `test_op_rules.py` | `compiler` | What an op may hold, refused alike by the plan writer, the plan reader and `emit_op` |
-| `test_changeset_rules.py` | `compiler` | Which ops a changeset may hold for one key or one edge, refused alike by the plan writer, the plan reader and the apply, and passed by every range of the demo repository |
-| `test_rendering.py` | `compiler` | What `gse plan` prints, with control characters escaped |
-| `test_plan_cli.py` | `compiler` | The golden plans, the plan file format, byte-identical plans, squash equals fold, and the `gse` command's exit statuses and messages |
-| `test_apply_neo4j.py` | `compiler`, `neo4j` | Cold start and its constraints, apply, the ledger, rollback, refusals by the database, commits that the server did not confirm, other data in the database, Ctrl-C |
-| `test_neo4j_connectivity.py` | `neo4j` for the round trip | One round trip to the database, and the skip when `LOCAL_NEO4J_URI` is not set |
-| `test_layout_tool.py` | none | `tools/check_layout.py`, and that the repository follows its layout rules |
-| `test_diagrams.py` | none | Each committed diagram equals what `tools/make_diagrams.py` draws |
-| `test_compose_file.py` | none | Every port `docker-compose.yml` publishes is bound to `127.0.0.1`, and the `neo4j` recipe names the release of the bundled Neo4j through the variable that the file reads |
-| `test_package.py` | none | The version in the install lines and the release notes, the exported names, and the patterns of `manifest.py` |
-| `test_quoted_output.py` | `compiler`, `neo4j` for the applies | The output quoted in the tutorial and the README, against what the commands print |
-| `test_docs_site.py` | none | Every markdown file that a page of the docs site links to is a page of it |
-| `test_agents_guide.py` | `compiler`, `neo4j` for the database part | `AGENTS.md`: its example compiles to the plan it quotes, its commands parse, and its check script runs against a database |
+The database tests are the modules whose name ends in `_neo4j`, and parts of `test_commands.py`, `test_agents_guide.py`, `test_quoted_output.py` and `test_neo4j_connectivity.py`.
+
+### A commit and its graph
+
+| Module | Covers |
+|---|---|
+| `test_reader.py` | Reading a data file: the values that a YAML or a JSON text gives, and what is refused with which message |
+| `test_values.py` | Property values: what the graph can hold, what counts as the same value, and the forms of a value in a plan file and in the driver |
+| `test_document.py` | The document that `ctx.data()` returns |
+| `test_rules.py` | What a manifest may declare, and what the loader says about the rest |
+| `test_manifest_loading.py` | How the loader finds and runs the modules under `manifests/` |
+| `test_sources.py` | Which files and folders are records, what lies around each, and data files that no manifest takes |
+| `test_facts.py` | One record: the manifests that take it, its key, its relationships and its problems |
+| `test_projection.py` | From the fields of a record to properties and labels: the default, `flatten`, `ignore_fields` and `project` |
+| `test_compiler.py` | A commit as a whole: keys, references and relationships between records, and what a compiler keeps between two compiles |
+| `test_git_objects.py` | What a repository can hold beside plain files: links, submodules, names that are not UTF-8, missing objects, and refs that lead to no commit |
+| `test_text.py` | How a message quotes a value |
+
+### Plans
+
+| Module | Covers |
+|---|---|
+| `test_ops.py` | What an op may hold, which ops go together, their order, and what they do to a graph |
+| `test_step.py` | The plan between two commits, and the checks when a node goes, gets another key or gets another parent |
+| `test_invariant.py` | The equation above on random histories |
+| `test_demo_repository.py` | The plan of each commit of the demo repository, its commit ids, and the golden files |
+| `test_plan.py` | What a plan says about a change, its file and its printed form |
+
+### Commands and the database
+
+| Module | Covers |
+|---|---|
+| `test_commands.py` | The `gse` command: what each subcommand prints, and its exit status |
+| `test_db_settings.py` | Which database graphstage writes to, and the addresses that are refused |
+| `test_statements.py` | The Cypher statement of each kind of op, and how ops are put into batches |
+| `test_apply_neo4j.py` | Applying a plan: the graph and the ledger that it leaves, the plans that it refuses, and what other programs added |
+| `test_apply_refusals.py` | What an apply makes of an error at each of its statements, with a stand-in for the server |
+| `test_apply_failures_neo4j.py` | An apply that a real server refuses, or that loses its connection |
+| `test_apply_in_parts_neo4j.py` | A load in several transactions, and what other loads do while it is under way |
+| `test_constraints_neo4j.py` | The constraints that a first load creates, and what stands under one of their names already |
+| `test_foreign_neo4j.py` | Relationships of other programs on staged nodes |
+| `test_load_neo4j.py` | `load`, `check_graph` and `plan_from_graph`, also on random histories |
+| `test_staged_graph_neo4j.py` | Reading the graph that graphstage wrote, and removing it |
+| `test_neo4j_connectivity.py` | One round trip, and the rule on which database the tests may wipe |
+
+### The repository itself
+
+| Module | Covers |
+|---|---|
+| `test_agents_guide.py` | `AGENTS.md`: its examples give the graphs that it shows, and its procedure leads to a loaded and checked graph |
+| `test_quoted_output.py` | The output that the tutorial and the README quote is what the commands print, and every command that a guide names exists |
+| `test_docs_site.py` | The docs site holds every markdown file that its pages link to |
+| `test_diagrams.py` | The committed diagrams are the ones that `tools/make_diagrams.py` draws |
+| `test_layout_tool.py` | `tools/check_layout.py`, and that the repository follows its rules |
+| `test_package.py` | The version, and the names that a dependent project imports |
+| `test_compose_file.py` | The ports of `docker-compose.yml`, and the release of its Neo4j |
 
 ## The demo repository
 
-`support/fixture_repo.py` declares 21 commits, each as a complete file tree, and writes them with a fixed author and fixed times. Every build gives the same commit ids, so documents can quote real output. `just fixture` writes the repository to `fixtures/` for browsing; the tests build their own copy in a temporary folder.
+`support/fixture_repo.py` declares a history of people, teams and projects. Each commit shows one behaviour and is written as its change to the commit before it. The author and the times are fixed, so every build gives the same commit ids, and documents can quote real output.
 
-![The main line of the demo repository from A0 to F2, with four side branches](../docs/diagrams/fixture-history.svg)
+`just fixture` builds it at `fixtures/people-and-teams`. The tests build a copy in a temporary folder. The last column of each table is the plan from the commit before.
 
-The repository holds people and teams, with manifests `people.py`, `teams.py` and `employees.py`.
+![The history of the demo repository: main in seven groups of commits, and the side branches](../docs/diagrams/fixture-history.svg)
 
 | Commit | Change | Plan |
 |---|---|---|
-| A0 | Manifests only | An empty graph |
-| A1 | Add alice and the analytics team | Two nodes and a `MEMBER_OF` edge from a declared rule |
-| A2 | Add bob, whose team `mna` has no file | One node and a pending edge |
-| A3 | Add `teams/mna.yaml` | The team and bob's edge, though bob's file is outside the diff |
-| A4 | Change alice's name | One `SetProps` |
-| B1 | Rename `bob.yaml` to `robert.yaml` | Nothing |
-| B2 | Change alice's `id` to `alicia` | The node `alice` is deleted and `alicia` created, with a `REIDENTIFICATION` warning |
-| C1 | Add carol, whose `mentor` is `people/alice.yaml` | A node and a `MENTOR` edge from a path reference |
-| C2 | Add dave, whose `buddy` is a path with no file | A node and no edge |
-| C3 | Add erin at that path | erin and dave's `BUDDY` edge, though dave's file is outside the diff |
-| C4 | Point carol's `mentor` at `people/robert.yaml` | One edge deleted and one created |
-| D1 | Add frank, who has `email` and `employee_no` | One node with the labels `Person` and `Employee` |
-| D2 | Remove frank's `employee_no` | `RemoveLabel` and a property unset |
-| E1 | Delete `teams/analytics.yaml`, under `on_delete="cascade"` | The team and the edge into it are deleted, and the reference becomes a pending edge |
-| F1 | Add `manifests/contractors.py` | Two `AddLabel` ops, with no data file changed |
-| F2 | Change the identity field of `people.py` to `email` | Refused: `REIDENTIFICATION_UNSUPPORTED` |
+| A0 | The rules for people and teams | Nothing, since there is no data yet |
+| A1 | Add alice and the analytics team | Two nodes, and `MEMBER_OF` from the field `team` |
+| A2 | Add bob, whose team `mna` has no file | One node. `MEMBER_OF` is pending under `on_missing="defer"` |
+| A3 | Add `teams/mna.yaml` | The team, and the relationship from bob |
+| A4 | Change alice's name | One changed property |
+| B1 | Rename `bob.yaml` to `robert.yaml` | Nothing, since the key is the field `id` |
+| B2 | Change alice's `id` to `alicia` | The node `alice` is deleted and `alicia` is created, with the warning `REIDENTIFICATION` |
+| C1 | Add carol, with `mentor: people/alice.yaml` | A node, and `MENTOR` from the path of a record, without a rule |
+| C2 | Add dave, whose `buddy` is a path without a file | One node. The path is plain text |
+| C3 | Add erin at that path | A node, and `BUDDY` from dave |
+| C4 | Point carol's `mentor` at `people/robert.yaml` | One relationship is deleted and one created |
+| D1 | Add `employees.py`, and frank and heidi with an `employee_no` | Two nodes with the labels `Person` and `Employee` |
+| D2 | Remove frank's `employee_no` | The property and the label `Employee` go |
+| E1 | Delete `teams/analytics.yaml`, under `on_delete = "cascade"` | The team and the relationship from alicia are deleted, and the reference is pending |
+| E2 | Change alice's `team` to `mna` | One changed property and one new relationship |
+| F1 | Add `projects.py` and the folder `projects/atlas` | One node with the fields of `project.yaml` and `budget.yaml`. Dates without quotes are dates |
+| F2 | List the members of atlas, with a role and a start date | Two `HAS_MEMBER` with properties |
+| F3 | Add two milestones in the folder of atlas | Two nodes, and `(atlas)-[PARENT_OF]->(milestone)` without a rule |
+| F4 | Add a `ParentEdge` to `milestones.py` | `HAS_MILESTONE` replaces `PARENT_OF` |
+| F5 | Add a list of links that name their own type | `SPONSORED_BY` and `REVIEWED_BY` |
+| F6 | Move `projects/atlas` to `projects/2026/atlas` | Nothing |
+| F7 | Add borealis in `projct.yaml`, a slip for `project.yaml` | Nothing, with the warning `UNCLAIMED_FILE` |
+| F8 | Correct the name of the file | One node |
+| G1 | Add `contractors.py`, for people with an `agency` | The label `Contractor` on two nodes. No data file changes |
+| G2 | Take the field `name` of a milestone as its key | Refused with `REIDENTIFICATION_UNSUPPORTED`. The commit can be loaded into an empty database |
 
-| Branch | Change | Plan |
-|---|---|---|
-| `b3-conflict` | A file matches two manifests that give different keys | Refused: `IDENTITY_CONFLICT` |
-| `b3-agree` | The same file with manifests that agree | One node with both labels |
-| `b4-duplicate-key` | ivan's file takes the id `bob` | Refused: `DUPLICATE_KEY` |
-| `e2-block` | Teams change to `on_delete="block"`, then analytics is deleted | Refused: `BLOCKED_DELETE` |
+| Branch | From | Change | Plan |
+|---|---|---|---|
+| `b3-conflict` | B2 | Two manifests take grace and give different keys | Refused with `IDENTITY_CONFLICT` |
+| `b3-agree` | B2 | The two manifests give one key | One node with both labels |
+| `b4-duplicate-key` | B2 | Add ivan with the id of bob | Refused with `DUPLICATE_KEY` |
+| `e1-block` | D2 | Set `on_delete = "block"` for teams, then delete the analytics team | Nothing, then refused with `BLOCKED_DELETE` |
 
-A second variant, `people-and-teams-path-identity`, differs in one file: `manifests/people.py` declares no identity, so people are keyed by path. There B1 is a delete and a create, B2 is one `SetProps`, D2 re-keys frank's node to the path of the file, and `b3-conflict` and `b4-duplicate-key` compile.
+The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branches the labels are `B3-CONFLICT`, `B3-AGREE`, `B4-DUP`, `E1-BLOCK-1` and `E1-BLOCK-2`.
 
 ## Support modules
 
 | Module | Provides |
 |---|---|
-| `conftest.py` | The session fixtures `fixture_repo`, `path_identity_repo` and `neo4j_driver` |
-| `support/fixture_repo.py` | The demo repository: `build_fixture_repo`, `MAIN_LABELS`, and `FixtureRepo` with `commit`, `diff_for`, `file_at` |
-| `support/compiler_harness.py` | `state_at` and `oracle_at` for the two sides of the comparison, `changeset_at`, `as_bag` to compare ops in any order, and `mini_repo` to build a one- or two-commit repository from dicts of files |
-| `support/graph_snapshot.py` | `snapshot(driver)`: a whole Neo4j graph as one comparable value |
-| `support/neo4j_env.py` | The database settings, read from the repository's `.env` |
+| `conftest.py` | The fixtures `fixture_repo`, the demo repository, and `db`, a driver for an empty database |
+| `support/fixture_repo.py` | The demo repository: `COMMITS`, `build_fixture_repo`, `MAIN_LABELS`, and `PARENT`, the commit before each one |
+| `support/repos.py` | Small repositories for one test: `mini_repo` from texts, `graph_repo` with the `GraphRules` class added, `raw_repo` for what git can hold and a dict of texts cannot say |
+| `support/commits.py` | `compiled` and `planned` for commits that a test writes down, and the random histories |
+| `support/sources.py` | `committed`, for one record evaluated by itself |
+| `support/guides.py` | The code blocks of a markdown page, the files in them, and the graph of a commit as the guides write it |
+| `support/database.py` | Which database the tests may wipe, what it holds, and `ScriptedServer`, a stand-in that gives chosen answers |
 
 ## Golden files
 
-`golden/plan-*.json` are complete plan files for seven demo commits and one cold start: ops in order, annotations and Cypher. `tools/regen_goldens.py` rewrites them, and an unchanged compiler rewrites them to the same bytes.
+`golden/` holds the plan files of six demo commits, B2, D2, E1, F2, F4 and G2, and of a first load at F7. A test compares them with what the compiler writes, byte by byte. The id of the rules covers the versions of Python and PyYAML, so the files have a fixed text in its place.
+
+After a deliberate change of a plan or of the plan format, `just goldens` writes them again, and their diff shows the change.
 
 ## Adding a test
 
-- Compare with `materialize` through `compile_and_check`, or `state_at` and `oracle_at`, before writing an expected graph by hand.
-- Build a small repository with `mini_repo` for a case the demo history lacks.
-- Compare changesets with `as_bag`, unless the test is about order.
-- Add a demo commit at the end of the plan in `fixture_repo.py`, so the existing commit ids stay.
+- Write the data and the rules of the case down as a small repository: `planned(tmp_path, before, after)` gives the plan between two commits, and `compiled(tmp_path, files)` the graph of one.
+- State what a user sees: the ops, the graph, or the message.
+- Give the test a name that says what holds.
+- Add a commit to the demo repository when a behaviour belongs in the tutorial. At the end of `COMMITS` it leaves the ids of the others.

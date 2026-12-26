@@ -1,0 +1,48 @@
+"""How a message quotes a value."""
+
+from datetime import date, datetime, time
+
+import pytest
+
+from graphstage.text import shown
+
+pytestmark = pytest.mark.compiler
+
+KEYS = {"agency", "reserve", "pond", "refuge", "region", "track", "walk"}
+
+
+def test_a_set_is_quoted_in_sorted_order():
+    """Python orders the elements of a set by hashes that change from one
+    process to the next, and one commit has to give one message."""
+    assert shown(KEYS) == "{'agency', 'pond', 'refuge', 'region', 'reserve', 'track', 'walk'}"
+    assert shown(frozenset(KEYS)) == f"frozenset({shown(KEYS)})"
+    assert shown({3, "reserve", 2.5, None}) == "{'reserve', 2.5, 3, None}"
+
+
+def test_a_set_inside_another_value_is_quoted_in_sorted_order():
+    assert shown([KEYS]) == f"[{shown(KEYS)}]"
+    assert shown((KEYS,)) == f"({shown(KEYS)},)"
+    assert shown({"near": KEYS}) == f"{{'near': {shown(KEYS)}}}"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[], (), {}, set(), frozenset(), (1,), (1, "a"), [1, [2]], {"a": {"b": 1}}, {1: (None,)}, "text", 2.0],
+)
+def test_any_other_value_is_quoted_as_python_writes_it(value):
+    assert shown(value) == repr(value)
+
+
+def test_a_date_and_a_time_are_quoted_as_a_data_file_writes_them():
+    assert shown(date(1987, 5, 2)) == "1987-05-02"
+    assert shown([datetime(1987, 5, 2, 9, 30), time(17)]) == "[1987-05-02T09:30:00, 17:00:00]"
+
+
+def test_a_value_that_cannot_be_printed_is_quoted_by_its_type():
+    class Lazy:
+        def __repr__(self):
+            raise RuntimeError("not loaded")
+
+    assert shown(Lazy()) == "<Lazy object>"
+    assert shown([Lazy()]) == "<list object>"
+    assert shown(10**5000).startswith("<an integer of 16610 bits>")
