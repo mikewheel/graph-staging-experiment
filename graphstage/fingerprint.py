@@ -16,6 +16,7 @@ import sys
 import types
 from collections.abc import Callable, Iterable, Iterator
 from functools import cache
+from glob import glob
 from pathlib import Path
 
 import yaml
@@ -41,11 +42,7 @@ def rules_id(
     parts = {
         "manifests": manifests,
         "packages": {
-            name: _digest(tuple(
-                place
-                for place in _places(name)
-                if not is_in_the_checkout(place)
-            ))
+            name: digest_of_package(name, is_in_the_checkout)
             for name in installed
         },
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
@@ -85,6 +82,29 @@ def namespace_of(value: object) -> dict:
         return {}
 
     return object.__getattribute__(value, "__dict__")
+
+
+def digest_of_package(
+    name: str,
+    is_left_out: Callable[[str], bool] = lambda place: False,
+) -> str:
+    """A digest of the files of an installed package. A place that is left out
+    counts as not installed."""
+    return _digest(tuple(
+        place
+        for place in _places(name)
+        if not is_left_out(place)
+    ))
+
+
+def installed_packages() -> list[str]:
+    """The installed packages with their versions, by the names of the folders
+    that pip makes for them, such as `pytz-2026.1.dist-info`."""
+    return sorted({
+        name
+        for folder in sys.path
+        for name in glob("*.*-info", root_dir=folder)
+    })
 
 
 def _places(name: str) -> tuple[str, ...]:

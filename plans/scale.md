@@ -2,7 +2,6 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [The store](#the-store) | A sqlite file that keeps what each record evaluated to between two processes | M |
 | [The move](#the-move) | Carry the graph of one commit to the next through the changed files alone | L |
 | [Several processes](#several-processes) | None until a first compile is what people wait for | M |
 | [Not now](#not-now) | A saved graph, a cache of parsed files, a refresh of single datasets, a plan file read in parts | |
@@ -13,95 +12,43 @@ A repository of 30,050 records, each a folder with two small files: 60,000 files
 
 | Step | Time | Peak memory |
 |---|---|---|
-| Compile a commit from nothing | 6.4 s | 338 MB |
-| Compile the next commit in the same process, one record changed | 1.1 s | 412 MB |
-| Compare the two graphs | 0.7 s | |
-| `gse plan main~1 main`, one record changed | 8.3 s | |
+| Compile a commit from nothing | 6.8 s | 302 MB |
+| Compile it from a full [cache](../SPEC.md#the-cache) of 21 MB | 2.3 s | 371 MB |
+| Compile the next commit in the same process, one record changed | 1.1 s | 351 MB |
+| Compare the two graphs | 0.3 s | |
+| `gse plan main~1 main`, one record changed, with a full cache | 3.0 s | 433 MB |
+| The same with an empty cache, which it fills | 8.9 s | 383 MB |
+| The same with `--no-cache` | 7.4 s | 361 MB |
 | Plan from nothing, 120,048 ops | 1.5 s after the compile | |
 | Write the plan file, 27.9 MB | 0.6 s | |
 | Read it back | 2.3 s | 702 MB |
 
 Where the time of a compile goes:
 
-| Part | From nothing | Next commit, same process |
-|---|---|---|
-| List the tree and find the records | 0.5 s | 0.5 s |
-| Read the files | 2.1 s | One file |
-| Evaluate the rules | 3.3 s | One record |
-| Resolve every reference and build the graph | 0.6 s | 0.5 s |
+| Part | From nothing | From a full cache | Next commit, same process |
+|---|---|---|---|
+| List the tree and find the records | 0.8 s | 0.8 s | 0.7 s |
+| Read the files | 2.6 s | | One file |
+| Evaluate the rules | 2.3 s | | One record |
+| Evaluate a share of the records again, for `TWO_ANSWERS` | 0.7 s | | One record |
+| Read what each record gave | | 1.0 s | |
+| Resolve every reference and build the graph | 0.4 s | 0.5 s | 0.4 s |
 
 - `Compiler` keeps what each record evaluated to, under a signature of everything that the record's rules could see. A record that is the same in two commits is evaluated once in a process.
-- Nothing is kept between two processes, so each `gse plan` evaluates the whole repository once.
+- The cache keeps the same between two processes. A command evaluates the records that no earlier one has evaluated under the same rules.
 - The second compile still lists the whole tree and resolves all references. Its cost grows with the repository, at about 35 µs a record.
+- With 200,050 records of the same form, `gse plan` for one changed record takes 27 s and 2.6 GB with a full cache of 143 MB, and 53 s with `--no-cache`.
 
-### What the store and the move give
+### What the move gives
 
-`gse plan main~1 main` at 30,050 records, one record changed. The figures with "about" are sums of the rates above and below, and the 0.003 s come from a trial version with 157,530 records.
+`gse plan main~1 main` at 30,050 records, one record changed. The 2 s are the sum of the rates above, and the 0.003 s come from a trial version with 157,530 records.
 
-| | In a new process | In a process that holds `main~1` |
+| | In a new process with a full cache | In a process that holds `main~1` |
 |---|---|---|
-| Today | 8.3 s | 1.8 s |
-| The store | About 3.5 s | 1.8 s |
-| The move | About 6.5 s | 0.003 s |
-| Both | About 2 s | 0.003 s |
+| Today | 3.0 s | 1.4 s |
+| The move | About 2 s | 0.003 s |
 
 Every `gse` command is a new process. A service that keeps a `Compiler` between two loads is the other case.
-
-## The store
-
-A process that has just started evaluates every record, also those that an earlier run has evaluated. A store keeps the results in the git directory:
-
-```
-.git/graphstage/facts.sqlite
-
-signature      facts
-9f2c81...      {"key": "refuge-quillbrook", "labels": ["Refuge"], "props": {"name": "Quillbrook"}, ...}
-41d07e...      {"key": "track-otter-loop", "labels": ["Track"], ...}
-```
-
-A signature covers the rules, the files of the record by blob id, the names in its folder, and the key and labels of its parent. An entry can therefore be missing, and is never out of date.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. As today | Nothing | | Each process evaluates every record |
-| B. One file for each commit | The evaluated records of a commit as one pickle | S | 1.9 s to change one entry of 136 MB. Two processes that write lose entries. Reading a pickle runs code, in a process that may hold the database password |
-| C. A sqlite file with an entry for each record | `facts(signature, questions, answers, facts)`, with JSON values | M | A file system that cannot lock, such as a folder that Docker mounts from macOS into two containers |
-| D. C, and the indexes of [the move](#the-move) beside it | The process loads only the indexes, and reads properties when it needs them | L, after the move | Little, up to a few hundred thousand records |
-
-Measured for C with 162,532 entries, a file of 190 MB:
-
-| Step | Time |
-|---|---|
-| Read 3 entries | Under 1 ms |
-| Read 5,000 entries | 0.07 s |
-| Read 157,530 entries by signature | 3.0 s, against 45 s for evaluating them |
-| Write one changed entry | 0.04 ms |
-| Two writers and a reader at once | 60,000 of 60,000 rows kept |
-
-Memory for D: 540 bytes a record for the indexes, 103 MB for a process with 157,530 records and about 330 MB with 570,000.
-
-### Recommended
-
-C, then D for a repository whose graph no longer fits in memory.
-
-| Part | Choice |
-|---|---|
-| Place | A folder in the git directory. `--cache <folder>` and `Compiler(repo, cache=...)` name another, for a job that restores it between runs |
-| Name | One file for each format of the store and release of graphstage |
-| Writing | `INSERT OR IGNORE` in batches of 1,000, with sqlite's write-ahead log |
-| A damaged file | Put aside, and built again. A compile never fails because of the store |
-| Growth | `gse prune <ref> ...` keeps the entries of the named commits |
-| Trust | One entry in 256 is evaluated again and compared, which finds a rule that reads a clock or a file |
-
-### Steps
-
-1. `facts.py`: facts to JSON and back.
-2. `store.py`: open, read, write, put aside, prune.
-3. `compiler.py`: look in memory, then in the store, then evaluate.
-4. `__main__.py`: `--cache`, `--no-cache` and `gse prune`.
-5. Tests: plans are equal byte for byte with an empty store, a full one and none; a damaged file; two processes at once.
 
 ## The move
 
@@ -125,8 +72,8 @@ The plan has one op. The compiler reaches it by listing 60,000 files, resolving 
 
 | Option | What changes | A change of one record at 157,530 records | Size | Leaves open |
 |---|---|---|---|---|
-| A. As today | Nothing | About 9 s, from the rates above | | Every plan pays for the whole repository |
-| B. Skip unchanged folders in the listing | The walk reuses the records of a folder whose tree id is the same | About 6 s | M | References and the comparison still cover everything |
+| A. As today | Nothing | About 7 s, from the rates above | | Every plan pays for the whole repository |
+| B. Skip unchanged folders in the listing | The walk reuses the records of a folder whose tree id is the same | About 4 s | M | References and the comparison still cover everything |
 | C. The move | The graph of a commit is held with indexes, and a changed path leads to the records and references it can reach | 0.003 s, measured on a trial version | L | A second path through the compiler, which has to equal the first one on every input |
 
 ### Recommended
@@ -164,6 +111,8 @@ C. The trial version equalled a compile from nothing in 326,376 random moves, af
 
 A failed move leaves the held graph as it was: the changes are made in a layer above it, and the layer is dropped.
 
+**A new process.** It has to get the held graph first. Built from the cache, that takes a compile. With the indexes in a file beside the cache, a process loads 540 bytes for each record, 103 MB with 157,530 records, and reads the properties that it needs from the cache. Size L, after the move.
+
 **What it costs in the worst shapes.**
 
 | Shape | Time |
@@ -193,13 +142,13 @@ A failed move leaves the held graph as it was: the changes are made in a layer a
 
 ### Recommended
 
-A. With the store, a compile from nothing happens once for each change of the rules.
+A. With the cache, a compile from nothing happens once for each change of the rules.
 
 ## Not now
 
 | Feature | Gain | Why it waits |
 |---|---|---|
-| The whole graph of a commit in one saved file | 0.6 s at 30,050 records, once the store exists | A wrong file gives a plan with missing ops |
-| A cache of parsed files | Up to 2.1 s of 6.4 s after an edit of a manifest | The store covers every other case |
+| The whole graph of a commit in one saved file | 0.6 s at 30,050 records | A wrong file gives a plan with missing ops |
+| A cache of parsed files | Up to 2.6 s of 6.8 s after an edit of a manifest | The cache of what the records gave covers every other case |
 | Evaluating only the datasets whose manifests changed | Most of a compile after an edit of a manifest | A module can reach any other through shared code, targets and `ctx.exists` |
 | A plan file read line by line | Memory: `gse apply` holds the whole plan, 702 MB for 120,048 ops | The checks over all ops of a plan need the keys in memory, and no plan has several million ops |

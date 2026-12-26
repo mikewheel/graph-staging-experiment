@@ -8,7 +8,8 @@ each kind of node.
 The rules are part of the commit, and the same commit has to give the same
 graph on every machine and on every day. So a rule reads what it is given and
 nothing else: no clock, no network, no file of its own, no random number, and
-no state kept from one call to the next. graphstage does not check this.
+no state kept from one call to the next. A compile finds many of the rules that
+break this, and reports them as `TWO_ANSWERS`.
 
 A wrong argument of a class or a function of this module raises ValueError,
 and the commit does not compile until it is corrected.

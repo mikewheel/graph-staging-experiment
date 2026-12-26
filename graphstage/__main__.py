@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import __version__
+from .cache import Cache
 from .compiler import Compiler
 from .errors import (
     ApplyError,
@@ -133,6 +134,12 @@ def _open_repo(path: str):
         )
 
     return repo
+
+
+def _compiler_of(args: argparse.Namespace) -> Compiler:
+    repo = _open_repo(args.repo)
+
+    return Compiler(repo, cache=None if args.no_cache else Cache.of(repo))
 
 
 def _read_plan_file(path: str) -> Plan:
@@ -286,7 +293,7 @@ def _plan(args: argparse.Namespace) -> int:
     if sum(given) != 1:
         raise _Failure("gse plan: give two commits, or --init <ref>, or --from-graph <ref>")
 
-    compiler = Compiler(_open_repo(args.repo))
+    compiler = _compiler_of(args)
 
     if args.from_graph is not None:
         compiled = compiler.compile(args.from_graph)
@@ -377,7 +384,7 @@ def _say_wait(driver, args: argparse.Namespace) -> None:
 
 
 def _load(args: argparse.Namespace) -> int:
-    compiler = Compiler(_open_repo(args.repo))
+    compiler = _compiler_of(args)
 
     def say_plan(plan: Plan, why: str, lost: Sequence[str]) -> None:
         """Print a plan before it is applied."""
@@ -459,8 +466,8 @@ def _say_detached(relationships: Sequence) -> None:
 
 
 def _check(args: argparse.Namespace) -> int:
-    repo = _open_repo(args.repo)
-    wanted = None if args.ref is None else str(resolve_commit(repo, args.ref).id)
+    compiler = _compiler_of(args)
+    wanted = None if args.ref is None else str(resolve_commit(compiler.repo, args.ref).id)
 
     with _database(args, writes=False) as (driver, _):
         from .db import read_ledger
@@ -474,7 +481,7 @@ def _check(args: argparse.Namespace) -> int:
                 f"`gse load {args.ref}`"
             )
 
-        checked = check_graph(driver, Compiler(repo), args.database, limit=args.limit)
+        checked = check_graph(driver, compiler, args.database, limit=args.limit)
 
     at = checked.commit[:7]
 
@@ -499,13 +506,44 @@ def _check(args: argparse.Namespace) -> int:
     if not checked.is_equal:
         _say(f"`gse plan --from-graph {at}` and `gse apply plan.json` bring the graph back to {at}")
 
-        return DIFFERENT
+    answers = _say_other_answers(compiler, checked.commit, args.limit) if args.fresh else 0
 
-    return 0
+    return 0 if checked.is_equal and not answers else DIFFERENT
+
+
+def _say_other_answers(compiler: Compiler, commit: str, limit: int) -> int:
+    """Print what a new process makes of a commit where it differs from this
+    one. Returns the number of differences."""
+    from .load import compare_with_a_new_process
+
+    lines = compare_with_a_new_process(compiler, commit)
+
+    if not lines:
+        _say(f"a new process gives the same graph for {commit[:7]}")
+
+        return 0
+
+    _say(
+        f"the rules give two answers for {commit[:7]}, with {len(lines)} difference(s) between this process and "
+        "a new one:"
+    )
+
+    for line in lines[:limit]:
+        _say(f"  {line}")
+
+    if len(lines) > limit:
+        _say(f"  and {len(lines) - limit} more")
+
+    _say(
+        "a rule takes its answer from the commit alone: `sorted(...)` gives a set one order, and a clock, the "
+        "environment and other files have no place in it"
+    )
+
+    return len(lines)
 
 
 def _show(args: argparse.Namespace) -> int:
-    compiler = Compiler(_open_repo(args.repo))
+    compiler = _compiler_of(args)
     sides = []
 
     for ref in _commits_of(args.ref):
@@ -686,6 +724,10 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--limit", metavar="N", type=_number_from(0), default=50, help="print the first N differences (50)"
     )
+    check.add_argument(
+        "--fresh", action="store_true",
+        help="compile the commit in a new process as well, and find rules that give another answer there",
+    )
 
     show = command("show", _show, "print what became of one record, or what changed in it between two commits")
     show.add_argument("what", metavar="key-or-path", help="the key of a node, or the path of a file or a folder")
@@ -704,6 +746,10 @@ def _parser() -> argparse.ArgumentParser:
 
     for reader in (plan, load, check, show):
         reader.add_argument("--repo", metavar="path", default=".", help="the data repository (.)")
+        reader.add_argument(
+            "--no-cache", action="store_true",
+            help="evaluate every record, and leave the results of earlier commands in the git directory alone",
+        )
 
     for connecting in (plan, apply, load, check, ledger, clear):
         connecting.add_argument("--database", metavar="name", help="a database of the server (its default one)")

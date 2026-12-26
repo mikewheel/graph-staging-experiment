@@ -63,7 +63,7 @@ assert apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 
 | Where | What is compared |
 |---|---|
-| `test_invariant.py` | Every pair of commits of random histories, in both directions |
+| `test_invariant.py` | Every pair of commits of random histories, in both directions. A share of the plans is made again through a cache, and has the same text |
 | `test_demo_repository.py` | The demo history from its first commit to its last |
 | `test_load_neo4j.py` | The database after each load of a random history, with the graph of the commit |
 
@@ -86,6 +86,8 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_facts.py` | One record: the manifests that take it, its key, its relationships and its problems |
 | `test_projection.py` | From the fields of a record to properties and labels: the default, `flatten`, `ignore_fields` and `project` |
 | `test_compiler.py` | A commit as a whole: keys, references and relationships between records, and what a compiler keeps between two compiles |
+| `test_cache.py` | What a compiler finds that another one has left, and what becomes of a damaged, locked or full file |
+| `test_twice.py` | Rules that give two answers, within one compile and in a new process |
 | `test_git_objects.py` | What a repository can hold beside plain files: links, submodules, names that are not UTF-8, missing objects, and refs that lead to no commit |
 | `test_text.py` | How a message quotes a value |
 
@@ -177,7 +179,7 @@ The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branc
 
 | Module | Provides |
 |---|---|
-| `conftest.py` | The fixtures `fixture_repo`, the demo repository, and `db`, a driver for an empty database |
+| `conftest.py` | The fixtures `fixture_repo`, the demo repository, `evaluated`, the records that a compiler evaluates, and `db`, a driver for an empty database |
 | `support/fixture_repo.py` | The demo repository: `COMMITS`, `build_fixture_repo`, `MAIN_LABELS`, and `PARENT`, the commit before each one |
 | `support/repos.py` | Small repositories for one test: `mini_repo` from texts, `graph_repo` with the `GraphRules` class added, `raw_repo` for what git can hold and a dict of texts cannot say |
 | `support/commits.py` | `compiled` and `planned` for commits that a test writes down, and the random histories |

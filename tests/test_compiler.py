@@ -9,10 +9,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from graphstage import compiler as compiler_module
 from graphstage.compiler import COMPILE_VERSION, Compiler
 from graphstage.errors import MissingObjectError, RulesError, UnknownRefError
-from graphstage.facts import evaluate
 from graphstage.gitio import TreeView
 from graphstage.model import NodeRecord
 from tests.support.commits import Files, compiled, listed, with_imports, without
@@ -1001,21 +999,6 @@ def test_a_field_of_props_from_that_no_entry_has_is_unused(tmp_path):
 # --- what a compiler keeps ----------------------------------------------------
 
 
-@pytest.fixture
-def evaluated(monkeypatch):
-    """The paths of the candidates that were evaluated, in order."""
-    paths = []
-
-    def noted(rules, candidate, parent, tree):
-        paths.append(candidate.path)
-
-        return evaluate(rules, candidate, parent, tree)
-
-    monkeypatch.setattr(compiler_module, "evaluate", noted)
-
-    return paths
-
-
 def two_commits(tmp_path, before: Files, after: Files):
     repo, old, new = graph_repo(tmp_path / "data", with_imports(after), parent_files=with_imports(before))
 
@@ -1243,6 +1226,58 @@ def test_an_object_that_the_repository_lacks_ends_the_compile(tmp_path):
     """It says that the clone is damaged or partial, which no edit of a
     record would mend."""
     repo, _, head = graph_repo(tmp_path / "data", with_imports(RESERVES))
+    blob = TreeView(repo, head).entry(TAMBERLY).oid
+    (tmp_path / "data/.git/objects" / blob[:2] / blob[2:]).unlink()
+
+    with pytest.raises(MissingObjectError, match=TAMBERLY):
+        Compiler(str(tmp_path / "data")).compile(head)
+
+
+def test_references_that_wait_at_one_place_are_in_the_order_of_their_ends(
+    tmp_path,
+):
+    """A rule that goes through a set gives them in another order in each
+    process."""
+    rules = """
+class Agencies(NodeManifest):
+    label = "Agency"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return True
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+
+        for key in ("refuge-c", "refuge-a", "refuge-b"):
+            node.refer("RUNS", key, on_missing="defer")
+"""
+    found = compiled(tmp_path, {"manifests/agencies.py": rules, TAMBERLY: "id: agency-tamberly\n"})
+
+    assert [
+        edge.dst
+        for edge in found.pending
+    ] == ["refuge-a", "refuge-b", "refuge-c"]
+
+
+def test_a_rule_that_catches_the_lack_of_an_object_ends_the_compile_too(
+    tmp_path,
+):
+    """The file would count as one that no manifest takes, and the next plan
+    would delete its node."""
+    rules = """
+class Agencies(NodeManifest):
+    label = "Agency"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        try:
+            return ctx.data()["kind"] == "agency"
+        except Exception:
+            return False
+"""
+    files = {"manifests/agencies.py": rules, TAMBERLY: "id: agency-tamberly\nkind: agency\n"}
+    repo, _, head = graph_repo(tmp_path / "data", with_imports(files))
     blob = TreeView(repo, head).entry(TAMBERLY).oid
     (tmp_path / "data/.git/objects" / blob[:2] / blob[2:]).unlink()
 

@@ -662,6 +662,84 @@ def test_main_prints_to_a_text_buffer(tmp_path, data):
     assert captured.getvalue().endswith(f"\nwrote {out}\n")
 
 
+# --- the cache ----------------------------------------------------------------
+
+
+def test_a_command_finds_what_an_earlier_one_evaluated(
+    gse,
+    tmp_path,
+    evaluated,
+):
+    mini_repo(tmp_path / "data", FIRST)
+    arguments = [
+        ["plan", "--init", "--repo", "data"],
+        ["show", "refuge-quillbrook", "--repo", "data"],
+    ]
+    without_a_cache = [
+        gse(*args, "--no-cache")
+        for args in arguments
+    ]
+    assert not Path("data/.git/graphstage").exists()
+
+    gse(*arguments[0])
+    evaluated.clear()
+
+    assert [gse(*args) for args in arguments] == without_a_cache
+    assert evaluated == [] and Path("data/.git/graphstage").is_dir()
+
+
+# --- gse check --fresh --------------------------------------------------------
+
+
+@pytest.fixture
+def checked_without_a_database(monkeypatch, no_database):
+    """`gse check` finds the graph as the commit has it."""
+    from graphstage import db, load
+
+    def is_equal(driver, compiler, database, *, limit):
+        commit = compiler.compile("HEAD").commit
+
+        return load.Checked(commit, 0, (), same_rules=True, nodes=1, relationships=0, pending=0)
+
+    monkeypatch.setattr(db, "read_ledger", lambda *_: None)
+    monkeypatch.setattr(load, "check_graph", is_equal)
+
+
+@pytest.mark.parametrize(
+    ("order", "status"),
+    [("sorted", 0), ("list", 1)],
+)
+def test_check_compares_a_new_process_when_asked(
+    gse,
+    tmp_path,
+    checked_without_a_database,
+    order,
+    status,
+):
+    rules = RULES + f"""
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.set("areas", {order}(set("abcdefghij")))
+"""
+    files = {"manifests/reserves.py": rules, "agencies/tamberly.yaml": "id: agency-tamberly\n"}
+    commit = str(mini_repo(tmp_path / "data", files)[2])
+    equal = f"the graph equals {commit[:7]}: 1 node(s), 0 relationship(s)"
+    assert gse("check", "--repo", "data").out == f"{equal}\n"
+
+    printed = gse("check", "--fresh", "--repo", "data")
+    lines = printed.out.splitlines()
+    assert (printed.status, lines[0]) == (status, equal)
+
+    if order == "sorted":
+        assert lines[1:] == [f"a new process gives the same graph for {commit[:7]}"]
+    else:
+        assert lines[1] == (
+            f"the rules give two answers for {commit[:7]}, with 1 difference(s) between this process and a new one:"
+        )
+        assert lines[2].startswith("  (agency-tamberly) areas: [")
+        assert "`sorted(...)`" in lines[3]
+
+
 # --- gse show -----------------------------------------------------------------
 
 
@@ -1469,6 +1547,7 @@ def test_a_database_is_loaded_checked_and_moved_on(keep, data):
     ), "the source of a new relationship is no changed node"
     assert moved.out.count("UNCLAIMED_FILE notes") == 1
     assert keep("check", "HEAD").status == 0
+    assert keep("check", "--fresh").out.endswith(f"\na new process gives the same graph for {data.second[:7]}\n")
     assert keep("load").out == (
         f"nothing to load: the graph is at {data.second[:7]} already (an edit is loaded once it is committed)\n"
     )

@@ -110,6 +110,7 @@ The loader is the function `load_rules` in `graphstage/loader.py`. One call of i
 3. Each file runs as a new module, named after its path: `graphstage_manifests.shared` for `manifests/shared.py`.
 4. After each run, it collects the classes that the module declares. Step 8 says which these are.
 5. When every module has run, the load is over, and the compile calls `matches` for the data files.
+6. A compile that evaluates records loads the modules again and runs the rules of a share of the records with them. A rule that gives two answers, such as one that reads a clock, is the error `TWO_ANSWERS`.
 
 Python's `import` statement finds a module in the folders of its search path, and the manifest modules of a commit are in none of them. A manifest module therefore cannot import its neighbour by the neighbour's file name:
 
@@ -544,7 +545,7 @@ Manifest code can also leave a function or a class in a place that outlives the 
 - the builtins, the names that every module sees without an import, such as `len`;
 - a `sys.modules` name that leads to an object other than the module itself.
 
-For example, these two modules share `folder` through the builtins in place of a second name, and a commit with them compiles without an error in a process of its own:
+For example, these two modules share `folder` through the builtins in place of a second name, which works in the first load of a process:
 
 ```python
 # manifests/shared.py, after the definition of folder
@@ -559,10 +560,10 @@ class Things(shared_folder("Thing", "things/")):
     pass
 ```
 
-In `gse plan A B`, where B changes `folder`, the `folder` of A is still in the builtins when B loads. The loader stops the plan:
+In the second load, the `folder` of the first is still in the builtins, and the loader stops the compile. In `gse plan A B`, where B changes `folder`, B would get the `folder` of A in the same way:
 
 ```
-  x MANIFEST_LOAD_ERROR manifests/things.py: RuntimeError: a function of manifests/shared.py from another compile built the class folder.<locals>.Folder in this one, with the rules of that commit; manifest modules share code under a second name, which an `import` statement reads
+  x MANIFEST_LOAD_ERROR manifests/things.py: when it runs for the second time in one process, RuntimeError: a function of manifests/shared.py from another compile built the class folder.<locals>.Folder in this one, with the rules of that commit; manifest modules share code under a second name, which an `import` statement reads
       rule: manifests/shared.py:9
 ```
 
@@ -576,7 +577,7 @@ The loader does not check other kept code. In each row, commit B changes the lab
 
 | Kept code | `gse plan A B` |
 |---|---|
-| A class that a `class` statement built, bound to a top-level name: `Things = folder("Thing", "things/")` in a `things.py` that defines `folder` itself, where `folder` keeps its classes in a package and returns one of an earlier compile | With another manifest in `things.py`, the plan deletes the node of `things/one.yaml` and warns that no manifest takes the file. Without one, it stops with `declares neither a NodeManifest nor the GraphRules of the graph` |
+| A class that a `class` statement built, bound to a top-level name: `Things = folder("Thing", "things/")` in a `things.py` that defines `folder` itself, where `folder` keeps its classes in a package and returns one of an earlier compile | An error in the compile of A, because its second load gets the class of the first: `TWO_ANSWERS` with another manifest in `things.py`, and `declares neither a NodeManifest nor the GraphRules of the graph` without one |
 | A class that `type(...)` made from the code of packages alone, which a package hands back to the module: `type("Things", (Folder,), {"label": "Thing", "prefix": "things/"})` with a `Folder` of an installed package that defines `matches` | No state changes: the loader takes the class for the module's own, with the label of A |
 | A `class` statement on a base that a kept function made with `type(...)`: the modules of the example, where `folder` returns `type(name, (NodeManifest,), {"label": name, "matches": matches})` | No state changes: the class gets the label and `matches` of A |
 | A kept function that builds no class, or a value: `sys.modules.setdefault("shared_rules", types.SimpleNamespace(under=under))`, where `under(path)` tests a prefix | No state changes: the function runs with the code of A |

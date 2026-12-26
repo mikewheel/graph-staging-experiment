@@ -8,10 +8,9 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 
 ## Speed on large graphs
 
-With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed record: a new process evaluates every record, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-store-and-the-move-give) says what each item gives.
+With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed record when an earlier command has filled the cache: a new process reads what every record gave, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-move-gives) says what the first item gives.
 
-1. **The store** (Claude). A sqlite file in the git directory keeps what each record gave, under the signature that `graphstage/facts.py` already works out, so that the next process reads it: about 3.5 s in place of 8.3 s. The steps are in [The store](plans/scale.md#the-store). Finished when plans are equal with and without the store, and the time of `gse plan` in a new process is measured for 30,000 and 200,000 records.
-2. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.8 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
+1. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.4 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
 
 ## Declarations in place of code
 
@@ -100,7 +99,6 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
       - Cons: a misspelled key under `"defer"` never fails.
 
    Recommended: option 1, because it shows the mistake in the change that makes it.
-4. **Rules that give two answers** (Claude). A manifest that reads a clock or keeps state between calls compiles without a message, and the graph never equals its commit. Finished with the second evaluation and `gse check --fresh` of [Rules that give two answers](plans/trust.md#rules-that-give-two-answers).
 5. **Mistakes that a plan does not mention** (Claude). Finished when each has a warning or an error and a test:
    - A file moves, and `mentor: refuges/fernhollow.yaml` in another record still names the old path. The relationship is deleted without a warning.
    - A file is moved and its `id` edited in one plan. The node is replaced without the `REIDENTIFICATION` warning.
@@ -203,6 +201,8 @@ Each waits for a change in how graphstage is used.
 - 2026-12-26: A record that two manifests with an `identity` take gives a `SEVERAL_KINDS` warning, so that a `matches` that takes too much is seen.
 - 2026-12-26: A plan file ends with a digest, so that `gse apply` refuses one that was edited or cut off, and `gse plan` prints a plan of more than 1,000 ops in short, with every op under `--print-plan`.
 - 2026-12-26: `gse show refuge-quillbrook main~1..main` prints what changed in one record between two commits, with the file and the rule behind each change.
+- 2026-12-26: The commands keep what each record gave in a cache in the git directory, so `gse plan` for one changed record of 30,050 takes 3.0 s in place of 6.7 s.
+- 2026-12-26: Rules that give two answers for a record are the error `TWO_ANSWERS`, and `gse check --fresh` compares the graph of a commit with that of a new process.
 - 2026-12-26: The model of 0.3.0. Every repository declares `GraphRules`. A record is a file or a folder with a marker, with lists, dates, times, references from lists, properties on relationships and a relationship to the record above it. A graph that an earlier release loaded is cleared and loaded again.
 - 2026-12-26: One compiler for every commit, with a reader on libyaml. It lists all mistakes of a commit in one run, and random histories test that a plan and a build from nothing give the same graph.
 - 2026-12-26: Loads in batches and in several transactions, which can be finished after an interruption, leave the relationships of other programs alone, and check that each commit was stored.

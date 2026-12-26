@@ -14,18 +14,19 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
-from functools import cached_property, partial
+from functools import cached_property
 from itertools import chain
 from types import MappingProxyType
 
 import pygit2
 
+from .cache import Cache, CacheFile, Entry
 from .context import Candidate, Parent, answer
 from .errors import RulesError, UnknownRefError
-from .facts import Facts, declared_names, evaluate, signature
-from .gitio import TreeView
+from .facts import Facts, declared_names, signature, signature_after
+from .gitio import TreeView, repository_of
 from .loader import load_rules
 from .mistakes import Mistake, entries
 from .model import Edge, Key, Snapshot
@@ -36,6 +37,7 @@ from .rules import Rules
 from .sources import Found, Source, find_sources, unclaimed_warnings
 from .step import plan_between
 from .text import arrow, close_to, shown
+from .twice import Evaluator
 from .values import Value, same_value
 
 """
@@ -45,12 +47,7 @@ graph that was loaded under another one is compared whole before it is changed.
 COMPILE_VERSION = 1
 
 
-"""
-What a compile keeps. The first question that a rule asked stands under the
-signature, with a dict that holds the next question under each answer to it,
-and so on. The facts stand under the last answer.
-"""
-_Kept = dict[object, Facts | tuple[tuple[str, str], dict]]
+_Kept = dict[str, Entry]  # by signature
 
 
 @dataclass(frozen=True)
@@ -83,11 +80,18 @@ class Compiler:
     `pygit2.Repository`.
 
     It keeps the facts of the last two commits that it has compiled, so a
-    source that the next one shares with them is not evaluated again. A new
-    compiler starts without them."""
+    source that the next one shares with them is not evaluated again. With a
+    `Cache`, such as `Cache.of(repo)`, it also finds those that another
+    compiler has worked out, and leaves its own there."""
 
-    def __init__(self, repo: pygit2.Repository | str | os.PathLike):
-        self.repo = repo if isinstance(repo, pygit2.Repository) else pygit2.Repository(os.fspath(repo))
+    def __init__(
+        self,
+        repo: pygit2.Repository | str | os.PathLike,
+        *,
+        cache: Cache | None = None,
+    ):
+        self.repo = repository_of(repo)
+        self.cache = cache
         self._kept: tuple[_Kept, _Kept] = ({}, {})  # of the last commit, and of the one before it
 
     def compile(self, ref) -> Compiled:
@@ -120,39 +124,73 @@ class Compiler:
 
     def _compiled(self, tree: TreeView) -> Compiled:
         rules = load_rules(tree)
-        found = Found()
 
-        if rules is not None:
-            kept: _Kept = {}
-            found = find_sources(rules, tree, partial(self._facts_of, kept, rules, tree))
-            self._kept = (kept, self._kept[0])
+        if rules is None:
+            return _put_together(tree, None, Found())
+
+        with self.cache.open(rules.id) if self.cache else CacheFile() as cached:
+            compiling = _Compiling(Evaluator(rules, tree), (*self._kept, cached))
+            found = find_sources(rules, tree, compiling.facts_of)
+            cached.add(compiling.evaluated, compiling.kept)
+
+        self._kept = (compiling.kept, self._kept[0])
 
         return _put_together(tree, rules, found)
 
-    def _facts_of(
+
+class _Compiling:
+    """The facts of the candidates of one commit. `places` are asked for them
+    in this order: the memory of the compiler, then its cache. `kept` gets
+    those of the commit, and `evaluated` those that no place had.
+
+    What the facts depend on beside the signature are the answers to the
+    questions that the rules asked. A place therefore holds the first question
+    under the signature, each later one under the signature after the answers
+    before it, and the facts under the last."""
+
+    def __init__(
         self,
-        kept: _Kept,
-        rules: Rules,
-        tree: TreeView,
-        candidate: Candidate,
-        parent: Parent | None,
-    ) -> Facts:
-        """The facts of a candidate, evaluated or kept. `kept` gets those of
-        the commit that is compiled.
+        evaluator: Evaluator,
+        places: tuple[_Kept | CacheFile, ...],
+    ):
+        self.evaluator = evaluator
+        self.kept: _Kept = {}
+        self.evaluated: _Kept = {}
+        self.places = (self.kept, *places)
 
-        What the facts depend on beside the signature are the answers to the
-        questions that the rules asked."""
-        digest = signature(rules, candidate, parent)
-        ask = partial(answer, candidate=candidate, parent=parent, tree=tree)
-        found = None
+    def facts_of(self, candidate: Candidate, parent: Parent | None) -> Facts:
+        known = start = signature(self.evaluator.rules, candidate, parent)
+        held: _Kept = {}
 
-        for each in (kept, *self._kept):
-            found = found or _held(each, digest, ask)
+        while isinstance(found := self._held_under(known), tuple):
+            held[known] = found
+            known = signature_after(known, found, answer(found, candidate, parent, self.evaluator.tree))
 
-        found = found or evaluate(rules, candidate, parent, tree)
-        _hold(kept, digest, found)
+        if found is None:
+            found = self.evaluator.facts_of(start, candidate, parent)
+            answered = set(held.values())
+
+            for question, reply in found.asked:
+                if question not in answered:
+                    held[known] = question
+                    known = signature_after(known, question, reply)
+
+            self.evaluated.update(held)
+            self.evaluated[known] = found
+
+        self.kept.update(held)
+        self.kept[known] = found
 
         return found
+
+    def _held_under(self, known: str) -> Entry | None:
+        for place in self.places:
+            found = place.get(known)
+
+            if found is not None:
+                return found
+
+        return None
 
 
 def _held(
@@ -590,7 +628,7 @@ class _Together:
 
     def pending(self) -> tuple[PendingEdge, ...]:
         """The references that wait, of the sources without a mistake, in the
-        order of their places."""
+        order of their places, and of their ends where they share a place."""
         found = [
             PendingEdge(
                 *edge,
@@ -607,7 +645,7 @@ class _Together:
             if edge[2 if missing == "src" else 0] in self.nodes
         ]
 
-        return tuple(sorted(found, key=lambda each: each.places[0]))
+        return tuple(sorted(found, key=lambda each: (each.places[0], each.src, each.type, each.dst)))
 
 
 def _where(source: Source, statement: Statement) -> str:

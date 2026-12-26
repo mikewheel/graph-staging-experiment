@@ -51,7 +51,7 @@ CODES = frozenset(
     RULE_ERROR BAD_VALUE BAD_REFERENCE PROPERTY_CONFLICT EDGE_CONFLICT RESERVED_NAME
     UNLISTED_TYPE UNLISTED_LABEL NEEDS_PARENT NO_RULE_FOR_PARENT DANGLING_REF BLOCKED_DELETE
     REIDENTIFICATION_UNSUPPORTED UNCLAIMED_FILE SEVERAL_KINDS REIDENTIFICATION PARENT_CHANGED
-    MIXED_TYPES
+    MIXED_TYPES TWO_ANSWERS
     """.split()
 )
 
@@ -417,7 +417,7 @@ def _checked_place(at: object) -> str:
     if not isinstance(at, str) or not at:
         raise ValueError(f'at must be a place of the record, such as "managers[0]", got {shown(at)}')
 
-    return at
+    return str.__str__(at)
 
 
 def _line_of_the_rule() -> str:

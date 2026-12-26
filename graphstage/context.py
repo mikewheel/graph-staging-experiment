@@ -82,14 +82,16 @@ class Reading:
 
     `refused` says why a file cannot be read, by its name, and `needed` is set
     when a rule asked for such a file. `missing` is the error for an object
-    that the repository lacks. A rule can catch it, and what the rule gives
-    then is no answer about the commit."""
+    that git did not give. A rule can catch it, and what the rule gives then
+    is no answer about the commit. `contents` holds the fields of each file
+    that was read, by its name. Two readings of one candidate can share it."""
 
     def __init__(
         self,
         candidate: Candidate,
         parent: Parent | None,
         tree: TreeView,
+        contents: dict[str, dict] | None = None,
     ):
         self.candidate = candidate
         self.parent = parent
@@ -98,8 +100,8 @@ class Reading:
         self.reads = Reads()
         self.refused: dict[str, str] = {}
         self.needed = False
-        self.missing: MissingObjectError | None = None
-        self._contents: dict[str, dict] = {}
+        self.missing: Exception | None = None
+        self._contents = {} if contents is None else contents
         self._documents: dict[tuple, SourceDocument] = {}
 
     def ask(self, asks: str, path: str = "") -> object:
@@ -130,7 +132,7 @@ class Reading:
     def _noting_what_is_missing(self) -> Iterator[None]:
         try:
             yield
-        except MissingObjectError as exc:
+        except (MissingObjectError, OSError) as exc:
             self.missing = exc
 
             raise

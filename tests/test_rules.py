@@ -31,7 +31,6 @@ from graphstage.manifest import (
     NodeManifest,
     ParentEdge,
     Part,
-    PathIdentity,
     any_of,
     canon,
     property_problem,

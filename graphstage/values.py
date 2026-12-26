@@ -1,5 +1,5 @@
 """Property values: which Python values the graph can hold, and how they are
-compared, written as JSON and read back from the database.
+compared, printed, written as JSON and read back from the database.
 
 | Python | Neo4j |
 |---|---|
@@ -13,12 +13,14 @@ compared, written as JSON and read back from the database.
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from os.path import commonprefix
 
-from .text import is_unicode, shown
+from .text import LONGEST, cut, is_unicode, shown, visible
 
 Scalar = str | bool | int | float | date | datetime | time
 Value = Scalar | list[Scalar]
@@ -221,6 +223,44 @@ def same_props(a: Mapping[str, object], b: Mapping[str, object]) -> bool:
         same_value(a[name], b[name])
         for name in a
     )
+
+
+# --- printed ------------------------------------------------------------------
+
+
+def written(value: object) -> str:
+    """A property value on one line, cut to a readable length. Text stands in
+    quotes, so that `"12"`, `12` and `12.0` look different."""
+    return cut(_written(value))
+
+
+def written_apart(one: object, other: object) -> tuple[str, str]:
+    """Two values that differ, as `written` gives them, with "nothing" for
+    None. Two long ones that begin alike start shortly before their first
+    difference."""
+    texts = _written(one), _written(other)
+    same = len(commonprefix(texts))
+
+    if same > LONGEST // 2 and max(map(len, texts)) > LONGEST:
+        texts = tuple(
+            f"...{text[same - LONGEST // 4:]}"
+            for text in texts
+        )
+
+    return cut(texts[0]), cut(texts[1])
+
+
+def _written(value: object) -> str:
+    if value is None:
+        return "nothing"
+
+    if isinstance(value, list):
+        return f"[{', '.join(map(_written, value))}]"
+
+    if isinstance(value, (str, bool)):
+        return visible(json.dumps(value, ensure_ascii=False))
+
+    return value.isoformat() if hasattr(value, "isoformat") else visible(repr(value))
 
 
 # --- JSON ---------------------------------------------------------------------

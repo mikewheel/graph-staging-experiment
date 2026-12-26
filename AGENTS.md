@@ -438,7 +438,7 @@ class Tracks(Record):
 ```
 
 - `super().project(ctx, node)` gives the fields as before. `node.refer("CALLS_AT", key, props={"position": 1})` gives a relationship, and `node.problem("...")` reports a mistake in the record.
-- A rule gives the same answer for the same commit on every machine and every day. It uses no clock, network, random number or file of its own, and keeps nothing between two calls.
+- A rule gives the same answer for the same commit on every machine and every day. It uses no clock, network, random number or file of its own, and keeps nothing between two calls. Put a set in order before you use it: `sorted(names)`. A rule that gives two answers is the error `TWO_ANSWERS`, or a line of `gse check --fresh`.
 
 ### Several modules
 
@@ -693,7 +693,7 @@ A command that failed or was interrupted can be run again. To start over, `gse c
 | Check | How |
 |---|---|
 | Everything is committed | `git status --short` prints nothing |
-| The database equals the last commit | `.venv/bin/gse check HEAD` exits with 0 |
+| The database equals the last commit, and the rules give it one graph | `.venv/bin/gse check HEAD --fresh` exits with 0 |
 | Every data file is a record or left out on purpose, every rule applies, and no reference is open | The last plan has no `UNCLAIMED_FILE`, no `Unused` and `0 pending`, or you can name the reason for each |
 
 Report the commit id, the number of nodes and relationships, what is pending, and every record, field or reference of the source that you left out or changed.

@@ -17,6 +17,7 @@ the Neo4j driver of `pip install "graphstage[apply]"`.
 
 from __future__ import annotations
 
+from .cache import Cache
 from .compiler import Compiled, Compiler, Source
 from .errors import (
     ApplyError,
@@ -72,7 +73,7 @@ from .reader import read_document
 __version__ = "0.3.0"
 
 __all__ = [
-    "AddLabel", "ApplyError", "ApplyInterrupted", "CompileError", "CompileWarning", "Compiled",
+    "AddLabel", "ApplyError", "ApplyInterrupted", "Cache", "CompileError", "CompileWarning", "Compiled",
     "Compiler", "CreateEdge", "CreateNode", "DeleteEdge", "DeleteNode", "DocumentError",
     "EdgeRule", "FieldIdentity", "File", "Folder", "ForeignRelationships", "GraphRules",
     "GraphStageError", "Ignored", "Label", "LedgerError", "LoadRefused", "MissingObjectError",
