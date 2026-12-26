@@ -8,7 +8,7 @@
 | [Pending references](#pending-references) | Mark those that a plan opens, and let a job fail on them | S |
 | [Changing a key](#changing-a-key) | An op that renames a node in place, switched on for each manifest | M to L |
 | [A schema of the graph](#a-schema-of-the-graph) | The ends of each relationship type | S |
-| [Smaller gaps](#smaller-gaps) | Four fixes | S each |
+| [Smaller gaps](#smaller-gaps) | Two cases that `on_delete = "block"` lets through | S each |
 
 ## Declarations in place of code
 
@@ -318,7 +318,5 @@ A. A repository that needs B can check its files with a schema tool before the c
 
 | Gap | Today | Change |
 |---|---|---|
-| A moved file and path references | `mentor: refuges/fernhollow.yaml` gives a relationship while the file is there. After a move of that file the relationship is deleted, and the plan has no warning | A warning for a text that ends like a data file and names none |
-| A type from the name of a field | A path reference in the field `größe` has the type `GR_E` | An error that asks for an `EdgeRule`, as for a name without any such letter |
 | A record that keeps its key and loses a label | A file moves from `refuges/` to `reserves/`. A reference with `target=Label("Refuge")` and `on_missing="defer"` becomes pending, and `on_delete="block"` does not hold it | Decide whether `"block"` also guards a label that a reference needs |
 | A delete that `"block"` lets through | A referring record moves to another path and takes the key of a second record, which takes the first key. The reference becomes pending and the target is deleted. Without the move the plan is refused | Follow a referring record through its reference as well as through its key and path |

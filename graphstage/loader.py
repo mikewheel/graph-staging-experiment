@@ -7,13 +7,13 @@ its own, in the order of the paths, and collects the `GraphRules` class and the
 classes declare. `load_rules` reports every problem of every module in one run.
 
 A manifest may import the standard library, graphstage and installed packages.
-An `import` statement that is relative, or that reads a module from the
-repository's working directory, is refused.
+An import that is relative, or that reads a module from the repository's
+working directory, is refused, by an `import` statement and by
+`importlib.import_module` alike.
 
 Manifest modules share code through a second name that one of them gives itself
 in `sys.modules`. The name serves one call of `load_rules`, which removes it
-when it ends, and an `import` statement refuses the manifest module of another
-call.
+when it ends, and an import refuses the manifest module of another call.
 
 Manifest code runs with the privileges of the process that compiles, and
 without a sandbox, so compile only repositories whose manifests you trust.
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib
 import inspect
 import os
 import re
@@ -33,7 +34,8 @@ import types
 from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
-from functools import cache, cached_property, lru_cache
+from functools import cache, cached_property, lru_cache, partial
+from importlib.util import resolve_name
 from itertools import count
 from operator import attrgetter
 from pathlib import Path
@@ -123,11 +125,15 @@ def load_rules(tree: TreeView) -> Rules | None:
 
 def _id_of(loading: _Loading) -> str:
     """The id of the rules, from the packages that the modules name in an
-    `import` statement and those that they got in another way."""
+    `import` statement, read with `importlib` or got in another way."""
     packages: set[str] = set()
 
     for run in loading.runs.values():
         packages.update(run.packages, held_packages(run.namespace))
+        packages.update(
+            name.partition(".")[0]
+            for name, _ in run.imports
+        )
 
     return rules_id(loading.tree.entry(MANIFESTS).oid, packages, loading.is_in_the_checkout)
 
@@ -251,17 +257,18 @@ class _ModuleRun:
             except RAISED_BY_RULES:
                 continue  # The statement stopped here too, and bound no later name.
 
-        # A module that `importlib` gave is in the namespace only.
+        # A module that `sys.modules` or `importlib.util` gave is in the namespace only.
         loaded = set(map(id, list(sys.modules.values())))
         imported.extend(
             value
             for value in self.namespace.values()
-            if id(value) in loaded and value is not self.module
+            if id(value) in loaded
         )
         found = set(map(id, imported))
 
         for value in imported:
-            found.update(map(id, list(namespace_of(value).values())))
+            if value is not self.module:  # A module can import itself, to name classes in a loop.
+                found.update(map(id, list(namespace_of(value).values())))
 
         return found
 
@@ -473,6 +480,7 @@ def _run_module(
 
     try:
         exec(code, module.__dict__)  # noqa: S102 — a manifest is code
+        _refuse_held_modules(module, loading)
     except BaseException:
         """
         A later module that imports from this one would find the half of it
@@ -572,7 +580,10 @@ def _recorded_build_class(run: _ModuleRun) -> Callable:
 
 
 def _checked_import(run: _ModuleRun, loading: _Loading) -> Callable:
-    """An `__import__` that notes each import in `run.imports`, and refuses:
+    """An `__import__` that notes each import in `run.imports`.
+
+    A manifest module that calls `importlib.import_module` gets here too.
+    Refused are:
 
     - a relative import;
     - a module that Python found in the repository's working directory. Python
@@ -609,15 +620,43 @@ def _checked_import(run: _ModuleRun, loading: _Loading) -> Callable:
             raise
 
         fromlist = tuple(fromlist or ())
-        run.imports[name, fromlist] = module
         _refuse_other_loads(module, name, fromlist, run.name.load)
 
         if loading.checkout is not None:
             _refuse_the_checkout(module, name, fromlist, loading.checkout, advice)
 
-        return module
+        run.imports[name, fromlist] = module
+
+        return checked_importlib if module is importlib else module
+
+    checked_importlib = _checked_importlib(import_)
 
     return import_
+
+
+def _checked_importlib(import_: Callable) -> types.ModuleType:
+    """What a manifest module gets for `importlib`: its `import_module` and its
+    `__import__` go the way of an `import` statement, and everything else is
+    Python's own."""
+
+    def import_module(name, package=None):
+        # Without a `fromlist` the import of json.tool returns json.
+        return import_(resolve_name(name, package), fromlist=("__name__",))
+
+    module = types.ModuleType("importlib", importlib.__doc__)
+    module.import_module = import_module
+    module.__import__ = import_
+    module.__getattr__ = partial(getattr, importlib)
+
+    return module
+
+
+def _refuse_held_modules(module: types.ModuleType, loading: _Loading) -> None:
+    """Raise when a manifest module holds one that was read from the working
+    directory without an import, as `importlib.util` can."""
+    if loading.checkout is not None:
+        for name, value in list(vars(module).items()):
+            _refuse_the_checkout(value, name, (), loading.checkout, "")
 
 
 def _names_in(name: str, fromlist) -> list[str]:
@@ -722,7 +761,8 @@ def _place_in_the_checkout(
 ) -> str | None:
     """Where under `checkout` the module was read from, as a path relative
     to it, or None for a module from anywhere else."""
-    places = [getattr(module, "__file__", None), *(getattr(module, "__path__", None) or ())]
+    held = namespace_of(module)
+    places = [held.get("__file__"), *(held.get("__path__") or ())]
 
     for place in places:
         found = _under_the_checkout(place, checkout) if isinstance(place, str) else None

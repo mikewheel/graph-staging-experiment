@@ -54,7 +54,7 @@ def _paths(source: Source) -> set[str]:
 def describe(compiled: Compiled, source: Source) -> str:
     """The node that a source became: its key, its labels, each property with
     the place that it comes from, its relationships in both directions, the
-    references that wait for their node, and the errors."""
+    references that wait for their node, the warnings and the errors."""
     facts = source.facts
     given = _given(compiled, source)
     head = {
@@ -84,10 +84,11 @@ def describe(compiled: Compiled, source: Source) -> str:
             text
             for text, _ in given["waiting for a node"].values()
         ]),
+        *_section("warnings", map(describe_entry, _those_of(compiled.warnings, source))),
         *_section("errors", map(
             describe_entry,
             # An entry holds the first places of a mistake alone.
-            _errors_of(compiled.errors, source) or entries(CompileError, mistakes_of(source)),
+            _those_of(compiled.errors, source) or entries(CompileError, mistakes_of(source)),
         )),
     ])
 
@@ -119,11 +120,12 @@ def _aligned(rows: Iterable[tuple[str, str]]) -> list[str]:
     ]
 
 
-def _errors_of(
-    errors: Iterable[CompileError],
+def _those_of(
+    found: Iterable[CompileError | CompileWarning],
     *sources: Source,
-) -> list[CompileError]:
-    """The errors at a file of these sources, or about the node of one."""
+) -> list[CompileError | CompileWarning]:
+    """The errors or the warnings at a file of these sources, or about the
+    node of one."""
     paths = {
         printable(path)
         for source in sources
@@ -136,9 +138,9 @@ def _errors_of(
     }
 
     return [
-        error
-        for error in errors
-        if error.key in keys or not paths.isdisjoint(dict(error.places))
+        entry
+        for entry in found
+        if entry.key in keys or not paths.isdisjoint(dict(entry.places))
     ]
 
 
@@ -310,9 +312,10 @@ def compare(
             found.setdefault(key, (source, became) if side is before else (became, source))
 
     for key, (was, now) in found.items():
+        sources = [*filter(None, (was, now))]
         errors = [
             f"in {(before if error.side == 'from' else after).name}: {describe_entry(error)}"
-            for error in _errors_of(plan.errors, *filter(None, (was, now)))
+            for error in _those_of(plan.errors, *sources)
         ]
         others = len(plan.errors) - len(errors)
 
@@ -322,6 +325,7 @@ def compare(
         texts.append("\n".join([
             f"{visible(key)}, {before.name} -> {after.name}",
             *_compared(before, after, key, was, now, ops),
+            *_section("warnings", map(describe_entry, _those_of(plan.warnings, *sources))),
             *_section("errors", errors),
         ]))
 

@@ -3,7 +3,6 @@
 | Feature | Recommended | Size |
 |---|---|---|
 | [Manifest code](#manifest-code) | A time limit for a compile that nobody watches, and the rules of a reviewed commit for a branch that nobody read | M, S |
-| [Imports from the working directory](#imports-from-the-working-directory) | Look at what a module loaded, besides its `import` statements | S |
 
 ## Manifest code
 
@@ -53,14 +52,3 @@ A, then C and B when a job compiles branches that nobody has read. E for a repos
 2. `__main__.py`: `--rules-from` on `gse plan`, and the refusal in `gse apply`.
 3. A module that compiles in a child and returns the plan as text. `gse plan --timeout`.
 4. Tests: a branch with an edited manifest gives the graph of the reviewed rules, and a loop without an end becomes an error.
-
-
-## Imports from the working directory
-
-### Today
-
-A manifest cannot `import helper` from the folder where `gse` runs, because that file is no part of the commit. `importlib.import_module("helper")` loads it all the same.
-
-### Recommended
-
-After each module the loader looks at the modules that are new in `sys.modules`, and refuses the manifest when one lies in the working directory. Size S.

@@ -1165,6 +1165,7 @@ def test_the_id_follows_the_manifests_and_no_data_file(tmp_path):
         ("import reserve_words", "reserve_words.py", True),
         ("from reserve_kit.walks import SIZE", "reserve_kit/walks.py", True),
         ("import importlib\n\nkit = importlib.import_module('reserve_kit')", "reserve_kit/walks.py", True),
+        ("import importlib\n\nSIZE = importlib.import_module('reserve_kit.walks').SIZE", "reserve_kit/walks.py", True),
     ],
 )
 def test_the_id_follows_the_files_of_the_packages_that_a_manifest_imports(
@@ -1205,9 +1206,10 @@ def test_the_id_follows_a_package_that_only_a_method_imports(
     [
         "if False:\n    import helpers",
         "try:\n    import helpers\nexcept ImportError:\n    helpers = None",
+        "import importlib\n\ntry:\n    importlib.import_module('helpers')\nexcept ImportError:\n    pass",
         "sys.modules['helpers.rules'] = sys.modules[__name__]\nfrom helpers.rules import sys",
     ],
-    ids=["an import that never runs", "a refused import", "a second name with a dot"],
+    ids=["an import that never runs", "a refused import", "one of importlib", "a second name with a dot"],
 )
 def test_the_id_follows_no_file_of_the_working_directory(
     tmp_path,

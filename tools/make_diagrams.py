@@ -1848,7 +1848,7 @@ def shared_code_names_option_4() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "A few days in the loader, and importlib.import_module stops finding the module "
+                "A few days in the loader, and a read of sys.modules stops finding the module "
                 "once it has run",
                 EDGE_ORANGE,
             ),

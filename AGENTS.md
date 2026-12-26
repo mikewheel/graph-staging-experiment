@@ -225,7 +225,7 @@ wrote plan.json
 | Exit status | 0. With 2, the plan lists errors, each with its file and place |
 | `New names` | Only names that you meant. A misspelled field shows here as a property of few nodes |
 | `Unused` | Absent. See [Unused rules](#unused-rules) |
-| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too. See [Unclaimed files](#unclaimed-files) for the most common one |
+| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one. See [Unclaimed files](#unclaimed-files) for the most common one |
 | `pending` in the summary | 0, or the references that a later commit resolves |
 
 Correct the files, commit and plan again until this holds. One plan lists the mistakes of all records, once every module under `manifests/` loads.
@@ -303,7 +303,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 - A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same key and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. It is gone without a message once no record lies at the path, so write the rule of the table for a relationship that has to be there.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
 
 The classes in the examples below take the place of the class with the same name in `manifests/graph.py`, or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
@@ -587,7 +587,7 @@ Then load it:
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more |
+| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning when the file stays at its path. Change the references to the old key in the same commit |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
 | An edited rule | Applies to every record of the commit |
@@ -612,7 +612,7 @@ graphstage adds names of its own to those of the rules, and they are not to be c
 
 ## When things go wrong
 
-`gse show <key or path>` is the first thing to run for a record that looks wrong. It prints the key, the labels, where each property comes from, the relationships in both directions and the errors.
+`gse show <key or path>` is the first thing to run for a record that looks wrong. It prints the key, the labels, where each property comes from, the relationships in both directions, the warnings and the errors.
 
 For a record that a plan changes in a way you did not expect, `gse show <key or path> <from>..<to>` with the two commits of the plan prints each change, and the file and the rule that it comes from.
 

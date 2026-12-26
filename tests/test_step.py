@@ -7,6 +7,7 @@ from datetime import date
 
 import pytest
 
+from graphstage import mistakes
 from graphstage.compiler import Compiler
 from graphstage.ops import (
     AddLabel,
@@ -450,6 +451,127 @@ def test_a_reference_by_path_follows_the_new_key_when_the_policy_allows_it(
         CreateEdge(NOTE, "AGENCY", "agency-lands", {}),
         DeleteEdge(NOTE, "AGENCY", "agency-tamberly"),
     ]
+
+
+# --- paths that led to a record -----------------------------------------------
+
+BY_PATH = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: f"agency: {TAMBERLY}\n"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [RESERVES[TAMBERLY], f"{RESERVES[TAMBERLY]}founded: 1974-04-01\n"],
+    ids=["moved", "moved and edited"],
+)
+def test_a_path_whose_record_moved_away_is_a_warning_with_the_new_path(
+    tmp_path,
+    text,
+):
+    plan = planned(tmp_path, BY_PATH, without(BY_PATH, TAMBERLY) | {"agencies/lands.yaml": text})
+
+    [warning] = plan.warnings
+    assert listed([warning]) == [
+        f"BROKEN_PATH {NOTE}: agency: no record has the path {TAMBERLY} any more, so this field gives no "
+        "relationship; the record that had it is at agencies/lands.yaml"
+    ]
+    assert (warning.key, warning.places) == (NOTE, ((NOTE, "agency"),))
+    assert DeleteEdge(NOTE, "AGENCY", "agency-tamberly") in plan.ops
+
+
+def test_a_path_whose_record_is_gone_is_a_warning_where_the_policy_allows_the_delete(
+    tmp_path,
+):
+    """Under `"block"` the same place has a BLOCKED_DELETE, and no warning
+    beside it."""
+    after = without(BY_PATH, TAMBERLY)
+    blocked = planned(tmp_path, BY_PATH, after)
+    allowed = planned(tmp_path, BY_PATH | {"manifests/agencies.py": BY_CASCADE}, after)
+
+    assert codes(blocked) == [("BLOCKED_DELETE", NOTE)]
+    assert codes(allowed) == [("BROKEN_PATH", NOTE)]
+    assert allowed.warnings[0].detail.endswith("the record agency-tamberly is gone")
+
+
+def test_a_path_in_error_has_no_warning_beside_it_however_many_records_hold_it(
+    tmp_path,
+    monkeypatch,
+):
+    """An entry holds the first places alone."""
+    monkeypatch.setattr(mistakes, "MOST_PLACES", 1)
+    before = BY_PATH | {"notes/ferns.yaml": BY_PATH[NOTE]}
+    plan = planned(tmp_path, before, without(before, TAMBERLY))
+
+    assert codes(plan) == [("BLOCKED_DELETE", "notes/ferns.yaml")]
+    assert plan.errors[0].count == 2
+
+
+def test_the_path_of_a_part_that_is_gone_leads_to_the_record_that_had_it(
+    tmp_path,
+):
+    contact = "refuges/quillbrook/contact.yaml"
+    rules = REFUGES.replace('Folder("refuge.yaml")', 'Folder("refuge.yaml", Part("contact.yaml", optional=True))')
+    before = BY_PATH | {"manifests/refuges.py": rules, contact: "phone: '555'\n", NOTE: f"contact: {contact}\n"}
+
+    [warning] = planned(tmp_path, before, without(before, contact)).warnings
+    assert warning.detail.endswith(f"the record that had it is at {QUILLBROOK}")
+
+
+def test_a_new_record_with_a_path_that_another_one_left_is_a_warning(tmp_path):
+    """Two branches can do that, and neither of them alone has the
+    mistake."""
+    before = without(BY_PATH, NOTE)
+    after = without(BY_PATH, TAMBERLY) | {"agencies/lands.yaml": RESERVES[TAMBERLY]}
+
+    assert codes(planned(tmp_path, before, after)) == [("BROKEN_PATH", NOTE)]
+
+
+def test_paths_into_a_renamed_folder_are_one_warning(tmp_path):
+    notes = {
+        f"notes/{name}.yaml": f"agency: agencies/{name}.yaml\n"
+        for name in ("tamberly", "fern")
+    }
+    before = without(BY_PATH, NOTE) | notes
+    rules = AGENCIES.replace('"agencies/"', '("agencies/", "offices/")')
+    after = {
+        path.replace("agencies/", "offices/"): text
+        for path, text in before.items()
+    }
+    plan = planned(
+        tmp_path,
+        before | {"manifests/agencies.py": rules},
+        after | {"manifests/agencies.py": rules},
+    )
+
+    assert [
+        (warning.code, warning.count, warning.places)
+        for warning in plan.warnings
+    ] == [
+        ("BROKEN_PATH", 2, (("notes/fern.yaml", "agency"), ("notes/tamberly.yaml", "agency")))
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"agencies/lands.yaml": f"{RESERVES[TAMBERLY]}formerly: {TAMBERLY}\n", NOTE: "text: Dry\n"},
+        {"agencies/lands.yaml": RESERVES[TAMBERLY], NOTE: "agency: agencies/lands.yaml\n"},
+    ],
+    ids=["a record that keeps its own old path", "the new path"],
+)
+def test_a_move_that_breaks_no_path_has_no_warning(tmp_path, change):
+    plan = planned(tmp_path, BY_PATH, without(BY_PATH, TAMBERLY) | change)
+
+    assert not plan.warnings and not plan.errors
+
+
+def test_where_a_record_moved_says_more_than_a_path_that_is_close(tmp_path):
+    """The commit alone has a warning at this place too, about the file with
+    the close name."""
+    close = {"agencies/tamberley.yaml": "id: agency-other\ncode: a-3\n", "agencies/lands.yaml": RESERVES[TAMBERLY]}
+    plan = planned(tmp_path, BY_PATH, without(BY_PATH, TAMBERLY) | close)
+
+    [warning] = plan.warnings
+    assert warning.detail.endswith("the record that had it is at agencies/lands.yaml")
 
 
 @pytest.mark.parametrize(

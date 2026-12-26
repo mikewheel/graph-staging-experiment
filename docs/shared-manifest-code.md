@@ -280,7 +280,7 @@ Three forms of commit B would give a wrong plan without an error:
 The loader does two things:
 
 1. When `load_rules` returns or raises, it removes from `sys.modules` every name that leads to one of the modules that the load ran. It finds those names by comparing each entry of the table with the modules it holds.
-2. Each manifest module runs with the loader's own `__import__`, the function that every `import` statement calls. It refuses an import that leads to a manifest module of another compile, which another thread that loads at the same time can have put under the name. It recognises such a module by its `__name__`, such as `graphstage_manifests.shared`, which is a `str` subclass that also holds the number of its load.
+2. Each manifest module runs with the loader's own `__import__`, the function that every `import` statement calls and that `importlib.import_module` leads to in a manifest. It refuses an import that leads to a manifest module of another compile, which another thread that loads at the same time can have put under the name. It recognises such a module by its `__name__`, such as `graphstage_manifests.shared`, which is a `str` subclass that also holds the number of its load.
 
 The moments of the pair that change:
 
@@ -581,7 +581,7 @@ The loader does not check other kept code. In each row, commit B changes the lab
 | A class that `type(...)` made from the code of packages alone, which a package hands back to the module: `type("Things", (Folder,), {"label": "Thing", "prefix": "things/"})` with a `Folder` of an installed package that defines `matches` | No state changes: the loader takes the class for the module's own, with the label of A |
 | A `class` statement on a base that a kept function made with `type(...)`: the modules of the example, where `folder` returns `type(name, (NodeManifest,), {"label": name, "matches": matches})` | No state changes: the class gets the label and `matches` of A |
 | A kept function that builds no class, or a value: `sys.modules.setdefault("shared_rules", types.SimpleNamespace(under=under))`, where `under(path)` tests a prefix | No state changes: the function runs with the code of A |
-| A module read with `importlib.import_module("shared_rules")` or from `sys.modules["shared_rules"]` | Right in one thread, where it is the module of the running load. In threads, a function that builds no class can run with another commit's code |
+| A module read from `sys.modules["shared_rules"]` | Right in one thread, where it is the module of the running load. In threads, a function that builds no class can run with another commit's code |
 
 A loop at the top level of a module, such as `for kind in Rules.__subclasses__():` over a class `Rules` of a package, can leave a top-level name on a class of an earlier compile: `__subclasses__()` lists the classes of earlier compiles until Python's garbage collector frees them, and `kind` stays on the last class listed. The name then counts as any other top-level name for a kept class. A loop inside a function leaves no top-level name.
 
@@ -604,7 +604,7 @@ The `import` of the name can take these forms:
 |---|---|
 | `from shared_rules import folder`, or `from shared_rules import *` | Works |
 | A name with a dot, `sys.modules["shared.rules"] = sys.modules[__name__]`, read with `from shared.rules import folder` | Works |
-| `importlib.import_module("shared_rules")` at the top of the module | Works. The loader's check of `import` statements does not see it |
+| `importlib.import_module("shared_rules")` at the top of the module | Works, under the same checks as an `import` statement |
 | `import shared.rules` | `ModuleNotFoundError: No module named 'shared'`: `import shared.rules` binds the name `shared`, so Python imports `shared` as well |
 | A name that another module has, such as `json` | Works during the load. When the load ends, the loader removes the name: an `import json` inside `matches` then fails, and code outside the manifests imports the real `json` again |
 
@@ -673,7 +673,7 @@ After each module's run, the loader moves the module's second names out of `sys.
 - **Costs**:
   - It takes a few days in the most intricate module of the package.
   - A sharing module writes its name into `sys.modules`, and the loader can move the name only once the module's run has ended. Two threads can take each other's name in that window, unless the loader runs one manifest module at a time.
-  - `importlib.import_module("shared_rules")` and a read of `sys.modules` stop finding the module once it has run.
+  - A read of `sys.modules["shared_rules"]` stops finding the module once it has run.
   - A name with a dot, such as `shared.rules`, and a name that another module has, such as `json`, need a rule each.
 - **Size**: M.
 

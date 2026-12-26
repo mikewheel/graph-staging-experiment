@@ -63,6 +63,7 @@ def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(
         "PARENT_CHANGED",
         "MIXED_TYPES",
         "UNCLAIMED_FILE",
+        "BROKEN_PATH",
         "BLOCKED_DELETE",
         "REIDENTIFICATION_UNSUPPORTED",
         "DANGLING_REF",
