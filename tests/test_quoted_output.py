@@ -2,8 +2,8 @@
 
 Each `$` line of a code block is run, and the lines under it are compared with
 what it prints: those of the tutorial in the demo repository, and those of the
-README in a repository of the files that the README gives. Every `gse` command
-and every `just` recipe that a guide names has to exist.
+README and the reference in a repository of the files that the page gives.
+Every `gse` command and every `just` recipe that a guide names has to exist.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from tests.support.repos import mini_repo
 
 pytestmark = pytest.mark.compiler
 
-README, TUTORIAL = "README.md", "docs/tutorial.md"
+README, TUTORIAL, REFERENCE = "README.md", "docs/tutorial.md", "SPEC.md"
 GUIDES = [README, "AGENTS.md", TUTORIAL, "docs/glossary.md"]
 
 
@@ -149,6 +149,52 @@ def test_the_example_of_the_readme_gives_the_graph_and_the_plan_that_it_shows(
     assert edited != files
     assert written_graph(Compiler(repo).compile(first)) == graph.splitlines()
     assert masked(replay(plan, tmp_path / "graph", tmp_path)) == masked(plan.text)
+
+
+# --- the reference ------------------------------------------------------------
+
+REGIONS = {
+    "manifests/regions.py": """\
+from graphstage import FieldIdentity, GraphRules, NodeManifest
+
+
+class Graph(GraphRules):
+    pass
+
+
+class Regions(NodeManifest):
+    label = "Region"
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("regions/")
+""",
+    "regions/harbor.yaml": "id: region-harbor\n",
+    "regions/lakes.yaml": "id: region-lakes\n",
+}
+
+
+def test_the_reference_quotes_what_show_prints_for_two_commits(tmp_path):
+    blocks = blocks_of(REFERENCE)
+    files = files_of(
+        block
+        for block in blocks
+        if block.section == "1. The graph"
+    )
+    change, session = (
+        block
+        for block in blocks
+        if block.section == "A record in two commits"
+    )
+    old, new = (
+        "".join(re.findall(f"^[ {mark}](.*\n)", change.text, flags=re.M))
+        for mark in "-+"
+    )
+    path = "agencies/tamberly.yaml"
+    mini_repo(tmp_path / "graph", REGIONS | files | {path: new}, parent_files=REGIONS | files)
+
+    assert old == files[path]
+    assert masked(replay(session, tmp_path / "graph", tmp_path)) == masked(session.text)
 
 
 def test_the_glossary_counts_the_commits_of_the_demo_repository():

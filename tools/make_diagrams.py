@@ -752,7 +752,7 @@ def pipeline() -> Diagram:
             "gse check",
             "staged.py reads the graph, and load.py compares it with the commit in the ledger.",
         ),
-        ("file-text", "gse show", "compiler.py compiles one commit, and show.py describes one record of it."),
+        ("file-text", "gse show", "compiler.py compiles one commit or two, and show.py describes one record."),
     )
 
     for index, (icon, command, content) in enumerate(notes):

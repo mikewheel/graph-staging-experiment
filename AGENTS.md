@@ -14,7 +14,7 @@ Instructions for a coding agent that is asked to build or update a knowledge gra
 | `gse plan` | Prints the changes between two commits for a review, and writes them to `plan.json`. Needs no database | 0, or 2 when the plan holds errors |
 | `gse load` | Brings the database to a commit from wherever it is | 0, 2 for a failure, 3 when a guard refuses |
 | `gse check` | Compares the database with the commit that it is at | 0 when they are equal, 1 when they differ, 2 when they cannot be compared |
-| `gse show <key or path>` | Prints what became of one record | 0, or 2 when no record has the key or path |
+| `gse show <key or path>` | Prints what became of one record, and with `<from>..<to>` after it what changed in the record between two commits | 0, or 2 when no record has the key or path |
 
 The commands read commits, so an edit counts once it is committed.
 
@@ -613,6 +613,8 @@ graphstage adds names of its own to those of the rules, and they are not to be c
 ## When things go wrong
 
 `gse show <key or path>` is the first thing to run for a record that looks wrong. It prints the key, the labels, where each property comes from, the relationships in both directions and the errors.
+
+For a record that a plan changes in a way you did not expect, `gse show <key or path> <from>..<to>` with the two commits of the plan prints each change, and the file and the rule that it comes from.
 
 ### Unclaimed files
 

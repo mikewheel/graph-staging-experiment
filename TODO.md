@@ -110,7 +110,6 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
       - Cons: the container of the server must not read the same file. Each `.env` that exists has to be edited.
 
    Recommended: option 2, because a change costs the least while few programs set these names.
-8. **What a commit did to one record** (Claude). `gse show` prints a record at one commit. Finished when `gse show refuge-quillbrook main~1..main` prints what changed, with the field or the rule behind each change.
 
 ## Loading into Neo4j
 
@@ -188,6 +187,7 @@ Each waits for a change in how graphstage is used.
 ## Done recently
 
 - 2026-12-26: A plan file ends with a digest, so that `gse apply` refuses one that was edited or cut off, and `gse plan` prints a plan of more than 1,000 ops in short, with every op under `--print-plan`.
+- 2026-12-26: `gse show refuge-quillbrook main~1..main` prints what changed in one record between two commits, with the file and the rule behind each change.
 - 2026-12-26: The model of 0.3.0. Every repository declares `GraphRules`. A record is a file or a folder with a marker, with lists, dates, times, references from lists, properties on relationships and a relationship to the record above it. A graph that an earlier release loaded is cleared and loaded again.
 - 2026-12-26: One compiler for every commit, with a reader on libyaml. It lists all mistakes of a commit in one run, and random histories test that a plan and a build from nothing give the same graph.
 - 2026-12-26: Loads in batches and in several transactions, which can be finished after an interruption, leave the relationships of other programs alone, and check that each commit was stored.

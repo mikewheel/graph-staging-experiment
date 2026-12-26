@@ -24,7 +24,7 @@ Summary: 1 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 | `gse apply plan.json` | `apply_plan` in `db.py` | Checks the ledger, and moves the graph and the ledger to the target of the plan |
 | `gse load [<ref>]` | `load` in `load.py` | Compiles, chooses the plan that the database needs, and applies it |
 | `gse check [<ref>]` | `check_graph` in `load.py` | Compares the database with the commit in its ledger |
-| `gse show <key or path>` | `describe` in `show.py` | Prints what became of one record |
+| `gse show <key or path> [<ref>]` | `describe` in `show.py`, and `compare` for `<from>..<to>` | Prints what became of one record, or what changed in it between two commits |
 | `gse ledger`, `gse clear` | `read_ledger` in `ledger.py`, `clear_graph` in `staged.py` | Prints the commit of the database, removes the graph |
 | `import graphstage` | `__init__.py` | The library: `Compiler`, the classes for manifests, plans and ops |
 
@@ -177,7 +177,7 @@ A label or a property that another program changes on a staged node is drift: `g
 ## Conventions in the code
 
 - A rule is a function of its record: the files, the parent, and what `ctx` answers about the tree. Whatever calls a rule may call it again, or keep its result.
-- Values are frozen dataclasses. A module that builds one up in steps has a private class for it, such as `_Together`, `_Step` and `_Load`.
+- Values are frozen dataclasses. A module that builds one up in steps has a private class for it, such as `_Together`, `_Walk` and `_Load`.
 - Output is sorted before it is written, so the same two commits give the same plan file, byte for byte.
 - A mistake in a data repository is an entry in a list. An exception is for a call that is refused, and derives from `GraphStageError`. The errors of the driver pass through.
 - Keys, property names and values reach Cypher as parameters. Labels and relationship types are part of the statement text, and `statements.py` puts each that is no plain name between backticks.

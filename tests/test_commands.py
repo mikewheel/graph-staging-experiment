@@ -30,7 +30,7 @@ from graphstage.errors import ApplyError
 from graphstage.plan import read_plan, render_plan, write_plan
 from tests.support.commits import Moment, commit_all, without
 from tests.support.database import run
-from tests.support.repos import mini_repo
+from tests.support.repos import mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
 
@@ -345,8 +345,12 @@ def test_plan_names_the_error_of_rules_that_do_not_load(gse, data):
 
 @pytest.mark.parametrize("ref", ["no-such-branch", "main..topic", "HEAD:notes/a.yaml", ""])
 def test_a_ref_that_names_no_commit_is_refused(gse, data, ref):
+    """`gse show` takes `main..topic` for two commits, and names the one that
+    it does not find."""
     for args in (["plan", ref, "HEAD"], ["plan", "HEAD", ref], ["show", "refuge-quillbrook", ref]):
-        assert f"{ref!r} does not name a commit" in gse(*args, "--repo", data.path).error()
+        unknown = "topic" if args[0] == "show" and ".." in ref else ref
+
+        assert f"{unknown!r} does not name a commit" in gse(*args, "--repo", data.path).error()
 
 
 def test_a_branch_without_a_commit_is_told_apart_from_a_wrong_name(
@@ -778,6 +782,353 @@ def test_show_prints_what_an_entry_with_many_places_leaves_out(
     assert gse("show", "notes/b.yaml", "--repo", "data").error().startswith(
         "notes/b.yaml is not in the graph\n  ! UNCLAIMED_FILE notes: 2 data files are not loaded"
     )
+
+
+def test_show_finds_a_file_that_the_warning_about_its_folder_counts_and_does_not_name(
+    gse,
+    data,
+    monkeypatch,
+):
+    monkeypatch.setattr("graphstage.sources.MOST_PLACES", 1)
+
+    assert gse("show", "notes/b.yaml", "--repo", data.path).error().startswith(
+        "notes/b.yaml is not in the graph\n  ! UNCLAIMED_FILE notes: 2 data files are not loaded"
+    )
+
+
+def test_show_prints_the_error_of_a_file_whose_name_is_no_unicode(
+    gse,
+    tmp_path,
+):
+    rules = RULES.replace('    identity = FieldIdentity("id")\n\n    def matches', "\n    def matches")
+    raw_repo(tmp_path / "data", {
+        b"manifests": {b"reserves.py": rules.encode()},
+        b"agencies": {b"caf\xe9.yaml": b"name: Tamberly Lands\n"},
+    })
+
+    assert "\n  errors:\n    x BAD_VALUE agencies/caf\\udce9.yaml: " in gse(
+        "show", "agencies/caf\udce9.yaml", "--repo", "data"
+    ).out
+
+
+# --- gse show, with two commits -----------------------------------------------
+
+REFUGE = "refuges/quillbrook/refuge.yaml"
+MOVED = {
+    path.replace("refuges/", "lakes/", 1): text
+    for path, text in SECOND.items()
+}
+
+
+def edited(
+    files: dict[str, str],
+    path: str,
+    *pairs: tuple[str, str],
+) -> dict[str, str]:
+    """The files with these texts of one of them replaced."""
+    text = files[path]
+
+    for old, new in pairs:
+        assert old in text
+        text = text.replace(old, new)
+
+    return files | {path: text}
+
+
+@pytest.fixture()
+def shown(gse, tmp_path):
+    """What `gse show` prints about a record between a commit with some files
+    and the next one with others. The ids of the two are A and B."""
+
+    def show(what: str, before: dict[str, str], after: dict[str, str]) -> str:
+        path = tmp_path / f"data-{len(list(tmp_path.iterdir()))}"
+        _, old, new = mini_repo(path, after, parent_files=before)
+        printed = gse("show", what, "HEAD~1..HEAD", "--repo", path)
+
+        assert (printed.status, printed.err) == (0, "")
+
+        return printed.out.replace(str(old)[:7], "A").replace(str(new)[:7], "B")
+
+    return show
+
+
+def test_show_prints_what_changed_between_two_commits(shown):
+    """The phone has another value in another file, and the agency refers to
+    the refuge by its path."""
+    after = edited(
+        without(SECOND, "refuges/quillbrook/contact.yaml"),
+        REFUGE,
+        ("name: Quillbrook\nfounded: 1987-05-02\n", "name: Quillbrook Preserve\nopen: true\nphone: 555-0102\n"),
+        ("refuge-fernhollow, ", ""),
+        ("role: owner", "role: partner, since: 2010"),
+    )
+    after["agencies/tamberly.yaml"] += "flagship: refuges/quillbrook/refuge.yaml\n"
+    rules = edited(after, "manifests/reserves.py", ('props_from=("role",)', 'props_from=("role", "since")'))
+
+    assert shown("refuge-quillbrook", FIRST, rules) == """\
+refuge-quillbrook, A -> B
+  path: refuges/quillbrook
+  changed: contact.yaml, refuge.yaml, the rules
+  properties:
+    ~ name = "Quillbrook" -> "Quillbrook Preserve"  from refuge.yaml: name
+    - founded = 1987-05-02                          from refuge.yaml: founded
+    ~ near = ["refuge-fernhollow", "refuge-otterbank"] -> ["refuge-otterbank"]  from refuge.yaml: near
+    ~ phone = "555-0101" -> "555-0102"              from refuge.yaml: phone
+    + open = true                                   from refuge.yaml: open
+  relationships:
+    ~ -[MANAGED_BY]-> agency-tamberly-lands  (~ role = "owner" -> "partner", + since = 2010)  from refuge.yaml: \
+managers[0], by manifests/reserves.py: Refuges.edges[0] (managers MANAGED_BY)
+    + -[NEAR]-> refuge-otterbank           from refuge.yaml: near[0], by manifests/reserves.py: Refuges.edges[1] \
+(near NEAR)
+    + <-[FLAGSHIP]- agency-tamberly-lands  from agencies/tamberly.yaml: flagship
+  waiting for a node:
+    - -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key of no record  from refuge.yaml: near[0], by \
+manifests/reserves.py: Refuges.edges[1] (near NEAR)
+    - -[NEAR]-> refuge-otterbank: refuge-otterbank is the key of no record  from refuge.yaml: near[1], by \
+manifests/reserves.py: Refuges.edges[1] (near NEAR)
+"""
+
+
+def test_show_names_the_rules_when_they_alone_changed_a_record(shown):
+    rules = edited(
+        SECOND,
+        "manifests/reserves.py",
+        ('"MANAGED_BY"', '"RUN_BY"'),
+        ('    on_delete = "cascade"\n', '''\
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.label("Seasonal")
+
+'''),
+        ("class Tracks", '''\
+class Places(NodeManifest):
+    label = "Place"
+    layout = Folder("refuge.yaml", Part("contact.yaml", optional=True), Ignored("history.yaml"))
+
+
+class Tracks'''),
+    )
+
+    assert shown("refuge-quillbrook", SECOND, rules) == """\
+refuge-quillbrook, A -> B
+  path: refuges/quillbrook
+  changed: the rules
+  labels:
+    + Place     from reserves.Places
+    + Seasonal  from node.label
+  relationships:
+    - -[MANAGED_BY]-> agency-tamberly-lands  (role = "owner")  from refuge.yaml: managers[0], by \
+manifests/reserves.py: Refuges.edges[0] (managers MANAGED_BY)
+    + -[RUN_BY]-> agency-tamberly-lands  (role = "owner")      from refuge.yaml: managers[0], by \
+manifests/reserves.py: Refuges.edges[0] (managers RUN_BY)
+"""
+
+
+def test_show_names_the_file_of_the_other_record_that_gives_a_relationship(
+    shown,
+):
+    """One relationship comes from a key, and one from the path of the file."""
+    before = edited(SECOND, REFUGE, ("managers: [{agency: agency-tamberly-lands, role: owner}]\n", ""))
+    after = edited(SECOND, REFUGE, ("founded:", "founder: agencies/tamberly.yaml\nfounded:"))
+    partner = edited(after, REFUGE, ("role: owner", "role: partner"))
+
+    assert shown("agencies/tamberly.yaml", before, after) == """\
+agency-tamberly-lands, A -> B
+  path: agencies/tamberly.yaml
+  changed: neither its files nor the rules
+  relationships:
+    + <-[FOUNDER]- refuge-quillbrook                       from refuges/quillbrook/refuge.yaml: founder
+    + <-[MANAGED_BY]- refuge-quillbrook  (role = "owner")  from refuges/quillbrook/refuge.yaml: managers[0], by \
+manifests/reserves.py: Refuges.edges[0] (managers MANAGED_BY)
+"""
+    assert (
+        '    ~ <-[MANAGED_BY]- refuge-quillbrook  (~ role = "owner" -> "partner")  from refuges/quillbrook/refuge.yaml: '
+    ) in shown("agencies/tamberly.yaml", after, partner)
+
+
+def test_show_prints_all_that_a_new_or_a_deleted_record_has(shown):
+    lines = """\
+  labels:
+    ? Refuge  from reserves.Refuges
+  properties:
+    ? id = "refuge-otterbank"  from refuge.yaml: id
+    ? name = "Otterbank"       from refuge.yaml: name
+  relationships:
+    ? <-[NEAR]- refuge-quillbrook  from refuges/quillbrook/refuge.yaml: near[1], by manifests/reserves.py: \
+Refuges.edges[1] (near NEAR)
+"""
+    head = "refuge-otterbank, A -> B\n  path: refuges/otterbank\n"
+
+    assert shown("refuge-otterbank", FIRST, SECOND) == (
+        f"{head}  new: A has no refuges/otterbank\n{lines.replace('?', '+')}"
+    )
+    assert shown("refuges/otterbank/refuge.yaml", SECOND, FIRST) == (
+        f"{head}  deleted: B has no refuges/otterbank\n{lines.replace('?', '-')}"
+    )
+
+
+def test_show_says_that_no_manifest_takes_the_file_of_a_record_any_more(shown):
+    rules = edited(SECOND, "manifests/reserves.py", ('startswith("agencies/")', 'startswith("offices/")'))
+    head = "agency-tamberly-lands, {}  path: agencies/tamberly.yaml\n  changed: the rules\n".format("A -> B\n")
+    reason = "agencies/tamberly.yaml is not in the graph\n    ! UNCLAIMED_FILE agencies: tamberly.yaml is not loaded"
+
+    assert shown("agency-tamberly-lands", SECOND, rules).startswith(f"{head}  deleted: in B, {reason}")
+    assert shown("agency-tamberly-lands", rules, SECOND).startswith(f"{head}  new: in A, {reason}")
+
+
+def test_show_prints_both_nodes_of_a_record_with_an_edited_id(shown):
+    after = edited(FIRST, REFUGE, ("id: refuge-quillbrook", "id: refuge-quill"))
+    deleted = (
+        "refuge-quillbrook, A -> B\n  path: refuges/quillbrook\n  changed: refuge.yaml\n"
+        "  deleted: in B, refuges/quillbrook has the key refuge-quill\n"
+    )
+    new = (
+        "refuge-quill, A -> B\n  path: refuges/quillbrook\n  changed: refuge.yaml\n"
+        "  new: in A, refuges/quillbrook has the key refuge-quillbrook\n"
+    )
+    by_path = shown("refuges/quillbrook", FIRST, after)
+
+    assert by_path == f'{shown("refuge-quillbrook", FIRST, after)}\n{shown("refuge-quill", FIRST, after)}'
+    assert by_path.startswith(deleted)
+    assert f"\n\n{new}" in by_path
+
+
+def test_show_follows_a_record_whose_folder_moved(shown):
+    expected = """\
+refuge-quillbrook, A -> B
+  path: refuges/quillbrook -> lakes/quillbrook
+  changed: neither its files nor the rules
+  nothing changed in the graph
+"""
+
+    for what in ("refuge-quillbrook", "refuges/quillbrook", "lakes/quillbrook/refuge.yaml"):
+        assert shown(what, SECOND, MOVED) == expected
+
+
+def test_show_says_where_a_record_went_whose_path_is_its_key(shown):
+    rules = """\
+from graphstage import GraphRules, NodeManifest
+
+
+class Graph(GraphRules):
+    pass
+
+
+class Agencies(NodeManifest):
+    label = "Agency"
+
+    def matches(self, ctx):
+        return "tamberly" in ctx.path
+"""
+    before = {"manifests/graph.py": rules, "agencies/tamberly.yaml": "name: Tamberly Lands\n"}
+    after = {"manifests/graph.py": rules, "offices/tamberly.yaml": "name: Tamberly Lands\n"}
+
+    reason = "offices/tamberly.yaml has the key offices/tamberly.yaml and the files of this record"
+
+    assert f"\n  deleted: in B, {reason}\n" in shown("agencies/tamberly.yaml", before, after)
+    assert f"\n  new: in A, {reason}\n" in shown("agencies/tamberly.yaml", after, before)
+
+
+def test_show_says_which_record_took_the_path_of_another(shown):
+    """Otterbank moves to the folder of Quillbrook, and nothing changes in it."""
+    otterbank = "refuges/otterbank/refuge.yaml"
+    after = without(SECOND, "refuges/") | {REFUGE: SECOND[otterbank]}
+    reason = "refuges/quillbrook has the key refuge-otterbank"
+
+    assert f"\n  deleted: in B, {reason}\n" in shown("refuge-quillbrook", SECOND, after)
+    assert f"\n  new: in A, {reason}\n" in shown("refuge-quillbrook", after, SECOND)
+
+
+def test_show_says_when_a_changed_file_changes_nothing_in_the_graph(shown):
+    after = edited(SECOND, REFUGE, ("founded:", "# the year of the first survey\nfounded:"))
+
+    assert shown("refuge-quillbrook", SECOND, after) == """\
+refuge-quillbrook, A -> B
+  path: refuges/quillbrook
+  changed: refuge.yaml
+  nothing changed in the graph
+"""
+
+
+def test_show_names_no_file_as_changed_that_only_the_rules_began_to_read(
+    shown,
+):
+    rules = edited(SECOND, "manifests/reserves.py", ('Ignored("history.yaml")', 'Part("history.yaml", optional=True)'))
+
+    assert shown("refuge-quillbrook", SECOND, rules) == """\
+refuge-quillbrook, A -> B
+  path: refuges/quillbrook
+  changed: the rules
+  properties:
+    + events = "none"  from history.yaml: events
+"""
+
+
+def test_show_prints_the_errors_of_a_record_in_place_of_its_changes(shown):
+    """The track lies in the folder of the refuge, and waits for its key."""
+    broken = edited(SECOND, REFUGE, ("id: ", "ids: "))
+
+    for before, after, side in ((SECOND, broken, "B"), (broken, SECOND, "A")):
+        for what in ("refuge-quillbrook", "refuges/quillbrook", "track-otter-loop"):
+            first, second, title, error, *_ = shown(what, before, after).splitlines()
+
+            assert first == f"{'track-otter-loop' if what[0] == 't' else 'refuge-quillbrook'}, A -> B"
+            assert (second, title) == ("  not compared, because of an error", "  errors:")
+            assert error.startswith(f"    in {side}: x MISSING_IDENTITY_FIELD refuges/quillbrook/refuge.yaml: ids: ")
+
+    both = edited(broken, "refuges/otterbank/refuge.yaml", ("id: refuge-otterbank\n", ""))
+    printed = shown("refuges/otterbank", both, both)
+
+    assert printed.count("x MISSING_IDENTITY_FIELD") == printed.count("refuges/otterbank/refuge.yaml: id is") == 2
+
+
+def test_show_compares_a_record_beside_an_error_of_a_reference_or_of_another_record(
+    shown,
+):
+    dangling = edited(SECOND, REFUGE, ("tamberly-lands", "tamberly"), ("name: Quillbrook", "name: Quill"))
+    other = edited(SECOND, "agencies/tamberly.yaml", ("name: Tamberly Lands", "name:"))
+    printed = shown("refuge-quillbrook", SECOND, dangling)
+
+    assert '    ~ name = "Quillbrook" -> "Quill"  from refuge.yaml: name\n' in printed
+    assert "\n    in B: x DANGLING_REF refuges/quillbrook/refuge.yaml: managers[0]: " in printed
+    assert shown("refuge-quillbrook", SECOND, other).endswith(
+        "\n  errors:\n    1 more, which `gse plan` lists; a relationship with a record in error can be missing\n"
+    )
+
+
+def test_show_prints_the_error_that_refuses_a_delete(shown):
+    before = edited(SECOND, "manifests/reserves.py", ('on_delete = "cascade"', 'on_delete = "block"'))
+    printed = shown("refuge-otterbank", before, without(before, "refuges/otterbank/"))
+
+    assert "\n  deleted: B has no refuges/otterbank\n" in printed
+    assert "\n  errors:\n    in B: x BLOCKED_DELETE refuges/quillbrook/refuge.yaml: near[1]: " in printed
+
+
+def test_a_side_of_the_range_that_is_left_out_is_head(gse, data):
+    def show(commits: str) -> Printed:
+        return gse("show", "refuge-otterbank", commits, "--repo", data.path)
+
+    assert show(f"{data.first}..") == show(f"{data.first}..{data.second}")
+    assert show(f"..{data.first}") == show(f"{data.second}..{data.first}")
+    assert show("..").out.endswith("\n  nothing changed in the graph\n")
+
+
+def test_show_refuses_a_range_that_it_cannot_read(gse, data):
+    def error(what: str, commits: str) -> str:
+        return gse("show", what, commits, "--repo", data.path).error()
+
+    assert error("refuge-otterbank", "main~1...main") == (
+        "gse show takes two commits with two dots between them: main~1..main"
+    )
+    assert error("refuge-otterbank", f"main..{data.no_rules}").startswith(
+        f"the manifests of {data.no_rules} do not load; "
+    )
+    assert error("refuge-heron", f"{data.first}..{data.second}") == "\n".join(
+        f"no record of {commit[:7]} has the key or the path refuge-heron"
+        for commit in (data.first, data.second)
+    )
+    assert error("lookups/species.yaml", "..") == "lookups/species.yaml is left out by GraphRules.ignore_paths"
 
 
 # --- a database that does not answer ------------------------------------------
