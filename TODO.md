@@ -1,253 +1,202 @@
 # TODO
 
-Pending work on graphstage, highest priority first. The item of a planned feature links to its page under [plans/](plans/README.md), which has the options, the recommended one and its steps. An item marked "decide" waits for a choice of the owner.
+Pending work on graphstage, highest priority first. An item marked "decide" waits for a choice of the owner. The pages under [plans/](plans/README.md) have the options and the steps of the larger features.
 
-The data repository is the private repository where the first real graph is built. Every graph built there goes through `gse`. Work that graphstage hands to it goes in its `TODO.md`.
+## Release 0.3.0
 
-## Complete use by the data repository
+1. **Publish the release** (the owner). The compiler, the loads, the commands and the guides are done. Finished when they are on `main`, the tag `v0.3.0` is published, and an installation from the tag in an empty environment prints `0.3.0` for `gse --version`.
 
-Records with lists, nested attributes, dates and folders of files load through manifests and `gse` alone, with little code in the data repository. It ships as one release, 0.3.0. The owner decided on 2026-12-25:
+## Speed on large graphs
 
-- Nothing keeps compatibility with 0.2.2. Every repository declares one `GraphRules` class under `manifests/`, one engine takes the place of the two compilers, and a database that an earlier release loaded is cleared and loaded again.
-- The invariant stays under test: the plan from one commit to another, applied to the graph of the first, gives the graph of the second built from nothing.
-- A record inside the folder of another gets `(parent)-[PARENT_OF]->(child)` when no rule names the pair. A folder or a file that no manifest matches has no node and no relationship.
-- A relationship type can come from a field of a list entry, with `type_from` on `EdgeRule`.
-- A date or a time without quotes is stored as a Neo4j date or time.
-- A data file that no manifest claims is a warning and is not loaded.
-- Another program may add to the staged graph and changes nothing in it, and a load leaves what it added alone.
+With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed record: a new process evaluates every record, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-store-and-the-move-give) says what each item gives.
 
-The pages under `plans/` that describe this work were written before these decisions. Where the two differ, this list holds.
+1. **The store** (Claude). A sqlite file in the git directory keeps what each record gave, under the signature that `graphstage/facts.py` already works out, so that the next process reads it: about 3.5 s in place of 8.3 s. The steps are in [The store](plans/scale.md#the-store). Finished when plans are equal with and without the store, and the time of `gse plan` in a new process is measured for 30,000 and 200,000 records.
+2. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.8 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
+3. **A short form of a large plan** (Claude). `gse plan` prints a line for each op, 120,070 lines for the first load of the same repository. `gse load` prints counts, warnings and the summary. Finished when `gse plan` does the same above 1,000 ops, and `--print-plan` prints every op.
 
-1. **The rules, the reader and the engine** (Claude). Finished when a commit whose records are folders, with lists of relationships, nested fields and dates, compiles to a plan, and random commits hold the invariant.
-2. **Loads beside other programs** (Claude). Finished when `gse apply` and `gse load` send batches, split a large load over several transactions, finish a load that was interrupted, and leave the relationships of other programs alone, each tested on Neo4j 5.
-3. **`gse check`, `gse ledger`, `gse clear` and `gse show`** (Claude). They take the place of the check script in `AGENTS.md`. Finished when each has a test against a database, or against a repository for `gse show`.
-4. **The guides and the reference** (Claude). Finished when `SPEC.md`, `AGENTS.md`, the tutorial and the API pages describe the new release alone, `AGENTS.md` is followed from start to end by an agent that knows nothing else, and the finished pages of `plans/` are gone.
-5. **The move** (Claude). A plan compiles both of its commits whole. With the move, a process that holds the graph of one commit reaches the next from the files that changed. Finished when random commits give the same graph both ways.
-6. **The store** (Claude). A new process reads and evaluates every record. Finished when it takes unchanged records from a cache inside the git folder, with a measured time for 30,000 and 200,000 records.
-7. **Release 0.3.0** (the owner). Needs the engine, the loads, the commands and the guides. Finished when the tag is published.
+## Declarations in place of code
 
-## Loading into Neo4j
+1. **Which data gets a declaration of its own** (decide). Five kinds of data need a `project` method, files written by a script, or another shape of the data today. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`.
 
-1. **Check the commit of a plan from a commit to itself** (Claude). `_commit` in `graphstage/db.py` leaves such a plan out of the bookmark check, because on Neo4j 5 a commit that changed nothing brings no new bookmark. A plan built by hand with the same commit twice and ops that change the graph therefore goes unchecked. A `neo4j.api.BookmarkManager` on the session, public since driver 5.8, is called for every commit that the server answered, also one that changed nothing, and not for the stray answer of a closed connection. Runs showed that on Neo4j 5.1, 5.9, 5.20, 5.26 and 2026.11 with drivers 5.28 and 6.4. Finished when `apply_plan` and `cold_start` check the commit through a bookmark manager, with no exemption and the killed-connection tests passing on `neo4j:5.1.0` and `neo4j:5`. Issue #32 reports a second way: a session that runs the one transaction and nothing else holds no bookmark after a lost commit and one after every stored commit, also for such a plan. "Fixes for every repository" of "Complete use by the data repository" builds that form for every repository, `cold_start` included and with no exemption. On a single server it takes the place of the bookmark manager, so it finishes the item once the killed-connection tests pass on `neo4j:5.1.0` and `neo4j:5`.
-2. **Run the driver check against the release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)), and graphstage's notes name them. When a release of the driver closes the issue, run `just driver-wait` against it with each `--form`. Finished when the notes in `graphstage/db.py` (`_transaction`, `_change_schema`), the two docstrings in `tests/test_apply_neo4j.py`, the docstring of `scripts/driver_wait.py`, `scripts/README.md` and the release notes of 0.2.1 name the release that fixes the wait.
-3. **A change of sign on a zero on Neo4j 2026** (Claude). Neo4j 2026.11 keeps the old sign when an apply writes `-0.0` over `0.0` or the reverse, also after graphstage removes the property first, so the database differs from the commit until a first load writes the node again (SPEC §6). Both cases of `test_a_change_of_sign_on_a_zero_reaches_the_database` are expected failures there. The data repository runs the 5.26 line, where the change arrives. Finished when an apply stores the new sign on 2026.11 and both cases pass there, or when SPEC §6 and AGENTS.md say how to bring such a database back to its commit. Under the design of "Complete use by the data repository" a repository with `GraphRules` stores `-0.0` as `0.0`, so the item concerns repositories without `GraphRules`.
-
-## Manifest modules that share code
-
-1. **Revisit the two choices for shared manifest code** (the owner). 0.2.2 removes each second name when the load of a commit ends, and refuses a top-level name for a class of a shared factory unless a manifest extends it with the same label and matches. The owner wants to read both again. `docs/shared-manifest-code.md` walks through both from what a manifest module is, with a diagram of each design that was weighed and what the loader still lets through, such as a top-level name for a class that a `class` statement of another compile built. The loader's error for a relative import, which sends shared code to an installed package, and step 6 of `AGENTS.md`, which keeps each manifest module to its own code, follow the design that is kept. Finished when the owner keeps both, or picks another design, which then becomes an item here.
-
-## The first real graph
-
-Most items take under a day and close a way for a mistake to pass without an error.
-
-1. **The tests in CI** (Claude). No workflow runs the tests, and the database tests pass when they cannot reach a database. Finished when a workflow runs the three jobs of [Tests in CI](plans/operations.md#tests-in-ci) on each pull request.
-2. **`gse ledger`, `gse plan --init` and `--database`** (Claude). No command prints the commit the database is at, a first load has no plan file to read before it runs, and every command uses the server's default database. Finished with the recommended options of [Reading the ledger](plans/operations.md#reading-the-ledger), [First load as a plan file](plans/operations.md#first-load-as-a-plan-file) and [Database name and settings](plans/operations.md#database-name-and-settings). [Commands](plans/loading.md#commands) has all three: `--database` comes with "Fixes for every repository" of "Complete use by the data repository", `gse ledger` with "A check for the first release", and `gse plan --init` with "Loads in several transactions". That leaves the variable that option A of [Database name and settings](plans/operations.md#database-name-and-settings) names as the fallback, and its option B, the `NEO4J_*` names, with the item.
-3. **The round-trip check of plan files** (decide). `gse apply` applies a plan file that was edited after `gse plan` wrote it when its `from_ref` equals the ledger, the ledger keeps no trace of the file, and an op field that the reader does not know is ignored. On 2026-12-22 the owner said that every graph of the data repository goes through `gse`, so plan files matter to graphstage, and that a saved plan is never edited by hand. The question that is left is whether anything applies a plan from a file yet. The data repository plans and applies in one process today and writes no plan file, and under "Complete use by the data repository" its worker still plans and applies in one process, with the new command `gse load`. Finished with options A, B and C of [Plan files](plans/trust.md#plan-files) and the refusal of an unknown op field in the [smaller gaps of the data model](plans/data-model.md#smaller-gaps), or with the part that the chosen option names.
+   | Data | Wanted in the graph | Today | Possible declaration |
+   |---|---|---|---|
+   | `stops: [refuge-quillbrook, refuge-fernhollow]` | `-[CALLS_AT {position: 1}]->`, `-[CALLS_AT {position: 2}]->` | A `project` method of 4 lines | `EdgeRule("stops", "CALLS_AT", position_as="position")` |
+   | `kind: wetland` | `(:Refuge:Wetland)` | A `project` method of 3 lines, or a manifest for each value | `labels_from = {"kind": {"wetland": "Wetland"}}` |
+   | `contact: {office: {agency: agency-tamberly-lands}}` | `-[CONTACT]->(agency-tamberly-lands)` | A `project` method of 3 lines | `EdgeRule("contact.office.agency", "CONTACT")` |
+   | `tags: [wetland, birds]` | `-[TAGGED]->(:Tag {name: "wetland"})` | A file for each tag, and an `EdgeRule` | `EdgeRule("tags", "TAGGED", creates="Tag")` |
+   | One agency as `owner` since 1974 and as `warden` since 2010 | Two `MANAGED_BY` relationships between the same two nodes | An `EDGE_CONFLICT` error. A type for each role, or a record for each period | `EdgeRule("managers", ..., named_by="since")` |
 
    Background:
-   - **A plan file** (`plan.json`) is what `gse plan <from> <to>` writes: every graph change of the range as an op, with the Cypher statement of each op for a reader. `gse apply plan.json` reads the ops and builds the statements again, so what the ops say is what runs.
-   - **`from_ref` and the ledger.** The ledger is one node in the database, `(:_StagingMeta)`, that holds the id of the commit the graph was built from. An apply goes ahead when the plan's `from_ref` equals it, and that comparison is the only tie between a file and a database. After an edited plan the ledger names a commit that the graph does not equal.
-   - **The round-trip check.** `gse plan` writes a plan in one fixed byte form. `gse apply` would read the file, write the plan out again in memory, and stop when the bytes differ. That catches a value changed in an op alone, an op removed without its statement, and a reformatted file. An edit that keeps the form passes, such as an op removed together with its statement, or an emptied `errors` list.
-   - **An unknown op field.** The reader skips a field of an op that it does not know. A plan from a later release that adds a field, such as properties on an edge, would be applied by an older install without that data and without a message.
-   - **Plan format 2** is the form of a plan file when either of its two commits declares `GraphRules`, the class under `manifests/` that turns on the new rules of "Complete use by the data repository" ([Plan format 2](plans/engine.md#plan-format-2)). It has no `statements` section, and its reader refuses a file that holds a field it does not know. The unknown op field therefore concerns plans of format 1, and the round-trip check finds only a reformatted file of format 2, because such a file holds each op once.
+   - **A declaration** is an attribute of a manifest class, such as `edges = [EdgeRule("region", "IN_REGION")]`. graphstage checks it when it loads the manifests, and `gse show` names it as the origin of a relationship.
+   - **`project`** is the method of a manifest that says in Python what a record gives its node. It can do everything that the first three rows ask for.
+   - **A key one level down**, as in `contact: {agency: agency-tamberly-lands}`, has a declaration already: `flatten = ("contact",)` with `EdgeRule("contact", "CONTACT", key_from="agency")`.
+   - **A value two levels down**, as in `contact: {office: {phone: "5550134"}}`, needs `project` as well, because `flatten` goes one level deep. The path of the third row would serve `flatten` too.
 
    Options:
-   1. **A plan file is applied from disk: build the check, a record of the applied file on the ledger and the graphstage version in both** (options A, B and C of the plan page, which it recommends), and refuse an unknown op field. The check goes in `gse apply`. Inside `plan_from_json`, where the plan page puts it, it would refuse text that the data repository and graphstage's own tests pass to that function.
-      - Pros: a file that is no longer in the form `gse plan` writes is refused before `gse apply` connects, and the ledger says which file was applied, from which commit, when and by which version.
-      - Cons: an edit that keeps the form still passes, and an emptied `errors` list lets a plan that did not compile move the ledger. The plan page's stronger guards are a few days each: a digest inside the file (option E), a recompile at apply (option F) and a signature (option G). Plan and apply have to run the same release, and a reformatted file is refused. Cutting one delete out of a reviewed plan stops working unless its statement goes too, and the way meant for that result is a change to the data and a new plan. It is four parts of under a day each.
-   2. **No plan file is applied from disk yet: refuse the unknown op field now**, and move the rest down to "A graph in regular use", beside "The workflow for a data repository", where a plan file first travels from one job to another. `AGENTS.md` gains a line under "What passes without an error": an edited `plan.json` is applied as edited.
-      - Pros: a few hours, for the part that keeps an older install from applying a plan of a later release without its new fields.
-      - Cons: `gse apply` still applies a changed file wherever the procedure of `AGENTS.md` is followed, and its check script, `check_graph.py`, reports the difference only after the apply.
+   1. **None for now.** A repository keeps such a method in a shared base class.
+      - Pros: nothing to build, and the list of arguments stays short.
+      - Cons: each repository writes and tests the same few lines.
+   2. **The first three rows.** Each argument replaces a `project` method.
+      - Pros: such data takes one line. A misspelled `kind` is an error with its place. Under a day each for the first two, a few days for the third.
+      - Cons: three more arguments to learn, and `project` stays for conditions and calculations.
+   3. **The first four rows.**
+      - Pros: tags become shared nodes without a file for each. A few days more.
+      - Cons: a node that no file describes is new to the model, and needs a rule for its key and for when it goes.
+   4. **All five.**
+      - Pros: two relationships of one type between two nodes keep their data in one hop.
+      - Cons: a week or more. The graph model, the plan file, the statements and `gse check` all have to tell such relationships apart.
 
-   Recommended: option 2, because under "Complete use by the data repository" the data repository still plans and applies in one process, with `gse load`, so the check would guard a file that its worker never applies.
-4. **The check for the uniqueness constraint before an apply** (Claude). `apply_plan` does not check that the constraint on `_key` exists, and without it `MERGE` no longer guarantees one node per key. `_other_constraint` in `graphstage/db.py` already reads the constraints of the database. Finished when an apply stops at a database without the constraint, as the schema check of [Apply in batches](plans/scale.md#apply-in-batches) says. "Loads in several transactions" of "Complete use by the data repository" builds the same check for a plan of format 2, so the item concerns a plan of format 1, which a repository without `GraphRules` gets.
-5. **The read-back rule for unquoted keys and references** (Claude). `id: 0123` in a YAML file gives the key `83`. Finished when a manifest with `strict_scalars = True` refuses an unquoted key or reference that does not read back as written, as in [Unquoted YAML values](plans/data-model.md#unquoted-yaml-values). For a repository with `GraphRules`, "The reader" of "Complete use by the data repository" closes it without a setting: every whole number reads back as written, and a fraction or a truth value as a key or as a reference is an error.
-6. **New and carried pending references** (decide). Every plan lists every open reference, so a misspelled key under `on_missing="defer"` waits among them and never fails. The data repository has no manifests today. Under "Complete use by the data repository" its manifests say `on_missing="defer"` for a reference to something that no record describes yet, graphstage writes nothing for such a reference, and every plan lists the pending references of its target commit as data ([Pending references](plans/projection.md#pending-references)). The question is whether two plans that end at the same commit may mark one reference differently. Finished when a plan marks the references that its range opened and `gse plan --fail-on-new-pending` gives CI a status, as in [Pending references](plans/identity.md#pending-references), or with what the chosen option names.
-
-   Background:
-   - **A reference** is a field in a data file that holds the key of another node, such as `team: mna`. An `EdgeRule` in a manifest declares the field, the relationship type and the dataset of the target.
-   - **`on_missing="defer"`** is the rule's setting for a reference whose target does not exist at the compiled commit. The default, `"fail"`, makes the plan an error. `"defer"` creates the node without the edge, and the plan that later adds the target creates the edge.
-   - **A pending reference** is a deferred reference that still has no target. Each plan works the list out again from the files and prints every entry, with exit status 0, so a reference that waits because of a typing mistake looks like one that waits on purpose.
-   - **A range** is the pair of commits of `gse plan <from> <to>`. Only those two commits are read.
-   - **New and carried** are marks that the plan page proposes. A pending reference is new in a plan when it was closed or absent at the starting commit, and carried when it was already open there. A reference that commit 2 opens is new in the plan from 1 to 2, carried in the plan from 2 to 3, and new in the plan from 1 to 3.
-
-   Options:
-   1. **Yes: new means opened since the plan's starting commit** (options A and B of the plan page). `gse plan` lists the new references and counts the carried ones, and `--fail-on-new-pending` exits with a status of its own.
-      - Pros: no extra compile, because every plan compiles its starting commit anyway. A plan from the commit the database is at shows what this load would open, and a plan of a pull request against its base shows what the pull request opens. It is one to two days.
-      - Cons: a reference is flagged only by the plan whose range opens it, and waits unseen once that plan is applied. The status cannot tell a typing mistake from a reference that is meant to wait, so a commit that defers one on purpose fails the check too, and a person reads the new lines. The plan is still written and can be applied.
-   2. **No: a reference is old when it is open at the target commit and N commits before it** (options C and D). `gse pending <ref>` lists each open reference with its file and field, and `--older-than N` fails when one is open at both commits.
-      - Pros: the answer depends on the target commit and N alone, and a misspelled key keeps failing until it is corrected.
-      - Cons: the plan that introduces the reference gives no signal, and the check fails N commits later. A reference that is meant to wait longer than N needs a way out. The age check is under a day on top of the command, which is a few days and which "`gse pending`" of "A graph in regular use" plans under every option. `ref~N` has to be in the clone, so a shallow clone fails.
-   3. **No, with a limit on the count** (option E): `gse plan --max-pending N` fails above N.
-      - Pros: the same answer for any range, in under a day.
-      - Cons: it says how many references are open, without which ones. N has to be raised for each reference that is meant to wait, and a misspelled key passes when another reference closes in the same range.
-   4. **Leave the plan as it is and document the behaviour** (option F), with a Cypher query per rule that finds nodes whose reference field has no edge. The item moves down to wait for a repository that uses `defer`.
-      - Pros: an hour or two. It fits today's use, and the meaning of "new" stays open until a real repository shows which ranges its CI plans.
-      - Cons: a misspelled key under `defer` still never fails, and the query finds the missing edge only after the apply.
-
-   Recommended: option 1, after the items that the first real graph depends on, because it flags a misspelled key in the first plan that shows it and needs no extra compile.
-7. **The direction of a range and a limit on deletes** (decide). A plan to a wrong target ref, such as an older commit or a commit on another branch, deletes every node that the target lacks with exit status 0, and `gse apply` records that commit on the ledger. On 2026-12-22 the owner answered the question the choice rested on: loading an older commit or a branch is not foreseen in the data repository, and graphstage should support it. That speaks for option 1, in which a rollback works and takes a flag. The design of "Complete use by the data repository" builds such a flag and a limit on deletes for a load through `load()` and `gse load`, the call and the command that plan and apply in one process. What stays to decide is the guard of `gse plan` and `gse apply`, which the design leaves as they are. Under options 1 and 2 they get the tests that plan every pair of commits of a history with merges, the printed direction and the limit on deletes, and option 1 adds the refusal of a backward or diverged range. The work is three parts of under a day each. The data repository loads its graph with its own `sync()`, which never runs `gse`, so the guard for its sync is an item of that repository's `TODO.md` under every option until it switches to `gse load`. Finished with the recommended options of [History shapes](plans/history-and-backends.md#history-shapes), or with what the chosen option names.
-
-   Background:
-   - **A range** is the pair of commits given to `gse plan <from> <to>`. graphstage builds the graph of each and writes the difference as a plan, and reads nothing of the history between them.
-   - **The direction** is how the two commits relate in git history: forward when the target descends from the start, backward when it is an ancestor of the start, and diverged when neither holds, as on two branches or after an amended commit. graphstage does not work it out today.
-   - **The ledger** is one node in the database, `(:_StagingMeta)`, that holds the id of the commit the graph was built from. `gse apply` refuses a plan whose starting commit differs from it, so a wrong starting ref is caught. The target ref is compared with nothing.
-   - **A backward plan** deletes what the older commit lacks and puts older values back. A forward plan from the ledger to `HEAD` restores the graph, apart from properties and labels that other programs wrote on the deleted nodes.
-   - **A limit on deletes** does not exist yet. `gse plan` would print how many nodes and edges a plan deletes, and `gse apply --max-deletes N` would refuse a plan above N. It reads the plan file alone, so it also covers a forward commit that removes much by mistake.
-   - **The guard of `load()` and `gse load`** is `allow_rewind`, `allow_empty` and `max_deletes`, whose default refuses a plan that deletes more than 100 nodes and more than half of the nodes of its from side ([Loading in one call](plans/loading.md#loading-in-one-call)).
-   - **`forward`** is the entry in which a plan of format 2 says whether its from commit is its to commit or one of its ancestors ([Plan format 2](plans/engine.md#plan-format-2)). Format 2 is the form of a plan file when either of its two commits declares `GraphRules`, the class under `manifests/` that turns on the new rules of "Complete use by the data repository".
-
-   Options:
-   1. **A rollback takes a flag** (options A, B and C of the plan page). `gse plan` prints how the two commits relate, and exits with status 2 for a backward or diverged range unless `--allow-rewind` is given. The summary counts deletes, and `gse apply --max-deletes N` refuses a plan above N.
-      - Pros: a stale checkout, a mistyped ref and a second run of an old CI job stop at plan time, with a status that agents and workflows already treat as a failure. Every flow of `AGENTS.md` is forward, so ordinary use needs no flag.
-      - Cons: a deliberate rollback and a move between branches need the flag each time. So does a plan across a commit that was amended or rebased after it was applied, which is correct today. In a shallow clone that lacks the history between the two commits, git cannot tell the direction, so the command needs an "unknown" case, and whether that case passes or is refused is one more choice.
-   2. **A rollback is an ordinary plan that says so.** `gse plan` prints the relation and keeps exit status 0, and the limit on deletes is the only refusal.
-      - Pros: rollbacks, moves between branches and plans across rewritten history work as today. One rule, based on what the plan deletes, treats a `git revert` commit and a backward range alike.
-      - Cons: an agent or a workflow that goes by the exit status does not read the new line, so a backward plan under the limit is applied. The whole guard rests on the limit.
-   3. **Leave `gse` as it is and document the behaviour.** SPEC §10 and `AGENTS.md` say that a range runs in any direction, and step 10 of `AGENTS.md` gains a `git merge-base --is-ancestor` line before the plan.
-      - Pros: under a day, with no change to output, statuses or flags.
-      - Cons: the guard lives in a guide, so a workflow or a person who calls `gse plan` directly gets status 0 for the wrong ref.
-   4. **Guard the path that loads the data repository's graph, and move the work on `gse plan` and `gse apply` down** to "A graph in regular use", beside "The workflow for a data repository", to be built there as option 1, 2 or 3. Until the data repository switches to `gse load`, that path is `sync()`, and the item in that repository's `TODO.md` asks that `sync()` refuse a target that lacks the ledger's commit unless the caller allows it, as it refuses a target with no records today. After the switch the path is `gse load`, which has the guard.
-      - Pros: it is the one guard on the path that loads the first real graph, and it is small, because the data repository has the ancestry helper and the delete counts.
-      - Cons: the gain today is small, since the sync's target is `main` and its API takes no other. A graph that `gse plan` and `gse apply` load stays unguarded until that work is taken up.
-
-   Recommended: option 1, now or after option 4, because the owner's answer speaks for it and every documented flow is forward, so only a rollback, a move between branches and a plan across an amended commit need the flag, and a wrong target ref becomes exit status 2.
-8. **The rule about credentials** (Claude). A manifest runs with the privileges of the user who compiles and can put what it reads into `plan.json`. Finished when `SPEC.md` §2.4, `AGENTS.md` and `graphstage/README.md` say where a compile may run, as option A of [Manifest code](plans/trust.md#manifest-code).
-9. **A narrow tree object for manifests** (Claude). `ctx.tree` is the compiler's tree view, and `ctx.tree.repo` is the repository with its other commits and its working directory, so a manifest can read outside the commit being compiled through `ctx`. A manifest can still open the repository itself, so the change closes the accidental route. Finished when `FileContext` gets an object with `exists`, `children` and `read` in place of the tree view, as option C of [Manifest code](plans/trust.md#manifest-code), with the symbolic-link check of `file_props` and the check script of `AGENTS.md` still working. Under `GraphRules` a rule gets no `ctx.tree` at all ([Folder nodes](plans/sources.md#folder-nodes)), so the item concerns repositories without `GraphRules`.
-10. **File counts and sizes of the real repository** (the owner). The measurements of [Scale](plans/scale.md#measure-the-real-repository) come from one synthetic shape with files of 125 bytes. The data repository's records, counted on 2026-12-22, are 31,466 YAML files of 2 kB on average, 63.9 MB in all, with at most 124 in one folder, and its sync reads them with a reader of its own. Finished when the owner has said whether those numbers stand for the real graph, which sets the order of the scale work. The data repository's own estimate is about 210,000 records once its agents have run, between 100,000 and 570,000, and the design of "Complete use by the data repository" is measured at its 31,466 records and at 191,907 records, real and invented.
+   Recommended: option 2, one argument at a time as a second manifest repeats the same method, because each is small and changes nothing for a repository that does not use it.
 
 ## A graph in regular use
 
-1. **Rule queries and the parse cache** (Claude). `ctx.exists()` in a predicate takes a one-file plan over 10,000 files from 3.4 s to 30.8 s, and a plan parses every file of both commits. Finished with the recommended options of [Rule queries](plans/scale.md#rule-queries) and [Parse each file once](plans/scale.md#parse-each-file-once). "The move" of "Complete use by the data repository" does both for a repository with `GraphRules`, so the item concerns repositories without `GraphRules`, until "The engine in place of the two compilers" puts them on the engine as well.
-2. **Batched apply with row counts** (Claude). Each op is one statement that is sent and awaited, and a statement that matches no node is not reported. Finished with option A of [Apply in batches](plans/scale.md#apply-in-batches) and its row count. "Loads in several transactions" of "Complete use by the data repository" does this for a plan of format 2, so the item concerns a plan of format 1, which a repository without `GraphRules` gets and which the design leaves at one statement an op in one transaction.
-3. **`gse check`** (Claude). No `gse` command compares the database with a commit, which the `check_graph.py` of `AGENTS.md` does. Needs `gse ledger` and `gse plan --init`. Finished with option B of [Checking the database](plans/operations.md#checking-the-database). "A check for the first release" and "The check beside other programs and `gse load`" of "Complete use by the data repository" build option A of that feature for every repository: a `gse check` that compiles in the process that connects. That leaves option B with the item, the check against a first-load plan file, for a process that must run no manifest. It works for a plan of either format, since a plan from nothing lists the whole graph, and `gse plan --init` writes format 1 for a commit without `GraphRules`.
-4. **`gse plan --verify`** (Claude). Nothing checks that a manifest gives the same answers for the same commit. Finished with options A and B of [Purity](plans/trust.md#purity). Under `GraphRules` every file or folder that a compile evaluates is evaluated a second time, under a second load of the manifest modules, and `gse check --fresh` compiles the commit again in a new process ([One engine](plans/engine.md#one-engine)). The two catch what option A catches, a rule that keeps state between calls. That leaves option A for a repository without `GraphRules`, and option B, the compile under two clocks, for every repository.
-5. **The workflow for a data repository** (Claude). `AGENTS.md` describes planning and applying by hand, and no workflow has done it on GitHub. Needs `gse ledger`. Finished when a page of the docs holds the workflow of [CI for a data repository](plans/operations.md#ci-for-a-data-repository), after it has run in a scratch data repository. `rules_from` of [Rules and the compile version](plans/engine.md#rules-and-the-compile-version) lets its job compile a branch under the manifests of a commit that was reviewed.
-6. **`gse pending`** (Claude). A pending reference has no file, field or age in a plan. Finished with option C of [Pending references](plans/identity.md#pending-references). Under `GraphRules` each pending entry of a plan holds the path and the place of every statement that gives the reference ([Pending references](plans/projection.md#pending-references)). The command and the age stay with the item.
-7. **A summary for large plans** (Claude). `gse plan` prints one line per op, which is 30,499 lines for the load of 10,500 files. Finished with the two changes of [Large plans](plans/scale.md#large-plans). A plan of format 2, the form of a plan file when either of its two commits declares `GraphRules`, has no `statements` section, which is the second change, and holds its counts as data. Its printed form lists the names that are new in the graph above the summary ([What a plan says about names](plans/projection.md#what-a-plan-says-about-names)). The first change stays with the item, and so does the second for a plan of format 1.
-
-## Lists, changing ids and edge properties
-
-"Re-keying" waits for a repository that needs graphstage to do it. The other two items are built under "Complete use by the data repository": the data repository holds lists and data on relationships, and loads both with code of its own until then.
-
-1. **List values and references from a list** (Claude). A list in a data file is a `PARSE_ERROR`, and one field gives at most one edge per rule. The records of the data repository hold lists, and by the owner's decision of 2026-12-22 its graph goes through `gse` and manifests. For a repository with `GraphRules`, "`project` and problems in one run" and "Relationship properties, references from lists, and the compiler as a call" of "Complete use by the data repository" build both: option A of [List values](plans/data-model.md#list-values), with an empty list as an error that says to leave the field out, and option B of [References from a list](plans/data-model.md#references-from-a-list), where a relationship that a list states twice is one relationship with the properties of both entries. Finished with those two items. A repository without `GraphRules` keeps the rules of 0.2.2.
-2. **Re-keying** (decide). A changed key compiles as one node deleted and another created, which loses the relationships that other programs have on the node. Whether ids change in the source data, and whether anything writes data to the database that cannot be computed again, come first. In the data repository a pull request cannot change an id, and the one other program computes its data again after each merge. Finished with the `RekeyNode` op of [Changing a key](plans/identity.md#changing-a-key) for an edited id, with a change of identity rule still refused, or left until ids change.
+1. **A workflow for a data repository** (Claude). The commands fit a workflow, and no page shows one that has run on GitHub. Finished when `docs/ci.md` holds the two workflows of [A workflow for a data repository](plans/operations.md#a-workflow-for-a-data-repository), after both have run in a scratch repository.
+2. **The guards of `gse plan` and `gse apply`** (decide). `gse plan main feature` with a wrong ref, or `gse plan HEAD HEAD~40`, gives a plan that deletes nodes with exit status 0, and `gse apply` runs it. `gse load` refuses the same step. Under each option but the last, the first line of a plan says how its commits relate, and tests plan every pair of commits of a history with merges. Finished with the chosen option and those tests.
 
    Background:
-   - **A key** is the text that identifies a node, taken from the `id` field of its data file or from the file's path. graphstage matches the nodes of two commits by key alone, so a changed key looks like one node gone and another arrived.
-   - **`RekeyNode`** is a planned op that renames a node in place with `SET n._key = $new`, so that the node keeps its properties and its relationships.
-   - **Snapshots.** The data repository's sync builds the graphs of two commits itself and calls `diff_snapshots` for the ops between them, so graphstage sees no data files, paths or manifests there.
-   - **What no option changes.** Files that name the old id are edited in the same commit, or the plan is refused. A manifest edit that changes the keys of a whole dataset stays refused and needs a rebuild of the database.
-   - **Other programs** write nodes and relationships of their own into the same database. A relationship of theirs at a staged node makes the delete of that node fail, and the apply with it, or goes with the node where the repository sets `foreign_relationships = "detach"`. In the data repository the derive pass is such a program.
-   - **The trigger** is the rule by which the compiler takes a changed key for one node renamed, where it could also be one entity removed and another added. A wrong guess renames the wrong node.
-   - **Ids in the data repository** are built from names and addresses, such as `org:<slug of the name>`. The id change that its design expects is two look-alike organizations folded into one existing id, which `RekeyNode` does not cover.
+   - **`gse load`** plans and applies in one call. It refuses a commit that does not come after the one the graph is at, a commit without nodes, and a load that deletes more than 100 nodes and more than half of the graph. A flag lifts each.
+   - **`gse plan` and `gse apply`** do the same in two calls with a file between them, for a review or for a job without the password. `gse apply` checks that the graph is at the commit the plan starts from, and nothing about where it leads.
 
    Options:
-   1. **Not yet: keep delete and create.**
-      - Pros: nothing to build, and no rename can land on the wrong node. It fits the data repository as it stands.
-      - Cons: properties and labels that another program put on the old node are gone after the apply, and a relationship it attached fails the apply. A corrected typing mistake in an id is a delete and a create, with only a `REIDENTIFICATION` warning in the plan.
-   2. **`RekeyNode`, switched on per manifest** (option A of the plan page): `on_rekey = "rename"` on a manifest treats a file whose own edit changed its key as a rename.
-      - Pros: by design the node keeps the relationships that other programs have on it, with the database tests for that still to write, and plans get smaller: 1,000 ops against 6,000 for 1,000 renamed nodes with two edges each, by the plan page's measurement.
-      - Cons: a few days to a week or more. The trigger goes by file path, so a file that is moved and re-keyed in one commit is missed, and a file reused for another entity renames the old node onto it. Swaps and chains of keys stay open. It does nothing for the data repository's sync, which gives graphstage no paths or manifests.
-   3. **`RekeyNode` with pairs of old and new key that the caller passes to `diff_snapshots`.**
-      - Pros: it reaches the data repository's graph, and the caller names each rename, so none rests on a guess.
-      - Cons: a few days in graphstage, plus work in the data repository: a source for the pairs, and its own apply code, which stops at an op it does not know. It gains nothing there today, because everything that the derive pass writes is computed again. A repository of data files and manifests gets nothing until a trigger is built.
-   4. **Refuse an edited id**: `on_rekey = "refuse"` on a manifest turns an edit of the identity field into a compile error. It can stand alone or beside option 2 or 3.
-      - Pros: under a day, and a corrected typing mistake in an id can no longer delete a node.
-      - Cons: an id that was wrong can be corrected only by deleting the file and adding another. The data repository uses no manifests, and its own checks already stop a pull request from changing an id.
+   1. **The guards of `gse load` in `gse apply`.** The plan file says whether it goes forward.
+      - Pros: both commands that write refuse the same things, with the same flags. A look at a rollback needs no flag.
+      - Cons: a wrong ref shows at the second command. One to two days.
+   2. **A refusal in `gse plan`.** A plan that goes back ends with status 2 without `--allow-rewind`.
+      - Pros: a job stops at the first command. About a day.
+      - Cons: each look at an older commit takes the flag. A forward commit that deletes much by mistake still passes.
+   3. **Leave both.** The guide says that a plan runs in any direction.
+      - Pros: nothing to build.
+      - Cons: a job that goes by the exit status loads the wrong commit.
 
-   Recommended: option 1, because in the data repository a pull request cannot change an id and the other program computes its data again.
-3. **Edge properties** (Claude). An edge has no properties, so with data files and manifests the data of a relationship is a node per relationship and a second hop in queries. The data repository needs the source of every relationship and writes it today with statements of its own beside graphstage's, which go when `gse` loads its graph. For a repository with `GraphRules`, "Relationship properties, references from lists, and the compiler as a call" of "Complete use by the data repository" builds options B and C of [Edge properties](plans/data-model.md#edge-properties), written as `key=` and `props_from=` on `EdgeRule` for a list of mappings and as `node.refer(..., props=...)` in a manifest's `project` method ([Relationships](plans/projection.md#relationships)). The mark on graphstage's relationships comes with the second release ([Ownership](plans/shared-database.md#ownership)). Finished with that item. A repository without `GraphRules` keeps edges without properties.
-
-## Unattended compiles, a slow cold plan and Neptune
-
-Each item waits for a change in how graphstage is used.
-
-1. **A time limit and an allow-list for compiling** (decide). A compile has no time limit and runs every manifest of the commit with the privileges of whoever compiles. Two questions come first: whether a job will compile with nobody watching, which options 1 and 2 are for, and whether a process that can read a credential will compile manifests that the owner did not read, which options 3 and 4 are for. Neither happens today: the owner is the only commit author, the data repository runs no manifest code, and no workflow compiles. The first arrives when the data repository switches to `gse`: its worker then compiles every merged commit unattended, in the process that holds the database password, from a repository that agents write to. What keeps a manifest that nobody read out of that process is a check that the data repository plans for every pull request: `manifests/` of the branch has to equal that of `main` or the copy in the repository of its code, or the check fails before any Python of the branch runs. Options 1 and 2 limit a workflow step and `gse plan`, so neither reaches a compile that hangs in the worker, which needs a limit of its own, an item for that repository's `TODO.md`. Option 3 is the comparison of that check inside graphstage, for a repository without such a check. An agent that writes manifests and runs `gse` in one session already has the access that its manifests get, so that case calls for none of the options. Finished with a time limit on the workflow's steps alone, or with those of options E, D and F of [Manifest code](plans/trust.md#manifest-code) that are chosen.
+   Recommended: option 1, because the guard then stands at every write.
+3. **New and older pending references** (decide). Each plan lists every reference that waits for its record, so a misspelled key waits among those that are meant to. Finished when a plan tells them apart in the chosen way, with a test.
 
    Background:
-   - **A manifest** is a Python class in a file under `manifests/` of a data repository that says which data files become nodes. `gse` runs the file as ordinary Python with the privileges of whoever runs the command, so it can read files and environment variables and open sockets.
-   - **A compile** is the step in which `gse` runs a commit's manifests over its data files. `gse plan` compiles two commits. `gse apply --init` and `check_graph.py`, the check script of `AGENTS.md`, compile after they have read the database password.
-   - **An unattended compile** is one that a job starts with nobody watching, such as a CI workflow that plans each pull request. A compile that hangs there runs until the job's own limit.
-   - **The rule about credentials**, an item of "The first real graph", will have the docs say that a compile runs only where the compiling user can read no credential. Nothing enforces it, and the procedure of `AGENTS.md` keeps `.env` in the folder where `gse plan` runs.
-   - **The planned workflow for a data repository** compiles only in jobs that hold no secret, so a manifest from a pull request finds no credential there.
+   - **A pending reference** comes from a rule with `on_missing="defer"`: `track: track-heron-walk` in a refuge, where no record has that key yet. The plan prints `? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)` and ends with status 0. The commit that adds the track creates the relationship.
+   - **The default**, `"fail"`, makes the same reference an error.
 
    Options:
-   1. **Build nothing, and give the workflow's compiling steps a time limit**, such as `timeout-minutes` on GitHub, as part of "The workflow for a data repository".
-      - Pros: nothing to build or keep, and a hung compile in CI ends as a failed job for one line in the workflow.
-      - Cons: on a laptop an endless loop still holds `gse plan` until Ctrl-C, the failed job gives no hint that a manifest was running, and the rule about credentials stays unenforced.
-   2. **A time limit through a child process** (option E): `gse plan --timeout` runs the compile in a second process and ends it at a limit on wall-clock or CPU time.
-      - Pros: a hung compile ends within the limit on every machine, as an error from `gse`.
-      - Cons: a few days. It stops accidents only, because the child runs as the same user. The default limit has to grow with the repository, and `gse apply --init` and `check_graph.py` compile outside it.
-   3. **An allow-list of manifest files** (option D): the loader runs a manifest file only when its git blob id is in a list kept outside the commit, and `gse trust <ref>` adds the files of a commit after someone has read them. It can be built alone or beside option 1 or 2.
-      - Pros: a manifest file that nobody approved never runs, on any platform and for every way of starting a compile. Commits that change only data need no new approval.
-      - Cons: under a day to a few days. Every manifest edit needs a `gse trust` step, the owner's own included. Where the list lives is open, and a list that a pull request or the compiling agent can edit protects nothing. An approved manifest still runs with full privileges, and the list adds no time limit.
-   4. **A container that only compiles** (option F): a Compose service with no network, a read-only root and no `.env`. It can be built alone as well, where Docker is at hand wherever plans are made.
-      - Pros: it limits what any manifest can read or reach, whether or not someone read it, with no approval step, and Docker's limits on CPU and memory apply.
-      - Cons: under a day to a few days, and a service to keep working. It takes Docker for every plan, and nothing makes anyone use it, since `gse plan` on the host still runs any manifest. A manifest that nobody read still decides what the plan says, so the plan has to be read before it is applied.
+   1. **New since the first commit of the plan.** The plan lists the references that it opens, counts the others, and names a key that is close: `track-heron-walks exists`. `gse plan --fail-on-new-pending` gives a job a status.
+      - Pros: a plan of a pull request shows what the pull request opens. One to two days.
+      - Cons: a reference is shown once, and then only counted. Two plans to one commit from different starts mark it differently.
+   2. **Older than N commits.** A command `gse pending --older-than N` lists the waiting references and fails when one waits for longer.
+      - Pros: a mistake keeps failing until somebody corrects it.
+      - Cons: it says nothing in the pull request that makes the mistake. A few days, and a reference that has to wait for long needs an exception.
+   3. **Leave it.**
+      - Pros: nothing to build, and a repository that never writes `"defer"` is not concerned.
+      - Cons: a misspelled key under `"defer"` never fails.
 
-   Recommended: option 1, because nothing compiles unattended yet and a limit on the step ends a hung compile in a workflow without code.
-2. **A process pool for the cold parse** (decide). A plan parses every matched file of both commits, and graphstage reads YAML with PyYAML's reader written in Python: about 30 s for one pass over 10,000 files of 3.4 kB. A `.json` file goes through Python's C reader and parses about a hundred times faster. The data repository reads its records with a reader of its own and does not pay this cost today. By the owner's decision of 2026-12-22 its YAML files will be planned with `gse`, under `GraphRules`, the class under `manifests/` that turns on the new rules of "Complete use by the data repository". For such a repository "The reader" of that section is option 5: libyaml with the checks of 0.2.2, which a prototype measured at 4.85 s of processor time for 31,466 records against 64.7 s for the reader of 0.2.2. How long a cold plan may take in a repository without `GraphRules` comes first. A repository whose files a script writes leads to option 2. Where large YAML files have to stay, a minute or two needs only the parse cache, seconds on a laptop point to option 3, and seconds in CI point to option 4 or 5. Needs the parse cache, and the time of a cold `gse plan` over a real repository of data files. Finished with option A of [Cold parse](plans/scale.md#cold-parse), and then the cache on disk, or with what the chosen option names.
+   Recommended: option 1, because it shows the mistake in the change that makes it.
+4. **A digest in the plan file** (Claude). `gse apply` applies a value that somebody edited in `plan.json`, and the ledger, the node in the database that records which commit the graph is at, then names one that the graph does not equal. Finished when `write_plan` and `read_plan` in `graphstage/plan.py` write and check a SHA-256 of its content, with a test for an edited value and for a missing line.
+5. **Rules that give two answers** (Claude). A manifest that reads a clock or keeps state between calls compiles without a message, and the graph never equals its commit. Finished with the second evaluation and `gse check --fresh` of [Rules that give two answers](plans/trust.md#rules-that-give-two-answers).
+6. **Mistakes that a plan does not mention** (Claude). Finished when each has a warning or an error and a test:
+   - A file moves, and `mentor: refuges/fernhollow.yaml` in another record still names the old path. The relationship is deleted without a warning.
+   - A file is moved and its `id` edited in one plan. The node is replaced without the `REIDENTIFICATION` warning.
+   - `importlib.import_module("helper")` in a manifest reads a file of the working directory, which is no part of the commit.
+   - A path reference in a field named `größe` gets the type `GR_E`.
+
+   The other [smaller gaps](plans/data-model.md#smaller-gaps) of the data model need a decision first.
+7. **A time limit for a transaction** (Claude). A load waits for the lock of another program for as long as the server lets it. Finished when `gse apply`, `gse load` and `gse clear` take `--timeout`, with a test in which another session holds the lock.
+8. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
 
    Background:
-   - **A cold plan** is a `gse plan` in a process that remembers nothing from an earlier run. Every run is cold today, and so is every CI job.
-   - **The parser** for `.yaml` files, PyYAML's reader written in Python, costs about one microsecond per byte and makes up about 85% of the time of a plan.
-   - **The parse cache** is a planned table inside one `gse` process that parses a file which is the same in both commits once. It belongs to "Rule queries and the parse cache" and halves the parsing of a plan.
-   - **The data repository's records** are 31,466 YAML files of 2 kB on average, 63.9 MB in all. One pass of graphstage's YAML reader over them would take about a minute. Its sync reads them with libyaml, the C parser of option 5, and keeps a cache of its own.
+   - **`cypher-shell`**, the command line client of Neo4j, reads `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`.
+   - **The Docker image of Neo4j** takes each `NEO4J_*` variable for a setting of the server, and does not start on one that it does not know.
 
    Options:
-   1. **Build nothing for the cold parse** (option D of Cold parse). The parse cache of "Rule queries and the parse cache" still halves a plan's parsing.
-      - Pros: nothing to build, and one parser on every machine.
-      - Cons: a cold run over YAML files still pays about 30 s a pass for 10,000 files of 3.4 kB.
-   2. **Write large data files as JSON**, and say so in `AGENTS.md`.
-      - Pros: graphstage's reader took 0.019 ms for a JSON file of 3.6 kB, against 2.6 ms for the same fields as YAML. The gain holds cold and on any number of cores, and JSON avoids YAML's reading of unquoted text as booleans and dates.
-      - Cons: JSON is less pleasant to write and review by hand, and holds no comments. A repository that already holds YAML files needs a commit that renames them.
-   3. **A process pool with the same parser** (option A): worker processes each parse a share of the files.
-      - Pros: the same files are accepted, with the same error text. 10,000 small files went from 1.63 s to 0.4 s on 8 workers.
-      - Cons: a few days, after the parse cache. The gain follows the number of cores, and CI runners have two to four. The measurements used files of 125 bytes. On the data repository's records a pool made a compile from nothing 2.9 times faster with 8 workers and 1.9 times with 4.
-   4. **A cache on disk** (option C of Parse each file once), before the pool or in its place: parsed results are saved under `.git` for the next run.
-      - Pros: a warm one-file plan over 10,000 files took 0.28 s, on any number of cores.
-      - Cons: a few days. The first run on a machine is as slow as today, a wrong cache file gives a wrong plan, and a CI checkout has a new `.git`, so CI gains only when it restores the file.
-   5. **libyaml as the parser** (option B): PyYAML's reader written in C.
-      - Pros: 7 to 9 times faster per file, cold or warm, on any number of cores.
-      - Cons: under a day to write, and a week or more to set every expected error text again, because around tabs and byte order marks it accepts and refuses other files than the Python reader and words errors differently. libyaml becomes a hard requirement.
+   1. **Keep the names of today.**
+      - Pros: nothing to change, and one `.env` can serve graphstage and the container of the server.
+      - Cons: the names mislead for a remote server, and the database can only be given with `--database`.
+   2. **Take the names of `cypher-shell`.**
+      - Pros: a job sets one group of variables for both programs. Under a day.
+      - Cons: the container of the server must not read the same file. Each `.env` that exists has to be edited.
 
-   Recommended: option 1 for repositories without `GraphRules`, because "The reader" and "The move" of "Complete use by the data repository" take most of the cost away for the repository that will go through graphstage's parser.
-3. **A probe of Amazon Neptune** (decide). Every statement is tested against Neo4j 5, and nothing has run on Neptune. Whether Neptune is a target comes first. The data repository's choice of a graph on AWS is open between a Neo4j that its network can reach and Neptune, and its Terraform can create a Neptune cluster. Finished with option C of [Amazon Neptune](plans/history-and-backends.md#amazon-neptune), whose report decides on a dialect layer, or with the two guards of options A and B when Neptune is no target.
+   Recommended: option 2, because a change costs the least while few programs set these names.
+9. **What a commit did to one record** (Claude). `gse show` prints a record at one commit. Finished when `gse show refuge-quillbrook main~1..main` prints what changed, with the field or the rule behind each change.
+
+## Loading into Neo4j
+
+1. **The driver release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused, when threads share a driver ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)). The issue is open and no release fixes it. Finished when a release closes it, `just driver-wait` passes with it in each `--form`, and these name that release: `graphstage/transactions.py`, `graphstage/constraints.py`, `graphstage/README.md`, `tests/test_constraints_neo4j.py`, `scripts/driver_wait.py` and `scripts/README.md`.
+2. **The driver's endless loop after a killed connection** (Claude). When the server kills a connection, the driver sometimes loops without end in the thread that used it. It happened about once in 500 killed connections in runs of the driver, and in none of 140 killed loads. Finished when a script in `scripts/` shows it with the driver alone and the owner has decided about a report to the driver's tracker, or when a release no longer does it.
+
+## Manifest modules that share code
+
+1. **The two choices for shared code** (the owner). A manifest module can register itself under a second name, and the modules after it import from it: `from refuge_rules import folder`, where `folder` builds a manifest class. The loader follows two choices. `docs/shared-manifest-code.md` has the other designs. Finished when the owner keeps both, or picks another design, which then becomes an item here.
+   - The second name lasts until the manifests of the commit have loaded.
+   - `class Refuges(folder("Refuge", "refuges/")): pass` declares a manifest. `Refuges = folder("Refuge", "refuges/")` is an error that says to write the first form.
+
+## Changed ids, manifests of strangers, and Neptune
+
+Each waits for a change in how graphstage is used.
+
+1. **A changed id** (decide). An edited `id` deletes one node and creates another, and the relationships that other programs have on the old node are lost or stop the load. Finished when the chosen option is built, or left until ids change.
 
    Background:
-   - **Amazon Neptune** is the managed graph database of AWS. It accepts openCypher, the open part of Neo4j's query language, over Bolt, which is Neo4j's wire protocol. By AWS's documentation its only uniqueness rule is the id of a node or an edge, and its Bolt server speaks versions 1 to 4.0.
-   - **The uniqueness constraint.** A first load creates a constraint that no two managed nodes share a key, and graphstage's `MERGE` statements rely on it. Neptune has no such statement, so uniqueness there would rest on Neptune's own node id, which changes how every statement finds a node.
-   - **The ledger** is one node in the database that records which commit the graph was built from. Every apply writes to it first to take its lock, so that two applies cannot both go through. Whether a write makes a second transaction wait on Neptune in the same way is untested.
-   - **The driver.** Version 6.4.1 of the `neo4j` package offers Bolt 6.0 and 6.1, 5.0 to 5.8, 4.2 to 4.4 and 3.0, so 3.0 is the only version it shares with Neptune on paper, and nobody has tried the connection.
-   - **The data repository's share.** It takes its statements from graphstage's `emit_op` and sends them with its own apply and ledger code, so support for Neptune needs matching work there.
-   - **The statements of the second release** in [The statements](plans/shared-database.md#the-statements) rest on the uniqueness constraint and on Neo4j's lock rules. By its documentation Neptune also stores no list property and sends no bookmark, so a probe would cover those as well.
+   - **The key** of a node comes from the `id` of its record. graphstage matches two commits by key, so `refuge-quilbrook` corrected to `refuge-quillbrook` looks like one record gone and another arrived. The plan has a `REIDENTIFICATION` warning.
+   - **Other programs** may put relationships of their own on the nodes of graphstage. With `foreign_relationships = "fail"` in the rules they stop a load that deletes the node, and with `"detach"` they go with it.
 
    Options:
-   1. **Stay on Neo4j and close the probe**, with two small guards that have no item yet: `gse apply` reads the server's name and stops when it is not Neo4j (option A), and a test parses every emitted statement with the published openCypher grammar (option B). The data repository applies with code of its own and would need a server check of its own.
-      - Pros: no AWS cost, and no second database to keep the tests passing on. The data repository needs an address and a password for a Neo4j, and no code change.
-      - Cons: the data repository's graph on AWS has to be a Neo4j that the owner runs or rents. A later change of mind starts from the plan page's table of differences between Neptune and Neo4j, which no run has checked.
-   2. **Probe Neptune, then decide from the report** (option C). A script sends each statement that graphstage emits to a real cluster and reports what is accepted.
-      - Pros: about a day of writing turns the plan page's table into facts, and its first result is decisive: whether the 6.x driver connects at all. The data repository's Terraform creates a cluster with one setting, at roughly 70 US dollars a month.
-      - Cons: the cluster sits in private subnets, so the probe has to run inside that network, and it costs money while it stands. A good report still leaves a week or more of work before anything runs on Neptune.
-   3. **Commit to Neptune: the probe, then a dialect layer** (option D), in both repositories. The layer writes each statement in the form that a given database accepts.
-      - Pros: the data repository's graph can live in a managed AWS service inside its own network.
-      - Cons: a week or more in graphstage plus matching work in the data repository, and every statement and database test gets a second database to keep passing. The probe can still show that the driver cannot connect over Bolt, which leaves Neptune's HTTPS interface (option E): a further week or more, after "Batched apply with row counts".
+   1. **Keep delete and create.**
+      - Pros: nothing to build, and no rename can land on the wrong node.
+      - Cons: the relationships of other programs have to be added again.
+   2. **Rename the node in place**, where a manifest says `on_rekey = "rename"`.
+      - Pros: relationships stay. 1,000 changed ids with two relationships each are 1,000 ops in place of 6,000.
+      - Cons: a week or more. A file that is reused for another record renames the wrong node, and a file that moves and changes its id at once is missed.
+   3. **Refuse an edited id**, where a manifest says `on_rekey = "refuse"`.
+      - Pros: under a day, and no typing mistake replaces a node.
+      - Cons: a wrong id can only be corrected by a new file and a deleted one.
 
-   Recommended: option 1, because both repositories write and test their statements for Neo4j, and Neptune costs a week or more even after a good report.
+   Recommended: option 1, until ids change in a graph that other programs add relationships to.
+2. **Compiling manifests that nobody has read** (decide). A manifest runs as ordinary Python and can put a password from the environment into `plan.json`. The choice depends on whether a job will compile branches of people whom the operator does not know. Finished with the chosen option.
+
+   Background:
+   - **`gse plan`** needs no password. `gse load` and `gse check` compile in the process that connects, so a manifest can read the password there. `gse apply` runs no manifest.
+   - **A compile** has no time limit, so a loop without an end runs until somebody stops it.
+
+   Options:
+   1. **Nothing in graphstage.** The workflow plans in a job without a secret and with a time limit of its own.
+      - Pros: nothing to build, and the password is out of reach.
+      - Cons: on a laptop a manifest can read what its user can read.
+   2. **The rules of a reviewed commit.** `gse plan main feature --rules-from main` reads the data of the branch with the manifests of `main`.
+      - Pros: no code of the branch runs. About a day.
+      - Cons: a branch that changes data and manifests together shows errors.
+   3. **A list of approved manifests.** A manifest runs once `gse trust <ref>` has added its file to a list outside the repository.
+      - Pros: it covers every command.
+      - Cons: a few days, and one more step for each edit of a manifest, also for the owner.
+   4. **A container without network, secrets and write access.**
+      - Pros: it limits any manifest, whether somebody read it or not.
+      - Cons: a day or more, Docker for each plan, and nothing makes anybody use it.
+
+   Recommended: option 1, because no job compiles the branch of a stranger today.
+3. **Amazon Neptune** (decide). graphstage writes to Neo4j 5, and nothing has run on Neptune. The choice depends on whether somebody wants a graph there. Finished with the chosen option.
+
+   Background:
+   - **Neptune** is the graph database that AWS runs. It accepts openCypher, the open form of Neo4j's query language.
+   - **By its documentation** it has no uniqueness constraint, stores no lists, sends no proof of a commit that graphstage could check, and speaks an older protocol than the current driver. graphstage relies on the first three.
+
+   Options:
+   1. **Neo4j only.** The commands stop at a server that is no Neo4j.
+      - Pros: under a day, with a clear message in place of a refused statement.
+      - Cons: a graph on AWS needs a Neo4j that somebody runs or rents.
+   2. **A probe.** A script sends each statement to a cluster and reports what is accepted.
+      - Pros: about a day, and it replaces reading by facts.
+      - Cons: a cluster costs money while it stands, and support is still to be built.
+   3. **Support.** The probe, then statements for a second kind of server.
+      - Pros: the graph can live in a service that AWS runs.
+      - Cons: a week or more, two databases to test, and list properties need another form.
+
+   Recommended: option 1, because nobody has a cluster and a use for it.
 
 ## Done recently
 
-- 2026-12-24: The owner's rule for other programs' data in the design pages: [plans/shared-database.md](plans/shared-database.md), with the pages beside it brought in line.
-- 2026-12-24: The design for complete use by the data repository: [plans/complete-use.md](plans/complete-use.md) and six pages beside it, with a prototype of the engine and runs of loads beside another program on Neo4j 5.26.
-- 2026-12-22: Release 0.2.2, which finishes the work of "Loading into Neo4j" and "Manifest modules that share code" as it stood:
-  - A first load stops with `LedgerError` at a constraint of another shape under one of graphstage's names.
-  - An apply or a first load whose commit the server did not confirm raises the driver's `IncompleteCommit`, and `gse apply` exits with status 2. Runs showed the false success after `dbms.killConnection` on Neo4j 5.2 to 5.5, 5.11, 5.20, 5.26 and 2026.11, and after a `docker stop` or restart. An error at commit other than a refusal raises it as well: a server that is shutting down stores the plan and answers `DatabaseUnavailable`, where 0.2.1 said that the transaction was rolled back. `just neo4j <release>` starts another release of Neo4j for the database tests.
-  - A relationship that another session deletes while an apply looks for relationships the plan does not manage is left out, where it raised `TypeError`.
-  - The database tests pass on Neo4j 2026.11.0. Three of its five failures came from the tests, and both cases of `test_a_change_of_sign_on_a_zero_reaches_the_database` are expected failures there: that server keeps the sign of a stored zero, which SPEC §6 states.
-  - The notes on the wait in the neo4j driver name the affected releases and link issue 1388, and `just driver-wait` shows the fault with the driver alone. Nothing was sent to the driver's tracker.
-  - Every statement that the database refuses inside the transaction raises `ApplyError`, which carries `code` and `retryable`. `gse apply` keeps exit status 2 and says when to run the command again.
-  - Each load removes the second names of its manifest modules when it ends, and the forms of code left behind by another compile that SPEC §2.4 lists are refused. A top-level name for a shared class is refused unless a manifest extends it with its label and `matches` unchanged. `docs/shared-manifest-code.md` explains both choices.
-- 2026-12-22: A pull request to the data repository puts into its `TODO.md` what graphstage found about its loader, and the figures its graph should collect.
-- 2026-12-21: Release 0.2.1. A changeset with two ops that the phases run wrongly is refused, a first load keeps an index of the user's that has the name of a constraint, a refused statement leaves no thread of a shared driver waiting, a manifest class that belongs to another manifest module is an error, and `gse --version` prints the version.
+- 2026-12-26: The model of 0.3.0. Every repository declares `GraphRules`. A record is a file or a folder with a marker, with lists, dates, times, references from lists, properties on relationships and a relationship to the record above it. A graph that an earlier release loaded is cleared and loaded again.
+- 2026-12-26: One compiler for every commit, with a reader on libyaml. It lists all mistakes of a commit in one run, and random histories test that a plan and a build from nothing give the same graph.
+- 2026-12-26: Loads in batches and in several transactions, which can be finished after an interruption, leave the relationships of other programs alone, and check that each commit was stored.
+- 2026-12-26: `gse load`, `gse check`, `gse show`, `gse ledger` and `gse clear`.
+- 2026-12-26: The tests run on each pull request, on Python 3.12 to 3.15 and with a Neo4j.
+- 2026-12-26: The guides and the reference for 0.3.0. The pages under `plans/` hold what is still open.
+- 2026-12-24: The designs for records in folders and for a database that other programs build on.
+- 2026-12-22: Release 0.2.2, with errors for a commit that the database did not confirm, for other constraints under graphstage's names, and for manifest classes that are left over from another compile.
+- 2026-12-22: What graphstage found about the loader of another repository went to the `TODO.md` of that repository.
+- 2026-12-21: Release 0.2.1, with fixes for wrong orders of ops, refused statements and shared drivers.
 - 2026-12-21: Release 0.2.0, with the fixes for the issues that a consuming agent filed (pull request #24).
