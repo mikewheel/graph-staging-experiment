@@ -119,7 +119,26 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 ## Loading into Neo4j
 
 1. **The driver release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused, when threads share a driver ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)). The issue is open and no release fixes it. Finished when a release closes it, `just driver-wait` passes with it in each `--form`, and these name that release: `graphstage/transactions.py`, `graphstage/constraints.py`, `graphstage/README.md`, `tests/test_constraints_neo4j.py`, `scripts/driver_wait.py` and `scripts/README.md`.
-2. **The driver's endless loop after a killed connection** (Claude). When the server kills a connection, the driver sometimes loops without end in the thread that used it. It happened about once in 500 killed connections in runs of the driver, and in none of 140 killed loads. Finished when a script in `scripts/` shows it with the driver alone and the owner has decided about a report to the driver's tracker, or when a release no longer does it.
+2. **The driver's endless loop after a killed connection** (decide). A Neo4j that closes a connection just before it handles a `PULL` can answer that message with `IGNORED`, and releases 5.21.0 to 6.4.1 of the neo4j driver then loop without end in `Result.__iter__`. `just driver-loop` shows it every time, and [scripts/README.md](scripts/README.md#driver_looppy) has the steps and how often it happens. The driver's tracker has no report of it. Finished when the chosen option is carried out and, after a report, a release passes `just driver-loop` and `SPEC.md` and `scripts/` name it.
+
+   Background:
+   - **What a user of graphstage sees** is a `gse` command that keeps a processor busy and prints nothing more. Ctrl-C ends it, twice for `apply`, `load` and `clear`, and the command can be run again. It takes a server that closes the connection at the wrong moment: 3 of 800 connections killed during a long read, and 3 of about 8,200 killed during short statements.
+   - **What graphstage can do** is little. No setting of the driver ends the loop, because the loop neither waits nor reads. `fetch_size=-1` asks for all records at once, which leaves one such moment for each statement. A replacement for the driver's own method would end the loop, and would depend on inner modules that moved between two releases.
+   - **The correction in the driver** belongs in `Response.on_ignored`, in `_common.py` of its `_sync/io/_bolt` and `_async/io/_bolt`: an `IGNORED` that follows no failure and no `RESET` is a lost connection. With it, a read that looped in 44 of 400 killed connections looped in none of 400, and the driver's own unit tests of `io` and `work` pass.
+   - **A lost commit.** When the server ignores a `COMMIT`, it stores nothing and `tx.commit()` returns without an error. The same correction makes it raise. Most lost commits come from a fault of the server: as it closes the connection of an open transaction, it sends a `SUCCESS` that nobody asked for, and the driver takes it for the answer to `COMMIT`. Of 2,039 lost commits, 40 had `IGNORED` and 1,999 this `SUCCESS`. graphstage notices both by the missing bookmark (`graphstage/transactions.py`).
+
+   Options:
+   1. **Report it.** An issue with a short program, the place and the correction. The `SUCCESS` that the server sends would be an issue of its own, for neo4j/neo4j.
+      - Pros: the driver's maintainers can correct the loop for everybody, and graphstage needs no code. Under an hour.
+      - Cons: the issue stands under the owner's name, with questions to answer. The loop stays until a release.
+   2. **Report it with a pull request.** The correction for both forms of the driver, with tests.
+      - Pros: likely to be released sooner.
+      - Cons: Neo4j asks for a signed contributor agreement. About a day, and the maintainers may want another correction.
+   3. **Leave it.**
+      - Pros: nothing to do, and Ctrl-C ends the loop.
+      - Cons: a job without a time limit runs until somebody stops it, and nobody is known to work on the fault.
+
+   Recommended: option 1, because the cause and a correction are known and nobody else has reported them.
 
 ## Manifest modules that share code
 
@@ -191,6 +210,7 @@ Each waits for a change in how graphstage is used.
 
 ## Done recently
 
+- 2026-12-26: The cause of the driver's endless loop after a killed connection, with `just driver-loop` to show it and the releases that have it.
 - 2026-12-26: A plan warns with `BROKEN_PATH` when a field such as `mentor: refuges/fernhollow.yaml` leads to no record any more or misspells the path of one, `gse show` prints the warnings of a record, and `importlib.import_module` in a manifest follows the rules of an `import` statement.
 - 2026-12-26: `gse apply`, `gse load` and `gse clear` take `--timeout`, which ends a transaction that waits for the lock of another program.
 - 2026-12-26: A record that two manifests with an `identity` take gives a `SEVERAL_KINDS` warning, so that a `matches` that takes too much is seen.

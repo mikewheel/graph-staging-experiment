@@ -45,6 +45,10 @@ check-neo4j:
 driver-wait *args:
     {{ run }} python scripts/driver_wait.py "$@"
 
+# Show whether the neo4j driver loops without end after a killed connection
+driver-loop:
+    {{ run }} python scripts/driver_loop.py
+
 # Start the bundled empty Neo4j; after `just neo4j-down`, `just neo4j 5.1.0` starts that release
 neo4j tag="5":
     NEO4J_TAG={{ tag }} {{ compose }} --profile db up -d --wait neo4j
