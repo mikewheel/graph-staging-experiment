@@ -1,347 +1,589 @@
-"""Plans: a changeset with the two commits it leads from and to.
+"""A plan: the ops that lead from one graph to another, with everything that a
+reader of the change has to know. A plan can be written to a file and applied
+later, by a process that runs no manifest.
 
-`gse plan <from> <to>` writes one as plan.json, and `gse apply` applies it
-if the ledger is still at its starting commit (SPEC §7). The JSON form is the
-same bytes on every run (SPEC §8): ops in phase order, annotations sorted,
-every collection sorted, with the Cypher text of each op included. A golden
-plan file therefore pins the ops and the emitted statements together.
+The file is one JSON document with a line for each op, reference, warning and
+error. The same plan gives the same bytes on every run.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 
-from .errors import CompileFailed, PlanFormatError
+from .errors import GraphStageError, OpError, PlanFormatError
+from .model import Key, frozen_props
 from .ops import (
-    Changeset,
+    AddLabel,
     CompileError,
     CompileWarning,
     CreateEdge,
     CreateNode,
+    DeleteEdge,
+    DeleteNode,
+    Op,
     PendingEdge,
-    changeset_problem,
-    compile_errors,
-    compile_warnings,
+    RemoveLabel,
+    SetEdgeProps,
+    SetProps,
+    StateOp,
     op_from_dict,
     op_problem,
     op_to_dict,
-    pending_edges,
+    ops_problem,
 )
-from .order import order_state_ops, phase_of
-from .text import shown, visible, visible_block
+from .order import in_order, phase_of
+from .text import printable, shown, visible, visible_block
+from .values import value_from_json, value_to_json
 
-PLAN_FORMAT = 1
+PLAN_FORMAT = 2
+FOREIGN_RELATIONSHIPS = ("fail", "detach")
 
-PHASE_TITLES = {
-    1: "Phase 1 — create nodes",
-    2: "Phase 2 — set props / flip labels",
-    3: "Phase 3 — create edges",
-    4: "Phase 4 — delete edges",
-    5: "Phase 5 — delete nodes",
+# The kinds of name that a plan can bring into a graph, and what carries each.
+NAME_KINDS = {
+    "label": "node(s)",
+    "relationship type": "relationship(s)",
+    "property": "node(s)",
+    "relationship property": "relationship(s)",
 }
+
+
+def is_commit_id(value: object) -> bool:
+    """Whether a value is the full id of a commit or of a tree."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
+
+
+@dataclass(frozen=True)
+class Side:
+    """One end of a plan: the commit, its tree, and the rules and the version
+    of the compiler that gave its graph. `commit` is None for a tree that no
+    commit names."""
+
+    commit: str | None
+    tree: str | None
+    rules: str | None
+    compile_version: int | None
+
+    def __post_init__(self) -> None:
+        for name in ("commit", "tree"):
+            value = getattr(self, name)
+
+            if value is not None and not is_commit_id(value):
+                kind = "" if isinstance(value, str) else f" of the type {type(value).__name__}"
+
+                raise ValueError(f"{name!r} must be a full object id of git, not {shown(value)}{kind}")
+
+        if self.rules is not None and not isinstance(self.rules, str):
+            raise ValueError(f"'rules' must be text, not {shown(self.rules)}")
+
+        if self.compile_version is not None and type(self.compile_version) is not int:
+            raise ValueError(f"'compile_version' must be a whole number, not {shown(self.compile_version)}")
 
 
 @dataclass(frozen=True)
 class Plan:
-    """from_ref is None only for a cold start (`apply --init`), where the
-    changeset creates the whole graph from nothing."""
+    """The change to the graph of the commit `target`.
 
-    from_ref: str | None
-    to_ref: str
-    changeset: Changeset
+    `source` is the side that the plan starts from. It is None for a plan from
+    nothing, and for one from the graph as it was read from the database, which
+    has in `ledger` the ledger as it was read.
+
+    `names` holds what the target has and the source lacks, as
+    `(kind, name, count)` with a kind of `NAME_KINDS`, and `unused` the
+    declared rules that gave nothing.
+
+    A plan sorts its ops into the order in which they run, and its other lists
+    too. It raises OpError for ops that cannot be one plan."""
+
+    source: Side | None
+    target: Side
+    foreign_relationships: str
+    ops: tuple[StateOp, ...] = ()
+    pending: tuple[PendingEdge, ...] = ()
+    warnings: tuple[CompileWarning, ...] = ()
+    errors: tuple[CompileError, ...] = ()
+    names: tuple[tuple[str, str, int], ...] = ()
+    unused: tuple[str, ...] = ()
+    ledger: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
-        # Writing and applying a plan each read the ops more than once.
-        if not isinstance(self.changeset, list):
-            object.__setattr__(self, "changeset", list(self.changeset))
+        if self.foreign_relationships not in FOREIGN_RELATIONSHIPS:
+            raise ValueError(
+                "'foreign_relationships' must be 'fail' or 'detach', not "
+                f"{shown(self.foreign_relationships)}"
+            )
+
+        ops = tuple(self.ops)
+        lists = {
+            "pending": sorted(self.pending, key=_pending_position),
+            "warnings": sorted(self.warnings, key=_entry_position),
+            "errors": sorted(self.errors, key=_entry_position),
+            "names": sorted(map(tuple, self.names), key=_name_position),
+            "unused": sorted(map(printable, self.unused)),
+        }
+        annotations = (*lists["pending"], *lists["warnings"], *lists["errors"])
+        problem = ops_problem(ops) or next(filter(None, map(op_problem, annotations)), None)
+
+        if problem is not None:
+            raise OpError(problem)
+
+        if ops and lists["errors"]:
+            raise ValueError("a plan with errors holds no ops")
+
+        for name, items in {"ops": in_order(ops), **lists}.items():
+            object.__setattr__(self, name, tuple(items))
+
+        if self.ledger is not None:
+            object.__setattr__(self, "ledger", frozen_props(self.ledger))
+
+    @cached_property
+    def created(self) -> tuple[Key, ...]:
+        """The keys of the nodes that the plan creates."""
+        return tuple(
+            op.key
+            for op in self.ops
+            if isinstance(op, CreateNode)
+        )
+
+    @cached_property
+    def deleted(self) -> tuple[Key, ...]:
+        """The keys of the nodes that the plan deletes."""
+        return tuple(
+            op.key
+            for op in self.ops
+            if isinstance(op, DeleteNode)
+        )
+
+    @cached_property
+    def changed(self) -> tuple[Key, ...]:
+        """Every other key that an op names: a node whose properties or labels
+        change, and both ends of a relationship that is created, changed or
+        deleted."""
+        named: set[Key] = set()
+
+        for op in self.ops:
+            named.update((op.src, op.dst) if phase_of(op) in (3, 4) else (op.key,))
+
+        return tuple(sorted(named.difference(self.created, self.deleted)))
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether there is nothing to apply and no error. Pending references,
+        warnings and names do not count."""
+        return not self.ops and not self.errors
+
+    def summary(self) -> dict[str, int]:
+        """How many ops, nodes, references and entries the plan holds."""
+        return {
+            "ops": len(self.ops),
+            "created": len(self.created),
+            "changed": len(self.changed),
+            "deleted": len(self.deleted),
+            "pending": len(self.pending),
+            "names": len(self.names),
+            "warnings": len(self.warnings),
+            "errors": len(self.errors),
+        }
 
 
-def build_plan(repo, from_ref, to_ref) -> Plan:
-    """Compile the range from `from_ref` to `to_ref` into a Plan. The
-    starting graph is `materialize(from_ref)`, which equals the graph a
-    database at that commit holds (SPEC §8). A range can span any number of
-    commits."""
-    from .compile import compile_delta, materialize
-    from .gitio import git_delta, resolve_commit
-
-    from_commit = resolve_commit(repo, from_ref)
-    to_commit = resolve_commit(repo, to_ref)
-    prev = materialize(repo, from_commit)
-    delta = git_delta(repo, from_commit, to_commit)
-    changeset = compile_delta(prev, repo, from_commit, to_commit, delta)
-
-    return Plan(str(from_commit.id), str(to_commit.id), changeset)
+def _pending_position(edge: PendingEdge) -> tuple:
+    return (edge.src, edge.type, edge.dst, repr(edge))
 
 
-def build_init_plan(repo, ref) -> Plan:
-    """The cold-start plan: the whole tree at `ref` compiled from nothing,
-    from_ref None. What `gse apply --init` replays onto an empty database.
-    Raises CompileFailed for a tree that does not compile."""
-    from .compile import compile_delta
-    from .gitio import git_delta, resolve_commit
-    from .model import Snapshot
-
-    commit = resolve_commit(repo, ref)
-    changeset = compile_delta(Snapshot.empty(), repo, None, commit, git_delta(repo, None, commit))
-    errors = compile_errors(changeset)
-
-    if errors:
-        raise CompileFailed(tuple(errors))
-
-    return Plan(None, str(commit.id), changeset)
-
-
-def _sorted_dicts(ops) -> list[dict]:
-    return sorted((op_to_dict(op) for op in ops), key=lambda d: json.dumps(d, sort_keys=True))
-
-
-def plan_to_json(plan: Plan) -> str:
-    """The canonical wire form. Byte-deterministic: same repo, same refs ->
-    the same file, always. It holds the ops in execution order, so two plans
-    are compared by this text. Raises PlanFormatError for a plan that
-    `plan_from_json` would refuse."""
-    from .emit import statements_of
-
-    problem = (
-        _ref_problem(plan.from_ref, plan.to_ref)
-        or next(filter(None, map(op_problem, plan.changeset)), None)
-        or changeset_problem(plan.changeset)
+def _entry_position(entry: CompileWarning | CompileError) -> tuple:
+    return (
+        entry.code,
+        entry.subject,
+        entry.file,
+        entry.place,
+        entry.detail,
+        repr(entry),
     )
 
-    if problem is not None:
-        raise PlanFormatError(f"cannot write this plan: {problem}")
 
-    ordered = order_state_ops(plan.changeset)
-    payload = {
+def _name_position(name: tuple[str, str, int]) -> tuple:
+    kind, text, count = name
+
+    if kind not in NAME_KINDS:
+        raise ValueError(f"the name {shown(text)} is of the unknown kind {shown(kind)}")
+
+    return (list(NAME_KINDS).index(kind), text, count)
+
+
+# --- the plan file ------------------------------------------------------------
+
+_LISTS: dict[str, tuple[type, ...]] = {
+    "errors": (CompileError,),
+    "warnings": (CompileWarning,),
+    "ops": StateOp.__args__,
+    "pending": (PendingEdge,),
+}
+_TOP = (
+    "graphstage_plan",
+    "from",
+    "to",
+    "foreign_relationships",
+    "ledger",
+    *_LISTS,
+    "names",
+    "unused",
+)
+
+
+def write_plan(plan: Plan) -> str:
+    """The text of a plan file."""
+    ledger = plan.ledger
+
+    if ledger is not None:
+        ledger = {
+            name: value_to_json(value)
+            for name, value in ledger.items()
+        }
+
+    document = {
         "graphstage_plan": PLAN_FORMAT,
-        "from_ref": plan.from_ref,
-        "to_ref": plan.to_ref,
-        "ops": [op_to_dict(op) for op in ordered],
-        "pending": _sorted_dicts(pending_edges(plan.changeset)),
-        "warnings": _sorted_dicts(compile_warnings(plan.changeset)),
-        "errors": _sorted_dicts(compile_errors(plan.changeset)),
-        "statements": [
-            {"cypher": statement.cypher, "params": statement.params}
-            for op in ordered
-            for statement in statements_of(op)
-        ],
+        "from": _side_to_json(plan.source),
+        "to": _side_to_json(plan.target),
+        "foreign_relationships": plan.foreign_relationships,
+        "ledger": ledger,
+        **{
+            name: map(op_to_dict, getattr(plan, name))
+            for name in _LISTS
+        },
+        "names": plan.names,
+        "unused": plan.unused,
+    }
+    lines = [
+        f"  {json.dumps(name)}: {_listed(value) if name in (*_LISTS, 'names', 'unused') else _json(value)}"
+        for name, value in document.items()
+    ]
+
+    return "{\n" + ",\n".join(lines) + "\n}\n"
+
+
+def _json(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _listed(items: Iterable[object]) -> str:
+    """A list with a line for each element."""
+    lines = ",\n".join(
+        f"    {_json(item)}"
+        for item in items
+    )
+
+    return f"[\n{lines}\n  ]" if lines else "[]"
+
+
+def _side_to_json(side: Side | None) -> dict | None:
+    if side is None:
+        return None
+
+    return {
+        name: getattr(side, name)
+        for name in sorted(Side.__dataclass_fields__)
     }
 
-    return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False) + "\n"
 
-
-def plan_from_json(text: str) -> Plan:
-    """Rebuild a Plan from its wire form. The statements are not read back:
-    an apply makes them again from the ops, and the ones in the file are for
-    review. Raises PlanFormatError for text that is not a plan, including a
-    plan with a field of the wrong type or with two ops that do not go
-    together (SPEC §4)."""
+def read_plan(text: str) -> Plan:
+    """The plan that `write_plan` wrote as `text`. Raises PlanFormatError for a
+    text that is no plan of this format, and OpError for one whose ops cannot
+    be applied."""
     try:
-        payload = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise PlanFormatError(f"not JSON: {exc}") from exc
-    except UnicodeDecodeError as exc:
-        raise PlanFormatError(f"not UTF-8 text: {exc}") from exc
+        document = _document(text)
+        _check_names(document, _TOP, "the plan")
+
+        return Plan(
+            source=None if document["from"] is None else _side_from_json(document["from"], "from"),
+            target=_side_from_json(document["to"], "to"),
+            foreign_relationships=document["foreign_relationships"],
+            names=tuple(map(_name_from_json, _elements(document, "names"))),
+            unused=tuple(map(_text_from_json, _elements(document, "unused"))),
+            ledger=_ledger_from_json(document["ledger"]),
+            **{
+                name: _ops_from_json(document, name)
+                for name in _LISTS
+            },
+        )
+    except GraphStageError:
+        raise
     except ValueError as exc:
-        # Python refuses to read an integer of more than 4,300 digits.
-        raise PlanFormatError("not a graphstage plan: it holds a number too long to read") from exc
+        raise PlanFormatError(f"malformed plan: {exc}") from exc
     except RecursionError as exc:
         raise PlanFormatError("not a graphstage plan: its JSON is nested too deeply to read") from exc
 
-    if not isinstance(payload, dict) or payload.get("graphstage_plan") != PLAN_FORMAT:
-        raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {text[:80]!r}")
 
-    changeset: Changeset = []
+def _document(text: str) -> dict[str, object]:
+    try:
+        document = json.loads(text, parse_constant=_refuse_constant)
+    except PlanFormatError:
+        raise
+    except json.JSONDecodeError as exc:
+        raise PlanFormatError(f"not JSON, or cut off: {exc}") from exc
+    except ValueError as exc:
+        # Python refuses to read an integer of more than 4,300 digits.
+        raise PlanFormatError("not a graphstage plan: it holds a number too long to read") from exc
+
+    if not isinstance(document, dict) or document.get("graphstage_plan") != PLAN_FORMAT:
+        raise PlanFormatError(f"not a graphstage plan of format {PLAN_FORMAT}: {shown(text[:80])}")
+
+    return document
+
+
+def _refuse_constant(name: str) -> None:
+    """Python reads `NaN` and `Infinity`, which are no JSON."""
+    raise PlanFormatError(f"not JSON: it holds {name}")
+
+
+def _check_names(
+    value: Mapping[str, object],
+    known: Iterable[str],
+    where: str,
+) -> None:
+    for name in known:
+        if name not in value:
+            raise PlanFormatError(f"malformed plan: {where} has no {name!r}")
+
+    unknown = sorted(value.keys() - set(known))
+
+    if unknown:
+        raise PlanFormatError(f"malformed plan: {where} has the unknown name {shown(unknown[0])}")
+
+
+def _side_from_json(value: object, name: str) -> Side:
+    if not isinstance(value, dict):
+        raise PlanFormatError(f"malformed plan: {name!r} must be an object, not {shown(value)}")
+
+    _check_names(value, Side.__dataclass_fields__, repr(name))
 
     try:
-        for section in ("ops", "warnings", "errors", "pending"):
-            if not isinstance(payload[section], list):
-                raise ValueError(f"{section!r} must be a list")
-
-            changeset.extend(
-                op_from_dict(d)
-                for d in payload[section]
-            )
-
-        from_ref, to_ref = payload["from_ref"], payload["to_ref"]
-    except KeyError as exc:
-        raise PlanFormatError(f"malformed plan: it has no {exc.args[0]!r}") from exc
+        return Side(**value)
     except ValueError as exc:
-        raise PlanFormatError(f"malformed plan: {exc}") from exc
-
-    problem = _ref_problem(from_ref, to_ref) or changeset_problem(changeset)
-
-    if problem is not None:
-        raise PlanFormatError(f"malformed plan: {problem}")
-
-    return Plan(from_ref, to_ref, changeset)
+        raise PlanFormatError(f"malformed plan: {name!r}: {exc}") from exc
 
 
-def _ref_problem(from_ref, to_ref) -> str | None:
-    """What is wrong with a plan's two refs, or None."""
-    if not is_commit_id(to_ref):
-        return f"'to_ref' must be a full commit id, not {shown_ref(to_ref)}"
+def _elements(document: Mapping[str, object], name: str) -> list:
+    value = document[name]
 
-    if from_ref is not None and not is_commit_id(from_ref):
-        return f"'from_ref' must be a full commit id or null, not {shown_ref(from_ref)}"
+    if not isinstance(value, list):
+        raise PlanFormatError(f"malformed plan: {name!r} must be a list, not {shown(value)}")
 
-    return None
+    return value
 
 
-def shown_ref(value) -> str:
-    """A ref for an error message, with the type of one that is no string. A
-    pygit2.Oid would otherwise look like the commit id that is asked for."""
-    if value is None or isinstance(value, str):
-        return shown(value)
+def _ops_from_json(document: Mapping[str, object], name: str) -> list[Op]:
+    found = []
 
-    return f"{shown(value)} of type {type(value).__name__}"
+    for index, item in enumerate(_elements(document, name)):
+        try:
+            op = op_from_dict(item)
+        except (PlanFormatError, OpError) as exc:
+            raise type(exc)(f"malformed plan: {name}[{index}]: {exc}") from exc
+
+        if not isinstance(op, _LISTS[name]):
+            raise PlanFormatError(f"malformed plan: {name}[{index}]: {type(op).__name__} has no place here")
+
+        found.append(op)
+
+    return found
 
 
-def is_commit_id(value) -> bool:
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) is not None
-
-
-def describe_op(op) -> str:
-    """One op as the line `gse plan` prints for it."""
-    from .ops import (
-        AddLabel,
-        CreateEdge,
-        CreateNode,
-        DeleteEdge,
-        DeleteNode,
-        RemoveLabel,
-        SetProps,
-    )
-
-    def names(collection) -> str:
-        return ", ".join(
-            visible(name)
-            for name in sorted(collection)
-        )
-
-    match op:
-        case CreateNode(key=key, labels=labels, props=props):
-            label_text = "".join(
-                f":{visible(label)}"
-                for label in sorted(labels)
-            )
-
-            return f"+ ({visible(key)} {label_text}) props: {names(props)}"
-        case SetProps(key=key, set=set_, unset=unset):
-            parts = []
-
-            if set_:
-                parts.append(f"set: {names(set_)}")
-
-            if unset:
-                parts.append(f"unset: {names(unset)}")
-
-            return f"~ ({visible(key)}) {'; '.join(parts)}"
-        case AddLabel(key=key, label=label):
-            return f"+ ({visible(key)}):{visible(label)}"
-        case RemoveLabel(key=key, label=label):
-            return f"- ({visible(key)}):{visible(label)}"
-        case CreateEdge(src_key=src, type=rel, dst_key=dst):
-            return f"+ ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
-        case DeleteEdge(src_key=src, type=rel, dst_key=dst):
-            return f"- ({visible(src)})-[{visible(rel)}]->({visible(dst)})"
-        case DeleteNode(key=key):
-            return f"- ({visible(key)})"
+def _name_from_json(value: object) -> tuple[str, str, int]:
+    match value:
+        case [str(), str(), int() as count] if count > 0 and count is not True:
+            return tuple(value)
         case _:
-            return repr(op)
+            raise ValueError(f"'names' holds {shown(value)}, which is no kind, name and count")
 
 
-def describe_annotation(
-    mark: str,
-    annotation: CompileWarning | CompileError,
-) -> str:
-    """A warning or an error as the line `gse plan` prints for it. A detail
-    of several lines keeps them, indented under the first."""
-    detail = visible_block(annotation.detail, "      ")
+def _text_from_json(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"'unused' holds {shown(value)}, which is no text")
 
-    return f"{mark} {annotation.code} {visible(annotation.subject)}: {detail}"
+    return value
+
+
+def _ledger_from_json(value: object) -> dict[str, object] | None:
+    if value is None:
+        return None
+
+    if not isinstance(value, dict):
+        raise ValueError(f"'ledger' must be an object or null, not {shown(value)}")
+
+    return {
+        name: value_from_json(content)
+        for name, content in value.items()
+    }
+
+
+# --- the printed plan ---------------------------------------------------------
+
+_PHASE_TITLES = {
+    1: "Phase 1 — create nodes",
+    2: "Phase 2 — set props / flip labels",
+    3: "Phase 3 — create edges / set edge props",
+    4: "Phase 4 — delete edges",
+    5: "Phase 5 — delete nodes",
+}
+_FIRST_PLACES = 3  # of an entry that was found several times
 
 
 def render_plan(plan: Plan) -> str:
-    """The text `gse plan` prints: the ops by phase, then the open
-    obligations, the warnings, the errors and a summary line."""
-    short_from = (plan.from_ref or "∅")[:7]
-    lines = [f"Plan: {short_from} -> {plan.to_ref[:7]}"]
-    ordered = order_state_ops(plan.changeset)
-
-    if not ordered:
-        lines.append("  (no state changes)")
-
-    current_phase = None
-
-    for op in ordered:
-        if phase_of(op) != current_phase:
-            current_phase = phase_of(op)
-            lines.append(f"{PHASE_TITLES[current_phase]}:")
-
-        lines.append(f"  {describe_op(op)}")
-
-    lines.extend(_annotation_lines(plan.changeset))
-    lines.append(
-        f"Summary: {len(ordered)} op(s), {len(pending_edges(plan.changeset))} pending, "
-        f"{len(compile_warnings(plan.changeset))} warning(s), "
-        f"{len(compile_errors(plan.changeset))} error(s)"
-    )
-
-    return "\n".join(lines)
-
-
-def render_cold_start(plan: Plan) -> str:
-    """What `gse apply --init` prints once the graph is written: the open
-    obligations and the warnings, then how much was created."""
-    nodes = sum(
-        isinstance(op, CreateNode)
-        for op in plan.changeset
-    )
-    edges = sum(
-        isinstance(op, CreateEdge)
-        for op in plan.changeset
-    )
+    """The text that `gse plan` prints: the ops by phase, the new names, the
+    unused rules, the pending references, the warnings, the errors, and a line
+    of counts at the end."""
+    counts = plan.summary()
+    of_the_source = [
+        error
+        for error in plan.errors
+        if error.side == "from"
+    ]
+    of_the_target = [
+        error
+        for error in plan.errors
+        if error.side != "from"
+    ]
 
     return "\n".join(
         [
-            *_annotation_lines(plan.changeset),
-            f"ledger initialized at {plan.to_ref[:7]}; cold start applied: "
-            f"{nodes} node(s), {edges} edge(s)",
+            f"Plan: {_shown_source(plan)} -> {_shown_side(plan.target)}",
+            *_op_lines(plan),
+            *_section("New names", map(_describe_name, plan.names)),
+            *_section("Unused", map(visible, plan.unused)),
+            *_section("Pending obligations (visible, not applied)", map(_describe_pending, plan.pending)),
+            *_section("Warnings", map(describe_entry, plan.warnings)),
+            *_section("Errors of the from side (plan is UNAPPLIABLE)", map(describe_entry, of_the_source)),
+            *_section("Errors (plan is UNAPPLIABLE)", map(describe_entry, of_the_target)),
+            f"Summary: {counts['ops']} op(s), {counts['pending']} pending, {counts['names']} new name(s), "
+            f"{counts['warnings']} warning(s), {counts['errors']} error(s)",
         ]
     )
 
 
-def _annotation_lines(changeset: Changeset) -> list[str]:
-    """A changeset's open obligations, warnings and errors, each group under
-    its heading."""
-    lines: list[str] = []
-    pending = pending_edges(changeset)
-    warnings = compile_warnings(changeset)
-    errors = compile_errors(changeset)
+def _shown_source(plan: Plan) -> str:
+    if plan.source is not None:
+        return _shown_side(plan.source)
 
-    if pending:
-        lines.append("Pending obligations (visible, not applied):")
-        lines.extend(
-            f"  ? ({visible(p.src_key)})-[{visible(p.type)}]->({visible(p.dst_key_ref)})"
-            "  [unresolved]"
-            for p in pending
-        )
+    return "∅" if plan.ledger is None else "the graph as read"
 
-    if warnings:
-        lines.append("Warnings:")
-        lines.extend(
-            f"  {describe_annotation('!', warning)}"
-            for warning in warnings
-        )
 
-    if errors:
-        lines.append("Errors (plan is UNAPPLIABLE):")
-        lines.extend(
-            f"  {describe_annotation('x', error)}"
-            for error in errors
-        )
+def _shown_side(side: Side) -> str:
+    if side.commit is not None:
+        return side.commit[:7]
+
+    return f"tree {side.tree[:7]}" if side.tree is not None else "?"
+
+
+def _section(title: str, lines: Iterable[str]) -> list[str]:
+    indented = [
+        f"  {line}"
+        for line in lines
+    ]
+
+    return [f"{title}:", *indented] if indented else []
+
+
+def _op_lines(plan: Plan) -> list[str]:
+    if not plan.ops:
+        return ["  (no state changes)"]
+
+    lines = []
+    current = None
+
+    for op in plan.ops:
+        if phase_of(op) != current:
+            current = phase_of(op)
+            lines.append(f"{_PHASE_TITLES[current]}:")
+
+        lines.append(f"  {describe_op(op)}")
 
     return lines
+
+
+def describe_op(op: StateOp) -> str:
+    """One op as the line that a printed plan has for it."""
+    match op:
+        case CreateNode(key=key, labels=labels, props=props):
+            names = "".join(
+                f":{visible(label)}"
+                for label in sorted(labels)
+            )
+
+            return f"+ ({' '.join(filter(None, (visible(key), names)))}){_fields(props=props)}"
+        case DeleteNode(key=key):
+            return f"- ({visible(key)})"
+        case SetProps(key=key, set=changed, unset=unset):
+            return f"~ ({visible(key)}){_fields(set=changed, unset=unset)}"
+        case AddLabel(key=key, label=label):
+            return f"+ ({visible(key)}):{visible(label)}"
+        case RemoveLabel(key=key, label=label):
+            return f"- ({visible(key)}):{visible(label)}"
+        case CreateEdge(props=props):
+            return f"+ {_arrow(op)}{_fields(props=props)}"
+        case SetEdgeProps(set=changed, unset=unset):
+            return f"~ {_arrow(op)}{_fields(set=changed, unset=unset)}"
+        case DeleteEdge():
+            return f"- {_arrow(op)}"
+        case _:
+            raise TypeError(f"not a state op: {shown(op)}")
+
+
+def _arrow(edge: CreateEdge | SetEdgeProps | DeleteEdge | PendingEdge) -> str:
+    return f"({visible(edge.src)})-[{visible(edge.type)}]->({visible(edge.dst)})"
+
+
+def _fields(**groups: Iterable[str]) -> str:
+    """The names of each group that holds some, such as ` set: a, b; unset: c`."""
+    parts = [
+        f"{title}: {', '.join(map(visible, sorted(names)))}"
+        for title, names in groups.items()
+        if names
+    ]
+
+    return f" {'; '.join(parts)}" if parts else ""
+
+
+def _describe_name(name: tuple[str, str, int]) -> str:
+    kind, text, count = name
+
+    return f"{kind} {visible(text)}: {count} {NAME_KINDS[kind]}"
+
+
+def _describe_pending(edge: PendingEdge) -> str:
+    end = visible(edge.src if edge.missing == "src" else edge.dst)
+    why = (
+        f"no source has the key {end}"
+        if edge.reason == "no_source"
+        else f"{end} lacks the labels that the rule asks for"
+    )
+
+    return f"? {_arrow(edge)}  [{why}]"
+
+
+def describe_entry(entry: CompileWarning | CompileError) -> str:
+    """A warning or an error as a printed plan shows it. A detail of several
+    lines keeps them, indented under the first, and so does the list of the
+    first places of a mistake that was found several times."""
+    mark = "x" if isinstance(entry, CompileError) else "!"
+    text = f"{mark} {visible(entry.code)} {visible(entry.subject)}: {visible_block(entry.detail, '      ')}"
+
+    if entry.count == 1:
+        return text
+
+    return f"{text}\n      {_describe_places(entry)}"
+
+
+def _describe_places(entry: CompileWarning | CompileError) -> str:
+    first = [
+        f"{visible(path)} ({visible(place)})" if place else visible(path)
+        for path, place in entry.places[:_FIRST_PLACES]
+    ]
+    more = entry.count - len(first)
+
+    if not first:
+        return f"{entry.count} places"
+
+    return f"{entry.count} places: {', '.join(first)}{f' and {more} more' if more > 0 else ''}"

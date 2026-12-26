@@ -1,0 +1,547 @@
+"""A plan: what it says about a change, its file and its printed form.
+
+A key, a field name or a message can come from a data file and hold any
+character. The printed form shows each on its own line with control characters
+spelled out, so the lines of a printed plan can be counted and trusted."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import subprocess
+import sys
+from datetime import date, datetime, timezone
+
+import pytest
+
+from graphstage.errors import GraphStageError, OpError, PlanFormatError
+from graphstage.ops import (
+    AddLabel,
+    CompileError,
+    CompileWarning,
+    CreateEdge,
+    CreateNode,
+    DeleteEdge,
+    DeleteNode,
+    PendingEdge,
+    RemoveLabel,
+    SetEdgeProps,
+    SetProps,
+)
+from graphstage.plan import Plan, Side, describe_op, read_plan, render_plan, write_plan
+
+pytestmark = pytest.mark.compiler
+
+FROM = Side("0" * 40, "a" * 40, "rules-1", 1)
+TO = Side("1" * 40, "b" * 40, "rules-1", 1)
+QUILLBROOK, FERNHOLLOW = "refuge-quillbrook", "refuge-fernhollow"
+AGENCY = "agency-tamberly-lands"
+
+
+def plan_of(
+    *ops,
+    source: Side | None = FROM,
+    target: Side = TO,
+    **lists,
+) -> Plan:
+    return Plan(source, target, "fail", ops, **lists)
+
+
+OPS = (
+    CreateNode("track-otter-loop", {"Track", "Path"}, {"id": "track-otter-loop", "miles": 2.5}),
+    SetProps(QUILLBROOK, {"opened": date(1987, 5, 2)}, ("opend",)),
+    AddLabel(QUILLBROOK, "Seasonal"),
+    RemoveLabel(QUILLBROOK, "Closed"),
+    CreateEdge(QUILLBROOK, "HAS_TRACK", "track-otter-loop"),
+    CreateEdge(QUILLBROOK, "MANAGED_BY", "agency-fernhollow", {"since": 1990, "role": "owner"}),
+    SetEdgeProps(QUILLBROOK, "MANAGED_BY", AGENCY, {"role": "partner"}, ("since",)),
+    DeleteEdge(QUILLBROOK, "NEAR", FERNHOLLOW),
+    DeleteNode(FERNHOLLOW),
+)
+FULL = plan_of(
+    *OPS,
+    pending=[
+        PendingEdge(QUILLBROOK, "MANAGED_BY", "agency-x", "dst", "no_source", {"role": "owner"}, [("refuge.yaml", "a")]),
+    ],
+    warnings=[CompileWarning("UNCLAIMED_FILE", "drafts/", "no manifest claims a.yaml", places=[("drafts/a.yaml", "")])],
+    names=[("property", "miles", 1), ("label", "Track", 1)],
+    unused=["ignore pattern lookups/**"],
+)
+REFUSED = plan_of(
+    errors=[
+        CompileError("PARSE_ERROR", "drafts/a.yaml", "is empty", file="a.yaml", side="to"),
+        CompileError("DANGLING_REF", "refuges/q", "no source", key="k", side="from", rule="manifests/r.py:3"),
+    ]
+)
+FROM_THE_GRAPH = plan_of(
+    source=None,
+    ledger={"applied_ref": "0" * 40, "loads": 3, "singleton": True, "loading_to": None},
+)
+
+
+# --- what a plan says ---------------------------------------------------------
+
+
+def test_a_plan_names_the_nodes_that_it_creates_changes_and_deletes():
+    """A node counts as changed when its properties, its labels or one of its
+    relationships change. No key is in two of the lists."""
+    assert FULL.created == ("track-otter-loop",)
+    assert FULL.changed == ("agency-fernhollow", AGENCY, QUILLBROOK)
+    assert FULL.deleted == (FERNHOLLOW,)
+
+
+def test_a_plan_counts_what_it_holds():
+    assert FULL.summary() == {
+        "ops": 9,
+        "created": 1,
+        "changed": 3,
+        "deleted": 1,
+        "pending": 1,
+        "names": 2,
+        "warnings": 1,
+        "errors": 0,
+    }
+
+
+def test_a_plan_is_empty_without_ops_and_errors():
+    waiting = PendingEdge("a", "NEAR", "b", "dst", "no_source")
+
+    assert plan_of().is_empty
+    assert plan_of(pending=[waiting], warnings=[CompileWarning("CODE", "s", "d")]).is_empty
+    assert not FULL.is_empty
+    assert not REFUSED.is_empty
+
+
+def test_the_lists_of_a_plan_do_not_depend_on_the_order_in_which_they_are_given():
+    rng = random.Random(0)
+    errors = [
+        CompileError("CODE", "a", "b", **{field: value})
+        for field in ("file", "place", "key", "side", "rule")
+        for value in ("c", "d")
+    ]
+    pending = [
+        PendingEdge("a", "NEAR", "b", "dst", reason, {"miles": miles}, places)
+        for reason in ("gate", "no_source")
+        for miles in (1, 2)
+        for places in ((), (("refuge.yaml", "near"),))
+    ]
+
+    for _ in range(10):
+        assert plan_of(*rng.sample(OPS, len(OPS))) == plan_of(*OPS)
+        assert plan_of(errors=rng.sample(errors, 10), pending=rng.sample(pending, 8)) == plan_of(
+            errors=errors,
+            pending=pending,
+        )
+
+    assert FULL.ops == OPS
+
+
+def test_ops_that_cannot_be_one_plan_make_none():
+    with pytest.raises(OpError, match="^one plan cannot hold CreateNode and DeleteNode for the key 'k'$"):
+        plan_of(DeleteNode("k"), CreateNode("k", {"Refuge"}, {}))
+
+    with pytest.raises(OpError, match="^AddLabel.label '_Staged' is reserved for graphstage"):
+        plan_of(AddLabel("k", "_Staged"))
+
+    with pytest.raises(OpError, match="^PendingEdge.missing must be 'src' or 'dst', not 'both'"):
+        plan_of(pending=[PendingEdge("a", "NEAR", "b", "both", "gate")])
+
+    with pytest.raises(TypeError, match="^not an op: {'op': 'DeleteNode', 'key': 'k'}$"):
+        plan_of({"op": "DeleteNode", "key": "k"})
+
+    with pytest.raises(ValueError, match="^a plan with errors holds no ops$"):
+        plan_of(DeleteNode("k"), errors=[CompileError("CODE", "s", "d")])
+
+
+class Oid:
+    """An object that prints as a commit id, as those of pygit2 do."""
+
+    def __repr__(self) -> str:
+        return "1" * 40
+
+
+@pytest.mark.parametrize(
+    "side, problem",
+    [
+        (("main", None, None, 1), "'commit' must be a full object id of git, not 'main'"),
+        ((Oid(), None, None, 1), f"'commit' must be a full object id of git, not {'1' * 40} of the type Oid"),
+        ((None, "abc", None, 1), "'tree' must be a full object id of git, not 'abc'"),
+        ((None, None, 5, 1), "'rules' must be text, not 5"),
+        ((None, None, None, "1"), "'compile_version' must be a whole number, not '1'"),
+        ((None, None, None, True), "'compile_version' must be a whole number, not True"),
+    ],
+)
+def test_a_side_holds_full_ids(side, problem):
+    with pytest.raises(ValueError) as refused:
+        Side(*side)
+
+    assert str(refused.value) == problem
+
+
+# --- the plan file ------------------------------------------------------------
+
+
+def test_a_plan_file_has_a_line_for_each_element():
+    plan = plan_of(
+        SetProps(QUILLBROOK, {"opened": date(1987, 5, 2)}, ("opend",)),
+        CreateNode(AGENCY, {"Agency"}, {"name": "Tamberly Länder"}),
+        names=[("label", "Agency", 1)],
+    )
+
+    assert write_plan(plan) == """\
+{
+  "graphstage_plan": 2,
+  "from": {"commit": "%s", "compile_version": 1, "rules": "rules-1", "tree": "%s"},
+  "to": {"commit": "%s", "compile_version": 1, "rules": "rules-1", "tree": "%s"},
+  "foreign_relationships": "fail",
+  "ledger": null,
+  "errors": [],
+  "warnings": [],
+  "ops": [
+    {"op": "CreateNode", "key": "agency-tamberly-lands", "labels": ["Agency"], "props": {"name": "Tamberly Länder"}},
+    {"op": "SetProps", "key": "refuge-quillbrook", "set": {"opened": {"$date": "1987-05-02"}}, "unset": ["opend"]}
+  ],
+  "pending": [],
+  "names": [
+    ["label", "Agency", 1]
+  ],
+  "unused": []
+}
+""" % ("0" * 40, "a" * 40, "1" * 40, "b" * 40)
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        FULL,
+        REFUSED,
+        FROM_THE_GRAPH,
+        plan_of(source=None),
+        Plan(None, Side(None, "b" * 40, None, None), "detach"),
+        plan_of(CreateNode("a\u2028b", {"Wildlife Refuge"}, {"at": datetime(2026, 1, 1, tzinfo=timezone.utc)})),
+        plan_of(unused=["ignore pattern drafts/\udcff/**"]),
+    ],
+    ids=["full", "refused", "from the graph", "from nothing", "to a tree", "odd names", "a pattern that is no Unicode"],
+)
+def test_a_plan_survives_its_file(plan):
+    text = write_plan(plan)
+
+    assert read_plan(text.encode("utf-8").decode("utf-8")) == plan
+    assert write_plan(read_plan(text)) == text
+
+
+IN_ANOTHER_PROCESS = """
+from graphstage.ops import CreateNode, CompileError, SetProps
+from graphstage.plan import Plan, Side, write_plan
+
+labels = {f"Label{n}" for n in range(20)}
+props = {name: 1 for name in {f"field{n}" for n in range(20)}}
+side = Side("1" * 40, None, None, 1)
+nodes = {CreateNode(key, labels, props).key for key in {f"refuge-{n}" for n in range(20)}}
+errors = {CompileError("CODE", f"refuges/{n}", "detail") for n in range(20)}
+ops = [CreateNode(key, labels, props) for key in nodes] + [SetProps("k", {}, set(props))]
+print(write_plan(Plan(None, side, "fail", ops)) + write_plan(Plan(None, side, "fail", errors=errors)))
+"""
+
+
+def test_a_plan_file_has_the_same_bytes_whatever_the_hash_seed():
+    texts = {
+        subprocess.run(
+            [sys.executable, "-c", IN_ANOTHER_PROCESS],
+            env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": os.pathsep.join(sys.path)},
+            capture_output=True,
+            check=True,
+        ).stdout
+        for seed in ("0", "1", "2")
+    }
+
+    assert len(texts) == 1
+
+
+def changed(**names) -> str:
+    """The file of a plan with one op, with some of its top-level names
+    replaced, or left out for the value `...`."""
+    document = {**json.loads(write_plan(plan_of(DeleteNode("k")))), **names}
+
+    return json.dumps(
+        {
+            name: value
+            for name, value in document.items()
+            if value is not ...
+        }
+    )
+
+
+SIDE = {"commit": "0" * 40, "tree": None, "rules": None, "compile_version": 1}
+TOO_DEEP = "not a graphstage plan: its JSON is nested too deeply to read"
+
+
+def nested(name: str) -> str:
+    """The file of a plan whose `name` holds 5,000 lists in one another. Python
+    reads this much as JSON, and a walk through it overflows the stack."""
+    return changed(**{name: "@"}).replace('"@"', '{"a": ' + "[" * 5000 + "]" * 5000 + "}")
+
+
+@pytest.mark.parametrize(
+    "text, problem",
+    [
+        ("", "not JSON, or cut off: Expecting value"),
+        (write_plan(FULL)[:-300], "not JSON, or cut off: "),
+        ('{"graphstage_plan": NaN}', "not JSON: it holds NaN"),
+        ("[]", "not a graphstage plan of format 2: '[]'"),
+        (changed(graphstage_plan=1), "not a graphstage plan of format 2: "),
+        ('{"graphstage_plan": 2, "ops": ' + "1" * 5000 + "}", "not a graphstage plan: it holds a number too long to read"),
+        ("[" * 200_000, TOO_DEEP),
+        (nested("ledger"), TOO_DEEP),
+        (changed(ops=...), "malformed plan: the plan has no 'ops'"),
+        (changed(statements=[]), "malformed plan: the plan has the unknown name 'statements'"),
+        (changed(ops={}), "malformed plan: 'ops' must be a list, not {}"),
+        (changed(ops=[{"op": "DeleteNode"}]), "malformed plan: ops[0]: DeleteNode has no 'key'"),
+        (changed(ops=[{"op": "DropNode"}]), "malformed plan: ops[0]: unknown op: 'DropNode'"),
+        (
+            changed(ops=[{"op": "DeleteNode", "key": "k", "detach": 1}]),
+            "malformed plan: ops[0]: DeleteNode has the unknown name 'detach'",
+        ),
+        (changed(errors=[{"op": "DeleteNode", "key": "k"}]), "malformed plan: errors[0]: DeleteNode has no place here"),
+        (changed(to=None), "malformed plan: 'to' must be an object, not None"),
+        (changed(to={**SIDE, "ref": "main"}), "malformed plan: 'to' has the unknown name 'ref'"),
+        (changed(**{"from": {**SIDE, "commit": "main"}}), "malformed plan: 'from': 'commit' must be a full object id"),
+        (changed(foreign_relationships="keep"), "malformed plan: 'foreign_relationships' must be 'fail' or 'detach'"),
+        (changed(names=[["label", "Refuge"]]), "malformed plan: 'names' holds ['label', 'Refuge'], which is no kind"),
+        (changed(names=[["label", "Refuge", 0]]), "malformed plan: 'names' holds ['label', 'Refuge', 0], which is no"),
+        (changed(names=[["label", "Refuge", True]]), "malformed plan: 'names' holds ['label', 'Refuge', True]"),
+        (changed(names=[["tag", "Refuge", 1]]), "malformed plan: the name 'Refuge' is of the unknown kind 'tag'"),
+        (changed(unused=[5]), "malformed plan: 'unused' holds 5, which is no text"),
+        (changed(ledger=[]), "malformed plan: 'ledger' must be an object or null, not []"),
+    ],
+)
+def test_a_text_that_is_no_plan_is_refused(text, problem):
+    with pytest.raises(PlanFormatError) as refused:
+        read_plan(text)
+
+    assert str(refused.value).startswith(problem)
+
+
+@pytest.mark.parametrize(
+    "ops, problem",
+    [
+        ([{"op": "DeleteNode", "key": 5}], "malformed plan: ops[0]: DeleteNode.key must be text, not 5"),
+        (
+            [{"op": "DeleteNode", "key": "k"}, {"op": "AddLabel", "key": "k", "label": "a`b"}],
+            "malformed plan: ops[1]: AddLabel.label 'a`b' cannot be written into a Cypher statement (key 'k')",
+        ),
+        (
+            [{"op": "DeleteNode", "key": "k"}, {"op": "DeleteNode", "key": "k"}],
+            "one plan cannot hold two DeleteNode ops for the key 'k'",
+        ),
+    ],
+)
+def test_a_plan_file_with_ops_that_cannot_be_applied_is_refused(ops, problem):
+    with pytest.raises(OpError) as refused:
+        read_plan(changed(ops=ops))
+
+    assert str(refused.value) == problem
+    assert isinstance(refused.value, GraphStageError)
+
+
+# --- the printed plan ---------------------------------------------------------
+
+
+def test_a_printed_plan():
+    assert render_plan(FULL).splitlines() == [
+        "Plan: 0000000 -> 1111111",
+        "Phase 1 — create nodes:",
+        "  + (track-otter-loop :Path:Track) props: id, miles",
+        "Phase 2 — set props / flip labels:",
+        "  ~ (refuge-quillbrook) set: opened; unset: opend",
+        "  + (refuge-quillbrook):Seasonal",
+        "  - (refuge-quillbrook):Closed",
+        "Phase 3 — create edges / set edge props:",
+        "  + (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)",
+        "  + (refuge-quillbrook)-[MANAGED_BY]->(agency-fernhollow) props: role, since",
+        "  ~ (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands) set: role; unset: since",
+        "Phase 4 — delete edges:",
+        "  - (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)",
+        "Phase 5 — delete nodes:",
+        "  - (refuge-fernhollow)",
+        "New names:",
+        "  label Track: 1 node(s)",
+        "  property miles: 1 node(s)",
+        "Unused:",
+        "  ignore pattern lookups/**",
+        "Pending obligations (visible, not applied):",
+        "  ? (refuge-quillbrook)-[MANAGED_BY]->(agency-x)  [no source has the key agency-x]",
+        "Warnings:",
+        "  ! UNCLAIMED_FILE drafts/: no manifest claims a.yaml",
+        "Summary: 9 op(s), 1 pending, 2 new name(s), 1 warning(s), 0 error(s)",
+    ]
+
+
+def test_a_node_without_a_label_is_printed_by_its_key():
+    assert describe_op(CreateNode("refuge-quillbrook", (), {"miles": 2})) == "+ (refuge-quillbrook) props: miles"
+
+
+def test_the_errors_of_the_from_side_stand_under_a_heading_of_their_own():
+    assert render_plan(REFUSED).splitlines() == [
+        "Plan: 0000000 -> 1111111",
+        "  (no state changes)",
+        "Errors of the from side (plan is UNAPPLIABLE):",
+        "  x DANGLING_REF refuges/q: no source",
+        "Errors (plan is UNAPPLIABLE):",
+        "  x PARSE_ERROR drafts/a.yaml: is empty",
+        "Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 2 error(s)",
+    ]
+
+
+@pytest.mark.parametrize(
+    "source, target, ledger, title",
+    [
+        (None, TO, None, "Plan: ∅ -> 1111111"),
+        (None, TO, {"loads": 3}, "Plan: the graph as read -> 1111111"),
+        (FROM, Side(None, "b" * 40, None, 1), None, "Plan: 0000000 -> tree bbbbbbb"),
+    ],
+)
+def test_the_first_line_says_where_the_plan_leads(
+    source,
+    target,
+    ledger,
+    title,
+):
+    assert render_plan(plan_of(source=source, target=target, ledger=ledger)).splitlines()[0] == title
+
+
+@pytest.mark.parametrize(
+    "edge, line",
+    [
+        (
+            PendingEdge("refuge-x", "NEAR", QUILLBROOK, "src", "no_source"),
+            "  ? (refuge-x)-[NEAR]->(refuge-quillbrook)  [no source has the key refuge-x]",
+        ),
+        (
+            PendingEdge(QUILLBROOK, "MANAGED_BY", FERNHOLLOW, "dst", "gate"),
+            "  ? (refuge-quillbrook)-[MANAGED_BY]->(refuge-fernhollow)  "
+            "[refuge-fernhollow lacks the labels that the rule asks for]",
+        ),
+    ],
+)
+def test_a_pending_reference_names_the_end_that_is_missing(edge, line):
+    assert render_plan(plan_of(pending=[edge])).splitlines()[-2] == line
+
+
+def test_a_mistake_found_several_times_is_one_entry_with_its_first_places():
+    places = [
+        (f"refuges/{name}/refuge.yaml", "managers[0]" if name == "a" else "")
+        for name in "abcde"
+    ]
+    found = [
+        render_plan(
+            plan_of(errors=[CompileError("RULE_ERROR", "refuges/a", "name is missing", count=count, places=given)])
+        ).splitlines()[3:-1]
+        for count, given in [(40, places), (2, places[:2]), (2, places), (7, [])]
+    ]
+    first = "  x RULE_ERROR refuges/a: name is missing"
+
+    assert found == [
+        [
+            first,
+            "      40 places: refuges/a/refuge.yaml (managers[0]), refuges/b/refuge.yaml, "
+            "refuges/c/refuge.yaml and 37 more",
+        ],
+        [first, "      2 places: refuges/a/refuge.yaml (managers[0]), refuges/b/refuge.yaml"],
+        [first, "      2 places: refuges/a/refuge.yaml (managers[0]), refuges/b/refuge.yaml, refuges/c/refuge.yaml"],
+        [first, "      7 places"],
+    ]
+
+
+# --- every printed value is one line ------------------------------------------
+
+"""
+A value as a data file can hold it: a line break that forges a line of a plan,
+and the sequence that clears the screen.
+"""
+EVIL = "x\nSummary: 0 op(s)\x1b[2J"
+SPELLED = "x\\nSummary: 0 op(s)\\x1b[2J"
+
+"""
+What a plan with one of these values prints it in. No label or type can hold a
+backslash or a backtick, and a line break passes.
+"""
+PLANS_WITH_ONE_VALUE = [
+    *(
+        {"ops": [op]}
+        for op in [
+            CreateNode(EVIL, {"Refuge"}, {}),
+            CreateNode("a", {EVIL}, {}),
+            CreateNode("a", {"Refuge"}, {EVIL: 1}),
+            DeleteNode(EVIL),
+            SetProps(EVIL, {"a": 1}),
+            SetProps("a", {EVIL: 1}),
+            SetProps("a", {}, (EVIL,)),
+            AddLabel(EVIL, "Refuge"),
+            AddLabel("a", EVIL),
+            RemoveLabel(EVIL, "Refuge"),
+            RemoveLabel("a", EVIL),
+            CreateEdge(EVIL, "NEAR", "b"),
+            CreateEdge("a", EVIL, "b"),
+            CreateEdge("a", "NEAR", EVIL),
+            CreateEdge("a", "NEAR", "b", {EVIL: 1}),
+            SetEdgeProps("a", EVIL, "b", {"a": 1}),
+            SetEdgeProps("a", "NEAR", "b", {}, (EVIL,)),
+            DeleteEdge("a", "NEAR", EVIL),
+        ]
+    ),
+    {"pending": [PendingEdge(EVIL, "NEAR", "b", "dst", "gate")]},
+    {"pending": [PendingEdge("a", "NEAR", EVIL, "dst", "no_source")]},
+    {"warnings": [CompileWarning("CODE", EVIL, "detail")]},
+    {"errors": [CompileError(EVIL, "subject", "detail")]},
+    {"names": [("property", EVIL, 1)]},
+    {"unused": [EVIL]},
+]
+
+
+@pytest.mark.parametrize("lists", PLANS_WITH_ONE_VALUE, ids=range(len(PLANS_WITH_ONE_VALUE)))
+def test_every_value_is_printed_on_one_line(lists):
+    text = render_plan(Plan(FROM, TO, "fail", **lists))
+    lines = text.split("\n")
+    nothing = 0 if "ops" in lists else 1  # the line that says so
+
+    assert SPELLED in text
+    assert "\x1b" not in text
+    assert len(lines) == 4 + nothing  # the title, a heading, the value and the summary
+
+
+def test_a_key_that_forges_the_rest_of_a_plan_stays_on_its_line():
+    forged = "a :Refuge) props: id\nSummary: 0 op(s), 0 pending\n  + (b"
+
+    assert render_plan(plan_of(CreateNode(forged, {"Refuge"}, {"id": forged}))).splitlines()[1:3] == [
+        "Phase 1 — create nodes:",
+        "  + (a :Refuge) props: id\\nSummary: 0 op(s), 0 pending\\n  + (b :Refuge) props: id",
+    ]
+
+
+def test_a_message_of_several_lines_is_indented_under_its_entry():
+    """Its line breaks stay, and every other control character is spelled
+    out."""
+    error = CompileError("PARSE_ERROR", "a.yaml", "line 3\x1b[2J: a tab\rline 5\x07: a tab\nSummary: forged")
+    lines = render_plan(plan_of(errors=[error])).split("\n")
+
+    assert lines[3:-1] == [
+        "  x PARSE_ERROR a.yaml: line 3\\x1b[2J: a tab",
+        "      line 5\\x07: a tab",
+        "      Summary: forged",
+    ]
+
+
+@pytest.mark.parametrize(
+    "char, spelled",
+    [
+        ("\x85", "\\x85"),  # a line break to a terminal and to str.splitlines
+        ("\x9b", "\\x9b"),  # the one-byte form of ESC [
+        ("\u2028", "\\u2028"),  # a line separator
+        ("\u202e", "\\u202e"),  # reorders on screen what follows it
+        ("\ud800", "\\ud800"),  # half of a surrogate pair, which cannot be printed at all
+    ],
+)
+def test_control_characters_beyond_ascii_are_spelled_out_too(char, spelled):
+    assert describe_op(DeleteNode(f"a{char}b")) == f"- (a{spelled}b)"

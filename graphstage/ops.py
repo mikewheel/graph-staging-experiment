@@ -1,67 +1,89 @@
-"""The ops a changeset is made of (SPEC §4).
+"""The ops a plan is made of.
 
-Seven state ops, each one elementary change: create or delete a node, add or
-remove a label, set and unset properties, create or delete an edge. Three
-annotations, which change nothing and have no Cypher: an open obligation, a
-warning and an error.
+Eight state ops, each one change to the graph: create or delete a node, set and
+unset its properties, add or remove a label, and create, change or delete a
+relationship. Three annotations change nothing: a reference that waits for a
+node, a warning and an error.
 
-Per key the compiler gives a CreateNode, a DeleteNode, or one SetProps and
-any number of AddLabel and RemoveLabel, and per edge a CreateEdge or a
-DeleteEdge. `changeset_problem` finds the ops of a caller's changeset that
-the five phases of SPEC §5 would run in an order of their own. Labels have ops
-of their own because Cypher sets and removes them with a syntax of their own.
-
-The compiler applies the delete policies: a delete they allow becomes
-DeleteEdge and DeleteNode ops, and one that `block` refuses becomes a
-BLOCKED_DELETE error that lists the edges holding the node.
+`diff` gives the ops between two graphs and `apply_ops` applies them, so
+`apply_ops(old, diff(old, new)) == new`. The ops of a plan run in the five
+phases of `order.py`, whatever order they are listed in, and `ops_problem`
+finds the ones that do not go together.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Union
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 
-from .errors import PlanFormatError
-from .manifest import RESERVED_LABELS, RESERVED_PROP, scalar_problem
-from .model import Edge, Key, Value, own_props, several_names
-from .text import is_name, is_quotable, is_unicode, shown, visible
+from .errors import OpError, PlanFormatError
+from .model import Edge, Key, NodeRecord, Snapshot, frozen_props, several_names
+from .text import is_name, is_quotable, is_unicode, printable, shown, visible
+from .values import (
+    Value,
+    same_props,
+    same_value,
+    value_from_json,
+    value_problem,
+    value_to_json,
+)
+
+RESERVED_LABELS = ("_Staged", "_StagingMeta")  # of every staged node, and of the ledger
+KEY_PROP = "_key"  # holds the key of a staged node
+STAGED_MARK = "_staged"  # is true on every relationship that graphstage writes
 
 # --- state ops ----------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class CreateNode:
+class _WithProps:
+    """Equality for an op that holds properties. Values are compared with
+    their types, so an op that sets `1` differs from one that sets `true`."""
+
+    __hash__ = None
+
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+
+        theirs = vars(other)
+
+        return all(
+            same_props(value, theirs[name]) if isinstance(value, Mapping) else value == theirs[name]
+            for name, value in vars(self).items()
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class CreateNode(_WithProps):
     key: Key
     labels: frozenset[str]
-    props: dict[str, Value]
+    props: Mapping[str, Value]
 
     def __post_init__(self) -> None:
         labels = several_names(self.labels, "CreateNode.labels")
         object.__setattr__(self, "labels", frozenset(labels))
-        object.__setattr__(self, "props", own_props(self.props))
+        object.__setattr__(self, "props", frozen_props(self.props))
 
 
 @dataclass(frozen=True)
 class DeleteNode:
-    """Deletes exactly one node. Policy expansion happened in compile: the
-    incident-edge DeleteEdges travel alongside, or a BLOCKED_DELETE error
-    replaced the lot."""
+    """Deletes one node. The plan has a DeleteEdge for each relationship that
+    the graph holds at it."""
 
     key: Key
 
 
-@dataclass(frozen=True)
-class SetProps:
-    """A change to a node's properties: `set` holds the values to write and
+@dataclass(frozen=True, eq=False)
+class SetProps(_WithProps):
+    """Changes the properties of a node: `set` holds the values to write, and
     `unset` the names to remove."""
 
     key: Key
-    set: dict[str, Value]
-    unset: tuple[str, ...]
+    set: Mapping[str, Value] = field(default_factory=dict)
+    unset: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "set", own_props(self.set))
-        object.__setattr__(self, "unset", tuple(several_names(self.unset, "SetProps.unset")))
+        _freeze_changes(self)
 
 
 @dataclass(frozen=True)
@@ -76,501 +98,683 @@ class RemoveLabel:
     label: str
 
 
-@dataclass(frozen=True)
-class CreateEdge:
-    src_key: Key
+@dataclass(frozen=True, eq=False)
+class CreateEdge(_WithProps):
+    src: Key
     type: str
-    dst_key: Key
+    dst: Key
+    props: Mapping[str, Value] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "props", frozen_props(self.props))
+
+
+@dataclass(frozen=True, eq=False)
+class SetEdgeProps(_WithProps):
+    """Changes the properties of a relationship, as SetProps does those of a
+    node."""
+
+    src: Key
+    type: str
+    dst: Key
+    set: Mapping[str, Value] = field(default_factory=dict)
+    unset: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _freeze_changes(self)
 
 
 @dataclass(frozen=True)
 class DeleteEdge:
-    src_key: Key
+    src: Key
     type: str
-    dst_key: Key
+    dst: Key
 
 
-# --- annotation ops -----------------------------------------------------------
+def _freeze_changes(op: SetProps | SetEdgeProps) -> None:
+    unset = several_names(op.unset, f"{type(op).__name__}.unset")
+    object.__setattr__(op, "set", frozen_props(op.set))
+    object.__setattr__(op, "unset", tuple(sorted(unset)))
+
+
+StateOp = (
+    CreateNode
+    | DeleteNode
+    | SetProps
+    | AddLabel
+    | RemoveLabel
+    | CreateEdge
+    | SetEdgeProps
+    | DeleteEdge
+)
+
+# --- annotations --------------------------------------------------------------
+
+
+@dataclass(frozen=True, eq=False)
+class PendingEdge(_WithProps):
+    """A relationship that a source states and that waits, under
+    `on_missing="defer"`, for the node at one of its ends. Every plan lists it
+    until a commit brings the node.
+
+    `missing` says which end waits, "src" or "dst". `reason` is "no_source"
+    when no source has that key, and "gate" when the node lacks the labels
+    that the rule asks for. `places` holds the path and the place of each
+    statement that gives the relationship."""
+
+    src: Key
+    type: str
+    dst: Key
+    missing: str
+    reason: str
+    props: Mapping[str, Value] = field(default_factory=dict)
+    places: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "props", frozen_props(self.props))
+        object.__setattr__(self, "places", _own_places(self.places))
 
 
 @dataclass(frozen=True)
-class PendingEdge:
-    """An open obligation: a declared reference under on_missing="defer"
-    whose target does not exist. Every plan lists it until the target
-    arrives, and it is computed from the properties each time (SPEC §1.2)."""
+class _Entry:
+    """What a warning and an error hold.
 
-    src_key: Key
-    type: str
-    dst_key_ref: str
-
-
-@dataclass(frozen=True)
-class CompileWarning:
-    """Loud but non-blocking (fixture B2). Codes: REIDENTIFICATION,
-    NO_MANIFESTS, PENDING_BACKLOG."""
+    `subject` and `detail` are the two halves of the printed line. `file`,
+    `place`, `key` and `rule` say as data where the problem is and which rule
+    found it, and `side` which commit of a plan it belongs to. A mistake that
+    was found `count` times is one entry, whose `places` are the first of them
+    as pairs of a path and a place."""
 
     code: str
     subject: str
     detail: str
+    file: str = field(default="", kw_only=True)
+    place: str = field(default="", kw_only=True)
+    key: Key | None = field(default=None, kw_only=True)
+    side: str | None = field(default=None, kw_only=True)
+    rule: str | None = field(default=None, kw_only=True)
+    count: int = field(default=1, kw_only=True)
+    places: tuple[tuple[str, str], ...] = field(default=(), kw_only=True)
+
+    def __post_init__(self) -> None:
+        """A file name that is no Unicode reaches these texts, and a plan file
+        cannot hold it."""
+        for name in ("code", "subject", "detail", "file", "place", "key", "side", "rule"):
+            value = getattr(self, name)
+
+            if isinstance(value, str):
+                object.__setattr__(self, name, printable(value))
+
+        object.__setattr__(self, "places", _own_places(self.places))
 
 
 @dataclass(frozen=True)
-class CompileError:
-    """Any present -> the plan is unappliable. Codes: DANGLING_REF,
-    DUPLICATE_KEY, IDENTITY_CONFLICT, MISSING_IDENTITY_FIELD, BLOCKED_DELETE,
-    REIDENTIFICATION_UNSUPPORTED, PARSE_ERROR, MANIFEST_LOAD_ERROR."""
-
-    code: str
-    subject: str
-    detail: str
+class CompileWarning(_Entry):
+    """Something to look at in a commit that compiles."""
 
 
-StateOp = Union[CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel, CreateEdge, DeleteEdge]
-AnnotationOp = Union[PendingEdge, CompileWarning, CompileError]
-Op = Union[StateOp, AnnotationOp]
-
-Changeset = list[Op]  # unordered facts + annotations, straight from compile
-
-STATE_OP_TYPES = (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel, CreateEdge, DeleteEdge)
-ANNOTATION_OP_TYPES = (PendingEdge, CompileWarning, CompileError)
+@dataclass(frozen=True)
+class CompileError(_Entry):
+    """A mistake in a commit. A plan with an error has no ops."""
 
 
-# --- views over a changeset ---------------------------------------------------
+def _own_places(
+    places: Iterable[tuple[str, str]],
+) -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (printable(path), printable(place))
+        for path, place in places
+    )
 
 
-def state_ops(cs: Changeset) -> list[StateOp]:
-    """The changeset's state ops. Raises TypeError for an item that is no op,
-    such as the dict that plan.json holds for one: an apply that passed over
-    it would move the ledger without the change."""
-    found = []
+Op = StateOp | PendingEdge | CompileWarning | CompileError
 
-    for op in cs:
-        if isinstance(op, STATE_OP_TYPES):
-            found.append(op)
-        elif not isinstance(op, ANNOTATION_OP_TYPES):
-            raise TypeError(f"not an op: {shown(op)}")
-
-    return found
-
-
-def pending_edges(cs: Changeset) -> list[PendingEdge]:
-    return [
-        op
-        for op in cs
-        if isinstance(op, PendingEdge)
-    ]
-
-
-def compile_warnings(cs: Changeset) -> list[CompileWarning]:
-    return [
-        op
-        for op in cs
-        if isinstance(op, CompileWarning)
-    ]
-
-
-def compile_errors(cs: Changeset) -> list[CompileError]:
-    return [
-        op
-        for op in cs
-        if isinstance(op, CompileError)
-    ]
-
-
-# --- serialization ------------------------------------------------------------
+# --- what an op may hold ------------------------------------------------------
 
 """
-The wire shape of plan.json. Collections are sorted here, once, so that a
-plan always serializes to the same bytes (SPEC §8).
+One check for each kind of field. Each returns None, or what is wrong with a
+value as the rest of a sentence that starts with the field's name. A collection
+can be the one an op holds or the list that JSON gives for it.
 """
 
-
-def _fields(op: Op) -> dict:
-    """An op's name and its fields, under the names they have on the wire."""
-    match op:
-        case CreateNode(key=key, labels=labels, props=props):
-            return {"op": "CreateNode", "key": key, "labels": labels, "props": props}
-        case DeleteNode(key=key):
-            return {"op": "DeleteNode", "key": key}
-        case SetProps(key=key, set=set_, unset=unset):
-            return {"op": "SetProps", "key": key, "set": set_, "unset": unset}
-        case AddLabel(key=key, label=label):
-            return {"op": "AddLabel", "key": key, "label": label}
-        case RemoveLabel(key=key, label=label):
-            return {"op": "RemoveLabel", "key": key, "label": label}
-        case CreateEdge(src_key=src, type=type_, dst_key=dst):
-            return {"op": "CreateEdge", "src": src, "type": type_, "dst": dst}
-        case DeleteEdge(src_key=src, type=type_, dst_key=dst):
-            return {"op": "DeleteEdge", "src": src, "type": type_, "dst": dst}
-        case PendingEdge(src_key=src, type=type_, dst_key_ref=ref):
-            return {"op": "PendingEdge", "src": src, "type": type_, "dst_ref": ref}
-        case CompileWarning(code=code, subject=subject, detail=detail):
-            return {"op": "CompileWarning", "code": code, "subject": subject, "detail": detail}
-        case CompileError(code=code, subject=subject, detail=detail):
-            return {"op": "CompileError", "code": code, "subject": subject, "detail": detail}
-        case _:
-            raise TypeError(f"not an op: {shown(op)}")
+Check = Callable[[object], str | None]
 
 
-def op_to_dict(op: Op) -> dict:
-    """An op as plan.json holds it, with its names sorted, so they have to be
-    strings. The rest of SPEC §4 is checked by `op_problem`."""
-    return {
-        name: _in_order(value)
-        for name, value in _fields(op).items()
-    }
+def _text(value: object) -> str | None:
+    return None if isinstance(value, str) else f" must be text, not {shown(value)}"
 
 
-def _in_order(value):
-    if isinstance(value, dict):
-        return {
-            name: value[name]
-            for name in sorted(value)
-        }
-
-    return sorted(value) if isinstance(value, (tuple, frozenset)) else value
+def _text_or_nothing(value: object) -> str | None:
+    return None if value is None else _text(value)
 
 
-# --- what an op may hold (SPEC §4) --------------------------------------------
-
-"""
-One check per kind of field. Each returns None, or what is wrong with a value
-as the rest of a sentence that starts with the field's name. A collection can
-be the one an op holds or the list JSON gives for it.
-"""
-
-
-def _text(value) -> str | None:
-    return None if isinstance(value, str) else f" must be a string, not {shown(value)}"
-
-
-def _key(value) -> str | None:
+def _key(value: object) -> str | None:
     if isinstance(value, str) and not is_unicode(value):
-        return f" {value!r} holds an unpaired surrogate, which is not valid Unicode"
+        return f" {shown(value)} holds half of a surrogate pair, which is no valid text"
 
     return _text(value)
 
 
-def _cypher_name(value) -> str | None:
-    """A label or a relationship type, which `emit_op` writes into the query
-    text."""
+def _type(value: object) -> str | None:
+    """A relationship type, which stands in the text of a statement."""
     if isinstance(value, str) and not is_quotable(value):
-        return f" {value!r} cannot be written into Cypher text"
+        return f" {shown(value)} cannot be written into a Cypher statement"
 
     return _text(value)
 
 
-def _label(value) -> str | None:
+def _label(value: object) -> str | None:
     if isinstance(value, str) and value in RESERVED_LABELS:
         return f" {value!r} is reserved for graphstage"
 
-    return _cypher_name(value)
+    return _type(value)
 
 
-def _prop_name(value) -> str | None:
-    if not isinstance(value, str):
-        return _text(value)
+def _prop_name(reserved: str) -> Check:
+    def check(value: object) -> str | None:
+        if not isinstance(value, str):
+            return _text(value)
 
-    if value == RESERVED_PROP:
-        return f" {value!r} is reserved for graphstage"
+        if value == reserved:
+            return f" {value!r} is reserved for graphstage"
 
-    return None if is_name(value) else f" {value!r} cannot be stored as a property name"
+        return None if is_name(value) else f" {shown(value)} cannot be the name of a property"
+
+    return check
 
 
-def _list_of(check):
+def _several(check: Check) -> Check:
     """The check of a field that holds names, each of which passes `check`."""
 
-    def names(value) -> str | None:
-        if not isinstance(value, (list, tuple, set, frozenset)) or not all(
+    def names(value: object) -> str | None:
+        if not isinstance(value, (list, tuple, frozenset)) or not all(
             isinstance(name, str)
             for name in value
         ):
-            return f" must be a list of strings, not {shown(value)}"
+            return f" must be a list of names, not {shown(value)}"
 
         return next(filter(None, map(check, sorted(value))), None)
 
     return names
 
 
-def _props(value) -> str | None:
-    if not isinstance(value, dict):
-        return f" must be an object of property values, not {shown(value)}"
+def _props(reserved: str) -> Check:
+    check_name = _prop_name(reserved)
 
-    for name, content in value.items():
-        problem = _prop_name(name)
+    def props(value: object) -> str | None:
+        if not isinstance(value, Mapping):
+            return f" must be an object of property values, not {shown(value)}"
 
-        if problem is not None:
-            return f": the name{problem}"
+        for name, content in value.items():
+            problem = check_name(name)
 
-        problem = _prop_value(content)
+            if problem is not None:
+                return f": the name{problem}"
 
-        if problem is not None:
-            return f"[{name!r}]{problem}"
+            problem = value_problem(content)
 
-    return None
+            if problem is not None:
+                return f"[{shown(name)}] {problem}"
+
+        return None
+
+    return props
 
 
-# A boolean is an int to Python, so it is looked for first.
-_SCALAR_TYPES = (bool, int, float, str)
+def _one_of(*allowed: str) -> Check:
+    def check(value: object) -> str | None:
+        return None if value in allowed else f" must be {' or '.join(map(repr, allowed))}, not {shown(value)}"
+
+    return check
 
 
-def _scalar_type(value) -> type | None:
-    return next(
-        (
-            scalar
-            for scalar in _SCALAR_TYPES
-            if isinstance(value, scalar)
-        ),
-        None,
+def _count(value: object) -> str | None:
+    if type(value) is int and value > 0:
+        return None
+
+    return f" must be a whole number above 0, not {shown(value)}"
+
+
+def _places(value: object) -> str | None:
+    pairs = isinstance(value, (list, tuple)) and all(
+        isinstance(pair, (list, tuple)) and len(pair) == 2 and all(isinstance(part, str) for part in pair)
+        for pair in value
     )
 
-
-def _type_name(value) -> str:
-    """`int`, or `numpy.bool` for a type that is not built in."""
-    kind = type(value)
-
-    return kind.__name__ if kind.__module__ == "builtins" else f"{kind.__module__}.{kind.__name__}"
+    return None if pairs else f" must be a list of pairs of a path and a place, not {shown(value)}"
 
 
-def _prop_value(value) -> str | None:
-    """Neo4j stores a list whose elements share one type. It refuses other
-    lists, except that it turns the integer of `[1, 2.0]` into a float."""
-    elements = value if isinstance(value, (list, tuple)) else [value]
-    types = {
-        _scalar_type(element)
-        for element in elements
-    }
-
-    if elements is not value and None in types:
-        return (
-            f" is of type {_type_name(value)}; a value must be a string, a number, "
-            "a boolean or a list of one of these"
-        )
-
-    if None in types or len(types) > 1:
-        held = sorted(
-            {
-                _type_name(element)
-                for element in elements
-            }
-        )
-
-        return (
-            f" is a list of {' and '.join(held)} values; a list must hold str, int, float "
-            "or bool values, all of one type"
-        )
-
-    problem = next(filter(None, map(scalar_problem, elements)), None)
-
-    return None if problem is None else f": {problem}"
-
-
-_EDGE = {"src": _key, "type": _cypher_name, "dst": _key}
-_ANNOTATION = {"code": _text, "subject": _text, "detail": _text}
-
-_WIRE_FIELDS = {
-    "CreateNode": {"key": _key, "labels": _list_of(_label), "props": _props},
-    "DeleteNode": {"key": _key},
-    "SetProps": {"key": _key, "set": _props, "unset": _list_of(_prop_name)},
-    "AddLabel": {"key": _key, "label": _label},
-    "RemoveLabel": {"key": _key, "label": _label},
-    "CreateEdge": _EDGE,
-    "DeleteEdge": _EDGE,
-    "PendingEdge": {"src": _text, "type": _text, "dst_ref": _text},
-    "CompileWarning": _ANNOTATION,
-    "CompileError": _ANNOTATION,
+_ENDS: dict[str, Check] = {"src": _key, "type": _type, "dst": _key}
+_ENTRY: dict[str, Check] = {
+    "code": _text,
+    "subject": _text,
+    "detail": _text,
+    "file": _text,
+    "place": _text,
+    "key": _text_or_nothing,
+    "side": _text_or_nothing,
+    "rule": _text_or_nothing,
+    "count": _count,
+    "places": _places,
 }
+_FIELDS: dict[type, dict[str, Check]] = {
+    CreateNode: {"key": _key, "labels": _several(_label), "props": _props(KEY_PROP)},
+    DeleteNode: {"key": _key},
+    SetProps: {"key": _key, "set": _props(KEY_PROP), "unset": _several(_prop_name(KEY_PROP))},
+    AddLabel: {"key": _key, "label": _label},
+    RemoveLabel: {"key": _key, "label": _label},
+    CreateEdge: {**_ENDS, "props": _props(STAGED_MARK)},
+    SetEdgeProps: {
+        **_ENDS,
+        "set": _props(STAGED_MARK),
+        "unset": _several(_prop_name(STAGED_MARK)),
+    },
+    DeleteEdge: _ENDS,
+    PendingEdge: {
+        **_ENDS,
+        "missing": _one_of("src", "dst"),
+        "reason": _one_of("no_source", "gate"),
+        "props": _props(STAGED_MARK),
+        "places": _places,
+    },
+    CompileWarning: _ENTRY,
+    CompileError: _ENTRY,
+}
+_KINDS = {
+    kind.__name__: kind
+    for kind in _FIELDS
+}
+_ANNOTATIONS = (PendingEdge, CompileWarning, CompileError)
 
 
 def op_problem(op: Op) -> str | None:
     """Why an op has no place in a plan, or None: a field of the wrong type, a
-    reserved name, or a property value that SPEC §4 rules out. The compiler
-    produces no op with such a problem."""
-    return _problem(_fields(op))
+    name that is reserved or that the database cannot take, or a value that no
+    property can hold. The compiler makes no such op. Raises TypeError for an
+    object that is no op."""
+    if type(op) not in _FIELDS:
+        raise TypeError(f"not an op: {shown(op)}")
+
+    return _problem(type(op), vars(op))
 
 
-def _problem(d: dict) -> str | None:
-    name = d["op"]
-
-    for field, check in _WIRE_FIELDS[name].items():
-        problem = check(d[field])
+def _problem(kind: type, fields: Mapping[str, object]) -> str | None:
+    for name, check in _FIELDS[kind].items():
+        problem = check(fields[name])
 
         if problem is not None:
-            key = d.get("key")
-            whose = f" (key {shown(key)})" if field != "key" and isinstance(key, str) else ""
+            return f"{kind.__name__}.{name}{problem}{_whose(name, fields)}"
 
-            return f"{name}.{field}{problem}{whose}"
+    both = sorted(set(fields.get("set", ())) & set(fields.get("unset", ())))
+
+    if both:
+        return f"{kind.__name__} both sets and unsets {shown(both[0])}{_whose('set', fields)}"
 
     return None
 
 
-# --- what the ops of a changeset may be together (SPEC §4) --------------------
+def _whose(name: str, fields: Mapping[str, object]) -> str:
+    """The node or the relationship that a field belongs to, for a message
+    about another field than the one that names it."""
+    if name in ("key", *_ENDS):
+        return ""
 
-"""
-The ops of a changeset run in the five phases of SPEC §5, whatever order the
-list has. `changeset_problem` refuses two ops that the phases would run in
-another order than a list can mean, and the compiler gives no such pair.
-"""
+    if isinstance(fields.get("key"), str):
+        return f" (key {shown(fields['key'])})"
 
-_NODE_OPS = (CreateNode, DeleteNode, SetProps, AddLabel, RemoveLabel)
-_EDGE_OPS = (CreateEdge, DeleteEdge)
-
-# The node op that rules out an edge op on the same node.
-_NODE_AGAINST = {"CreateEdge": "DeleteNode", "DeleteEdge": "CreateNode"}
+    return f" (relationship {_shown_edge(*map(fields.get, _ENDS))})" if "src" in fields else ""
 
 
-def changeset_problem(cs: Changeset) -> str | None:
-    """Why the state ops of a changeset do not go together, or None. The
-    message names the key, the property, the label or the edge, and the two
-    ops. It takes ops that have passed `op_problem`, and the compiler
-    produces no changeset with such a problem. Refused are:
+def _shown_edge(src: Key, rel: str, dst: Key) -> str:
+    return f"({shown(src)})-[{visible(rel)}]->({shown(dst)})"
 
-    - a CreateNode and a DeleteNode of one key, which create the node and
-      then delete it;
-    - an AddLabel and a RemoveLabel of one label on one key, and a CreateEdge
-      and a DeleteEdge of one edge, which add and then remove it;
-    - the same kind of op twice for one of these. Of two CreateNode, the
-      later in the phase would give the properties;
-    - two SetProps of one key that name the same property, which the later
-      in the phase would decide;
-    - a CreateEdge on a node that a DeleteNode deletes, and a DeleteEdge on a
-      node that a CreateNode creates.
 
-    A CreateNode or a DeleteNode passes beside a SetProps, an AddLabel or a
-    RemoveLabel of its key: the phases update a node after they create it and
-    before they delete it. Two SetProps of one key pass when no property is
-    named in both.
+# --- which ops go together ----------------------------------------------------
 
-    Each op and each property name is looked up in a dict or a set, so the
-    time grows in step with their number."""
-    cs = list(cs)  # it is read twice
-    whole: dict[Key, str] = {}  # the CreateNode or DeleteNode of a key
-    props: dict[Key, set[str]] = {}  # the property names in the SetProps of a key
-    labels: dict[tuple[Key, str], str] = {}
+_WHOLE = (CreateNode, DeleteNode)
+_EDGE_OPS = (CreateEdge, SetEdgeProps, DeleteEdge)
 
-    for op in cs:
-        name = _kind(op, _NODE_OPS)
+# The edge ops that the CreateNode or the DeleteNode of one of their ends rules out.
+_RULED_OUT = {CreateNode: (SetEdgeProps, DeleteEdge), DeleteNode: (CreateEdge, SetEdgeProps)}
 
-        if name is None:
-            continue
 
-        if name == "SetProps":
-            named = props.setdefault(op.key, set())
-            both = [
-                prop
-                for prop in (*op.set, *op.unset)
-                if prop in named
-            ]
+def ops_problem(ops: Iterable[StateOp]) -> str | None:
+    """Why the ops cannot be one plan, or None. The first op with an
+    `op_problem` is named, and then the first two ops that do not go together:
 
-            if both:
-                where = f"the property {shown(min(both))} of the key {shown(op.key)}"
+    - a CreateNode or a DeleteNode, and any other node op on its key;
+    - two SetProps of one key, and two ops on one label of a key;
+    - two ops on one relationship;
+    - an edge op at a node that a CreateNode creates or a DeleteNode deletes,
+      apart from the CreateEdge of a created node and the DeleteEdge of a
+      deleted one.
 
-                return _clash(name, name, where)
+    Raises TypeError for an item that is no state op."""
+    ops = list(ops)
+    seen: dict[tuple, StateOp] = {}
 
-            named.update(op.set, op.unset)
+    for op in ops:
+        if isinstance(op, _ANNOTATIONS):
+            raise TypeError(f"not a state op: {shown(op)}")
 
-            continue
+        problem = op_problem(op)
 
-        if name in ("CreateNode", "DeleteNode"):
-            seen, subject, where = whole, op.key, f"the key {shown(op.key)}"
-        else:
-            seen, subject = labels, (op.key, op.label)
-            where = f"the label {shown(op.label)} of the key {shown(op.key)}"
+        if problem is not None:
+            return problem
 
-        if subject in seen:
-            return _clash(seen[subject], name, where)
+        slot = _slot(op)
 
-        seen[subject] = name
+        if slot in seen:
+            return _clash(seen[slot], op, _subject(op))
 
-    edges: dict[Edge, str] = {}
+        seen[slot] = op
 
-    for op in cs:
-        name = _kind(op, _EDGE_OPS)
+    for op in ops:
+        for other in _whole_ops_beside(op, seen):
+            if not isinstance(op, _EDGE_OPS):
+                return _clash(other, op, f"the key {shown(op.key)}")
 
-        if name is None:
-            continue
-
-        edge = (op.src_key, op.type, op.dst_key)
-
-        if edge in edges:
-            return _clash(edges[edge], name, f"the edge {_shown_edge(edge)}")
-
-        edges[edge] = name
-
-        for key in (op.src_key, op.dst_key):
-            if whole.get(key) == _NODE_AGAINST[name]:
+            if isinstance(op, _RULED_OUT[type(other)]):
                 return (
-                    f"the changeset holds {name} for the edge {_shown_edge(edge)} and "
-                    f"{whole[key]} for its node {shown(key)}, which SPEC §4 rules out"
+                    f"one plan cannot hold {_name(op)} for {_subject(op)} and {_name(other)} "
+                    f"for its node {shown(other.key)}"
                 )
 
     return None
 
 
-def _kind(op, kinds: tuple[type, ...]) -> str | None:
-    """The name of the op type among `kinds` that `op` is of, or None."""
-    for kind in kinds:
-        if isinstance(op, kind):
-            return kind.__name__
+def _slot(op: StateOp) -> tuple:
+    """What a plan has one op for."""
+    if isinstance(op, _EDGE_OPS):
+        return ("edge", op.src, op.type, op.dst)
 
-    return None
+    if isinstance(op, (AddLabel, RemoveLabel)):
+        return ("label", op.key, op.label)
 
-
-def _shown_edge(edge: Edge) -> str:
-    src, rel, dst = edge
-
-    return f"({shown(src)})-[{visible(rel)}]->({shown(dst)})"
+    return ("node" if isinstance(op, _WHOLE) else "props", op.key)
 
 
-def _clash(first: str, second: str, subject: str) -> str:
-    """The message for two ops on one subject. It is the same for either
-    order of the two in the list."""
-    pair = f"two {first} ops" if first == second else " and ".join(sorted((first, second)))
+def _whole_ops_beside(
+    op: StateOp,
+    seen: Mapping[tuple, StateOp],
+) -> list[CreateNode | DeleteNode]:
+    if isinstance(op, _WHOLE):
+        return []
 
-    return f"the changeset holds {pair} for {subject}, which SPEC §4 rules out"
+    keys = (op.src, op.dst) if isinstance(op, _EDGE_OPS) else (op.key,)
+
+    return [
+        seen["node", key]
+        for key in keys
+        if ("node", key) in seen
+    ]
 
 
-def op_from_dict(d: dict) -> Op:
-    """The op that `op_to_dict` wrote as `d`. Raises PlanFormatError, which is
-    a ValueError, for anything else: an unknown op name, a missing field, or a
-    field that `op_problem` finds fault with. A field the op does not have is
-    ignored.
+def _subject(op: StateOp) -> str:
+    if isinstance(op, _EDGE_OPS):
+        return f"the relationship {_shown_edge(op.src, op.type, op.dst)}"
 
-    A string where a list belongs would otherwise be read letter by letter,
-    and a number or a list would reach the database as a key."""
+    if isinstance(op, (AddLabel, RemoveLabel)):
+        return f"the label {shown(op.label)} of the key {shown(op.key)}"
+
+    return f"the key {shown(op.key)}"
+
+
+def _name(op: Op) -> str:
+    return type(op).__name__
+
+
+def _clash(first: StateOp, second: StateOp, subject: str) -> str:
+    """The message for two ops on one subject, the same for either order of
+    the two."""
+    names = sorted((_name(first), _name(second)))
+    pair = f"two {names[0]} ops" if names[0] == names[1] else " and ".join(names)
+
+    return f"one plan cannot hold {pair} for {subject}"
+
+
+# --- the JSON form ------------------------------------------------------------
+
+
+def op_to_dict(op: Op) -> dict:
+    """An op as a plan file holds it: the name of its type under `op`, then its
+    fields in name order."""
+    if type(op) not in _FIELDS:
+        raise TypeError(f"not an op: {shown(op)}")
+
+    return {
+        "op": _name(op),
+        **{
+            name: _to_json(getattr(op, name))
+            for name in sorted(_FIELDS[type(op)])
+        },
+    }
+
+
+def _to_json(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {
+            name: value_to_json(content)
+            for name, content in value.items()
+        }
+
+    if isinstance(value, frozenset):
+        return sorted(value)
+
+    if isinstance(value, tuple):
+        return [
+            list(item) if isinstance(item, tuple) else item
+            for item in value
+        ]
+
+    return value
+
+
+def op_from_dict(d: object) -> Op:
+    """The op that `op_to_dict` wrote as `d`. Raises PlanFormatError for an op
+    that is unknown, lacks a field or has one too many, and OpError for a field
+    that `op_problem` finds fault with."""
     name = d.get("op") if isinstance(d, dict) else None
-    fields = _WIRE_FIELDS.get(name) if isinstance(name, str) else None
+    kind = _KINDS.get(name) if isinstance(name, str) else None
 
-    if fields is None:
+    if kind is None:
         raise PlanFormatError(f"unknown op: {shown(d if name is None else name)}")
 
-    for field in fields:
-        if field not in d:
-            raise PlanFormatError(f"{name} has no {field!r}")
+    checks = _FIELDS[kind]
 
-    problem = _problem(d)
+    for field_name in checks:
+        if field_name not in d:
+            raise PlanFormatError(f"{name} has no {field_name!r}")
+
+    unknown = sorted(d.keys() - checks.keys() - {"op"})
+
+    if unknown:
+        raise PlanFormatError(f"{name} has the unknown name {shown(unknown[0])}")
+
+    fields = {
+        field_name: _from_json(d[field_name], f"{name}.{field_name}")
+        for field_name in checks
+    }
+    problem = _problem(kind, fields)
 
     if problem is not None:
-        raise PlanFormatError(problem)
+        raise OpError(problem)
 
-    match name:
-        case "CreateNode":
-            return CreateNode(d["key"], frozenset(d["labels"]), dict(d["props"]))
-        case "DeleteNode":
-            return DeleteNode(d["key"])
-        case "SetProps":
-            return SetProps(d["key"], dict(d["set"]), tuple(d["unset"]))
-        case "AddLabel":
-            return AddLabel(d["key"], d["label"])
-        case "RemoveLabel":
-            return RemoveLabel(d["key"], d["label"])
-        case "CreateEdge":
-            return CreateEdge(d["src"], d["type"], d["dst"])
-        case "DeleteEdge":
-            return DeleteEdge(d["src"], d["type"], d["dst"])
-        case "PendingEdge":
-            return PendingEdge(d["src"], d["type"], d["dst_ref"])
-        case "CompileWarning":
-            return CompileWarning(d["code"], d["subject"], d["detail"])
-        case _:
-            return CompileError(d["code"], d["subject"], d["detail"])
+    return kind(**fields)
+
+
+def _from_json(value: object, where: str) -> object:
+    """A field as JSON holds it, with the values of a property map read. The
+    field itself is for `_problem` to check."""
+    if not isinstance(value, dict):
+        return value
+
+    props = {}
+
+    for name, content in value.items():
+        try:
+            props[name] = value_from_json(content)
+        except ValueError as exc:
+            raise OpError(f"{where}[{shown(name)}]: {exc}") from exc
+
+    return props
+
+
+# --- ops and graphs -----------------------------------------------------------
+
+
+def diff(old: Snapshot, new: Snapshot) -> tuple[StateOp, ...]:
+    """The ops that turn the graph `old` into `new`, in the order in which a
+    plan runs them. Values are compared with their types, so a change from
+    `true` to `1` is a write."""
+    old_nodes, new_nodes = old.nodes, new.nodes
+    old_edges, new_edges = old.edges, new.edges
+    ops: list[StateOp] = [
+        CreateNode(key, new_nodes[key].labels, new_nodes[key].props)
+        for key in sorted(new_nodes.keys() - old_nodes.keys())
+    ]
+
+    for key in sorted(new_nodes.keys() & old_nodes.keys()):
+        ops.extend(_node_changes(key, old_nodes[key], new_nodes[key]))
+
+    for edge in sorted(new_edges):
+        if edge not in old_edges:
+            ops.append(CreateEdge(*edge, new_edges[edge]))
+        elif not same_props(old_edges[edge], new_edges[edge]):
+            ops.append(SetEdgeProps(*edge, *_changes(old_edges[edge], new_edges[edge])))
+
+    ops.extend(
+        DeleteEdge(*edge)
+        for edge in sorted(old_edges.keys() - new_edges.keys())
+    )
+    ops.extend(
+        DeleteNode(key)
+        for key in sorted(old_nodes.keys() - new_nodes.keys())
+    )
+
+    return tuple(ops)
+
+
+def _node_changes(key: Key, old: NodeRecord, new: NodeRecord) -> list[StateOp]:
+    ops: list[StateOp] = []
+
+    if not same_props(old.props, new.props):
+        ops.append(SetProps(key, *_changes(old.props, new.props)))
+
+    ops.extend(
+        AddLabel(key, label)
+        for label in sorted(new.labels - old.labels)
+    )
+    ops.extend(
+        RemoveLabel(key, label)
+        for label in sorted(old.labels - new.labels)
+    )
+
+    return ops
+
+
+def _changes(
+    old: Mapping[str, Value],
+    new: Mapping[str, Value],
+) -> tuple[dict[str, Value], tuple[str, ...]]:
+    """The values to set and the names to unset."""
+    changed = {
+        name: value
+        for name, value in new.items()
+        if name not in old or not same_value(old[name], value)
+    }
+
+    return changed, tuple(old.keys() - new.keys())
+
+
+def apply_ops(snapshot: Snapshot, ops: Iterable[StateOp]) -> Snapshot:
+    """The graph after the ops of one plan, in any order. Raises OpError for
+    ops that cannot be one plan, and for an op that does not fit the graph: one
+    that creates what is there, changes or deletes what is not, or leaves a
+    relationship without one of its nodes."""
+    ops = list(ops)
+    problem = ops_problem(ops)
+
+    if problem is not None:
+        raise OpError(problem)
+
+    nodes = dict(snapshot.nodes)
+    edges: dict[Edge, Mapping[str, Value]] = dict(snapshot.edges)
+
+    for op in ops:
+        if isinstance(op, _EDGE_OPS):
+            _apply_edge_op(edges, op)
+        else:
+            _apply_node_op(nodes, op)
+
+    try:
+        return Snapshot(nodes, edges)
+    except ValueError as exc:
+        raise OpError(f"the ops do not fit the graph: {exc}") from exc
+
+
+def _apply_node_op(nodes: dict[Key, NodeRecord], op: StateOp) -> None:
+    record = nodes.get(op.key)
+
+    if isinstance(op, CreateNode):
+        _require(record is None, op, "the graph has the node already")
+        nodes[op.key] = NodeRecord(op.labels, op.props)
+
+        return
+
+    _require(record is not None, op, "the graph has no such node")
+
+    match op:
+        case DeleteNode():
+            del nodes[op.key]
+        case SetProps():
+            nodes[op.key] = NodeRecord(record.labels, _changed(record.props, op))
+        case AddLabel(label=label):
+            _require(label not in record.labels, op, "the node has the label already")
+            nodes[op.key] = NodeRecord(record.labels | {label}, record.props)
+        case RemoveLabel(label=label):
+            _require(label in record.labels, op, "the node lacks the label")
+            nodes[op.key] = NodeRecord(record.labels - {label}, record.props)
+
+
+def _apply_edge_op(
+    edges: dict[Edge, Mapping[str, Value]],
+    op: StateOp,
+) -> None:
+    edge = (op.src, op.type, op.dst)
+
+    if isinstance(op, CreateEdge):
+        _require(edge not in edges, op, "the graph has the relationship already")
+        edges[edge] = op.props
+
+        return
+
+    _require(edge in edges, op, "the graph has no such relationship")
+
+    if isinstance(op, SetEdgeProps):
+        edges[edge] = _changed(edges[edge], op)
+    else:
+        del edges[edge]
+
+
+def _changed(
+    props: Mapping[str, Value],
+    op: SetProps | SetEdgeProps,
+) -> dict[str, Value]:
+    absent = [
+        name
+        for name in op.unset
+        if name not in props
+    ]
+    _require(not absent, op, f"there is no property {', '.join(map(shown, absent))} to unset")
+
+    return {
+        name: value
+        for name, value in {**props, **op.set}.items()
+        if name not in op.unset
+    }
+
+
+def _require(holds: bool, op: StateOp, otherwise: str) -> None:
+    if not holds:
+        raise OpError(f"{_name(op)} for {_subject(op)} does not fit the graph: {otherwise}")
