@@ -296,7 +296,7 @@ def test_a_plan_with_errors_is_written_and_reported(gse, data):
     plan = read_plan(Path("plan.json").read_text(encoding="utf-8"))
 
     assert printed.status == 2
-    assert printed.err == "the plan cannot be applied: correct the errors above, commit and plan again\n"
+    assert printed.err == "plan.json holds errors, so it cannot be applied; correct them, commit and plan again\n"
     assert [error.code for error in plan.errors] == ["DANGLING_REF"]
     assert "DANGLING_REF refuges/quillbrook/refuge.yaml" in printed.out
 
@@ -314,6 +314,18 @@ def test_plan_names_the_error_of_rules_that_do_not_load(gse, data):
 def test_a_ref_that_names_no_commit_is_refused(gse, data, ref):
     for args in (["plan", ref, "HEAD"], ["plan", "HEAD", ref], ["show", "refuge-quillbrook", ref]):
         assert f"{ref!r} does not name a commit" in gse(*args, "--repo", data.path).error()
+
+
+def test_a_branch_without_a_commit_is_told_apart_from_a_wrong_name(
+    gse,
+    tmp_path,
+):
+    pygit2.init_repository(str(tmp_path / "new"), initial_head="main")
+
+    for args in (["plan", "--init", "HEAD"], ["show", "refuge-quillbrook"]):
+        assert gse(*args, "--repo", "new").error() == (
+            "'HEAD' does not name a commit, because this branch has no commit yet"
+        )
 
 
 def test_a_plan_that_cannot_be_written_is_printed(gse, data):
@@ -420,6 +432,12 @@ def test_apply_refuses_a_file_that_is_no_plan(
 
     assert message.startswith(problem)
     assert ("; make the plan again with `gse plan`" in message) is ("cannot use" in problem)
+
+
+def test_a_failure_spells_out_the_control_characters_of_a_path(gse):
+    message = gse("apply", "plan\x1b[2J.json").error()
+
+    assert message.startswith("cannot read plan\\x1b[2J.json: ")
 
 
 def test_apply_refuses_a_plan_with_errors_before_it_connects(
@@ -534,6 +552,20 @@ def test_a_standard_error_that_takes_nothing_changes_no_exit_status(
     assert (refused.returncode, closed.returncode) == (2, 2)
     assert refused.stdout == closed.stdout
     assert closed.stdout.endswith("\nwrote plan.json\n")
+
+
+@needs_posix
+def test_a_note_that_nobody_can_read_stops_no_plan(tmp_path, data):
+    """The note about the enclosing repository is all that goes to standard
+    error here."""
+    inside = data.path / "inside"
+    inside.mkdir(exist_ok=True)
+
+    with open(os.devnull) as unwritable:
+        printed = process(tmp_path, "plan", data.first, data.second, "--repo", inside, stderr=unwritable)
+
+    assert printed.returncode == 0
+    assert (tmp_path / "plan.json").read_text(encoding="utf-8") == plan_text(data.path, data.first, data.second)
 
 
 def test_main_prints_to_a_text_buffer(tmp_path, data):
@@ -968,9 +1000,11 @@ def test_a_database_is_loaded_checked_and_moved_on(keep, data):
         "2 reference(s) of the commit wait for a node\n",
         "",
     )
-    assert keep("check", "HEAD").error() == (
-        f"the graph is at {at_first}, and HEAD is {data.second[:7]}; load it with `gse load HEAD`"
-    )
+
+    for ref in ("HEAD", data.second[:7]):
+        assert keep("check", ref).error() == (
+            f"the graph is at {at_first} and not at {data.second[:7]}; load that with `gse load {ref}`"
+        )
 
     moved = keep("load")
 
@@ -1029,6 +1063,18 @@ def test_a_commit_with_errors_is_not_loaded(keep, data, target, code):
     assert f"\n  x {code}" in printed.error()
     assert printed.out == ""
     assert keep("ledger").out == f"{data.first}\n"
+
+
+@pytest.mark.neo4j
+def test_a_refused_load_lists_the_warnings_of_the_commit(gse, tmp_path, db):
+    """The agency that Quillbrook refers to is in a folder that no manifest
+    reads."""
+    files = without(FIRST, "agencies/") | {"agency/tamberly.yaml": FIRST["agencies/tamberly.yaml"]}
+    mini_repo(tmp_path / "data", files)
+    _, error, *_, warning = gse("load", "--repo", "data").error().splitlines()
+
+    assert error.startswith("  x DANGLING_REF refuges/quillbrook/refuge.yaml")
+    assert warning.startswith("  ! UNCLAIMED_FILE agency")
 
 
 @pytest.mark.neo4j
@@ -1110,6 +1156,28 @@ def test_a_change_by_hand_is_found_and_repaired(keep, data, db):
 
 
 @pytest.mark.neo4j
+def test_a_plan_from_the_graph_names_what_it_removes_without_an_op(
+    keep,
+    data,
+    db,
+):
+    keep("load", data.first)
+    run(db, "CREATE (:_Staged:Refuge {name: 'Fernhollow'})")
+    run(db, "MATCH (a:_Staged)-[:HAS_TRACK]->(b) CREATE (a)-[:HAS_TRACK {_staged: true}]->(b)")
+
+    planned = keep("plan", "--from-graph", data.first)
+    note, node, relationship = planned.err.splitlines()[-3:]
+
+    assert note == "the graph holds what no op of the plan can name, and `gse apply` removes it first:"
+    assert node.startswith("  the node ") and node.endswith(" has the label _Staged and no key in _key")
+    assert relationship == "  (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop) is there 2 times"
+    assert "delete nodes" not in planned.out
+    assert keep("apply", "plan.json").status == 0
+    assert keep("check").status == 0
+    assert "no op" not in keep("plan", "--from-graph", data.first).err
+
+
+@pytest.mark.neo4j
 def test_a_graph_of_other_rules_is_noted_and_planned_from(keep, data, db):
     keep("load", data.second)
     run(db, "MATCH (m:_StagingMeta) SET m.rules = 'those of another Python'")
@@ -1149,7 +1217,7 @@ def test_relationships_of_other_programs_are_protected_and_listed(
 
         assert "VISITED" in refused and "--foreign detach" in refused
         assert done.status == 0
-        assert "1 relationship(s) of other programs went with the deleted nodes:\n  (" in done.out
+        assert "1 relationship(s) of other programs went with the deleted nodes:\n  (:Person " in done.out
         assert "[VISITED]->(refuge-otterbank)" in done.out
 
 
@@ -1273,8 +1341,14 @@ def test_ctrl_c_stops_a_load_between_two_transactions(gse, loading):
     assert load.returncode == 130
     assert f"of {SIZE} transactions" in message and "`gse load`" in message
     assert "Traceback" not in err
-    assert gse("ledger").status == 3
-    assert gse("load", "--repo", "many", "--takeover-wait", 0).status == 0
+    assert gse("ledger") == Printed(3, "", (
+        f"a first load of {head[:7]} stopped part of the way; finish it with `gse load`\n"
+    ))
+
+    finished = gse("load", "--repo", "many", "--takeover-wait", 3600)
+
+    assert finished.status == 0
+    assert "is taken over" not in finished.err
     assert gse("check", "--repo", "many").status == 0
 
 

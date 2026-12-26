@@ -84,6 +84,8 @@ def test_the_address_is_given_as_scheme_host_and_port(
         "bolt://reserves.example:70000",
         "bolt://:7687",
         "bolt://[::1",
+        f"bolt://{'a' * 64}.example:7687",
+        "bolt://reserves..example:7687",
         "reserves.example:7687",
         "http://reserves.example:7474",
         "",

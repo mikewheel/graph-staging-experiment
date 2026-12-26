@@ -347,12 +347,12 @@ def test_a_data_file_that_no_manifest_takes_is_a_warning_with_a_hint(
     assert not found.errors
 
 
-def test_the_hint_names_ignore_paths_when_no_manifest_looks_into_a_file(
+def test_the_hint_names_the_ways_out_when_no_manifest_looks_into_a_file(
     tmp_path,
 ):
     found = commit(tmp_path, {"settings.yaml": "theme: dark\n"}, TRACKS_BY_PATH)
 
-    assert "(ignore_paths can name what is no part of the graph)" in found.warnings[0].detail
+    assert "(correct its path or a `matches`, or name it in ignore_paths)" in found.warnings[0].detail
 
 
 def test_the_data_files_of_one_folder_are_one_warning(tmp_path):

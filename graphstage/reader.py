@@ -48,7 +48,7 @@ from yaml.events import (
 )
 
 from .errors import DocumentError, GraphStageError
-from .text import is_unicode, visible
+from .text import cut, is_unicode, visible
 from .values import LARGEST_OFFSET, Scalar, type_name, value_problem
 
 try:
@@ -172,18 +172,17 @@ def _without_stray_characters(
     return (stray.sub("", text) if refused.problems else text, refused.problems)
 
 
-def _cut(text: str) -> str:
-    return text if len(text) <= 60 else f"{text[:57]}..."
+_LONGEST = 60  # characters of a text of the file in a message
 
 
 def _shown(text: str) -> str:
     """A text of the file as a message prints it."""
-    return visible(_cut(text))
+    return visible(cut(text, _LONGEST))
 
 
 def _quoted(text: str) -> str:
     """A text of the file in double quotes, as YAML and JSON write it."""
-    return visible(json.dumps(_cut(text), ensure_ascii=False))
+    return visible(json.dumps(cut(text, _LONGEST), ensure_ascii=False))
 
 
 # --- text without quotes ------------------------------------------------------

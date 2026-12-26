@@ -110,7 +110,7 @@ from graphstage import EdgeRule, FieldIdentity, NodeManifest
 class Things(NodeManifest):
     label = {label!r}
     identity = FieldIdentity("id")
-    edges = [EdgeRule(field="part_of", type={edge_type!r}, target="things")]
+    edges = [EdgeRule(field="near", type={edge_type!r}, target="things")]
 
     def matches(self, ctx):
         return ctx.path.startswith("things/")
@@ -130,8 +130,8 @@ def load_error(tmp_path, source: str | bytes) -> CompileError:
 @pytest.mark.parametrize(
     "label, edge_type, named",
     [
-        ("Thing\n", "PART_OF", "Things.label"),
-        ("Thing", "PART_OF\n", 'EdgeRule("part_of"): type must be'),
+        ("Thing\n", "NEAR", "Things.label"),
+        ("Thing", "NEAR\n", 'EdgeRule("near"): type must be'),
     ],
 )
 def test_an_identifier_with_a_trailing_newline_is_refused(
@@ -149,7 +149,7 @@ def test_an_identifier_with_a_trailing_newline_is_refused(
 DECLARES = '''\
 from graphstage import EdgeRule, FieldIdentity, NodeManifest, PathIdentity
 
-RULE = EdgeRule(field="part_of", type="PART_OF", target="things")
+RULE = EdgeRule(field="near", type="NEAR", target="things")
 
 
 class Things(NodeManifest):
@@ -168,15 +168,15 @@ class Things(NodeManifest):
         ("    edges = None", "Things.edges must be"),
         ("    edges = (rule for rule in [RULE])", "Things.edges must be"),
         ("    edges = {RULE}", "Things.edges must be"),
-        ('    edges = [("part_of", "PART_OF", "things")]', "Things.edges must be"),
+        ('    edges = [("near", "NEAR", "things")]', "Things.edges must be"),
         ("    @property\n    def edges(self):\n        return iter([RULE])", "Things.edges must be"),
         ("    @property\n    def edges(self):\n        return 1 / 0", "Things.edges raised ZeroDivisionError"),
         ('    def __init__(self):\n        self.on_delete = "blocked"', "Things.on_delete must be"),
         ('    def __init__(self):\n        self.label = "_StagingMeta"', "Things.label must be"),
         ('    def __init__(self):\n        self.identity = "id"', "Things.identity must be"),
-        ('    edges = [EdgeRule(field=["part_of"], type="PART_OF", target="things")]', 'field must be the name of a field'),
-        ('    edges = [EdgeRule(field="part_of", type="PART_OF", target=["a", "b"])]', 'EdgeRule("part_of"): target is a list; any_of(...) takes one of several'),
-        ('    edges = [EdgeRule(field="part_of", type=None, target="things")]', 'EdgeRule("part_of"): takes a type'),
+        ('    edges = [EdgeRule(field=["near"], type="NEAR", target="things")]', 'field must be the name of a field'),
+        ('    edges = [EdgeRule(field="near", type="NEAR", target=["a", "b"])]', 'EdgeRule("near"): target is a list; any_of(...) takes one of several'),
+        ('    edges = [EdgeRule(field="near", type=None, target="things")]', 'EdgeRule("near"): takes a type'),
         ('    identity = FieldIdentity(["org", "id"])', "FieldIdentity: field must be the name of a field"),
         ('    identity = FieldIdentity("")', "FieldIdentity: field must be the name of a field"),
     ],
@@ -206,12 +206,12 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
     )
     (things,) = manifests_of(repo, head)
 
-    assert things.edges == (EdgeRule("part_of", "PART_OF", "things"),)
+    assert things.edges == (EdgeRule("near", "NEAR", "things"),)
     assert (things.identity, things.on_delete) == (FieldIdentity("id"), "cascade")
 
 
 def test_a_manifest_in_a_subfolder_is_a_target_under_its_path(tmp_path):
-    things = THINGS.format(label="Thing", edge_type="PART_OF")
+    things = THINGS.format(label="Thing", edge_type="NEAR")
     repo, _, head = graph_repo(
         tmp_path,
         {
@@ -238,7 +238,7 @@ def once(value):
 class Things(NodeManifest):
     label = once("Thing")
     identity = once(FieldIdentity("id"))
-    edges = once([EdgeRule(field="part_of", type="PART_OF", target="things")])
+    edges = once([EdgeRule(field="near", type="NEAR", target="things")])
     on_delete = once("cascade")
 
     def matches(self, ctx):
@@ -258,7 +258,7 @@ def test_a_declaration_is_read_once(tmp_path):
     (things,) = manifests_of(repo, head)
 
     assert things.labels == {"Thing"}
-    assert things.edges == (EdgeRule("part_of", "PART_OF", "things"),)
+    assert things.edges == (EdgeRule("near", "NEAR", "things"),)
     assert (things.identity, things.on_delete) == (FieldIdentity("id"), "cascade")
 
 
@@ -2106,7 +2106,7 @@ def test_a_load_leaves_lazily_imported_modules_unloaded(tmp_path, monkeypatch):
     lazy = type(sound)
     repo, _, head = graph_repo(
         tmp_path / "data",
-        {"manifests/things.py": THINGS.format(label="Thing", edge_type="PART_OF")},
+        {"manifests/things.py": THINGS.format(label="Thing", edge_type="NEAR")},
     )
     manifests_of(repo, head)
 
@@ -2746,7 +2746,7 @@ def test_a_manifest_module_that_ends_the_process_is_a_load_error(
 ODD_VALUES = '''\
 from graphstage import EdgeRule, NodeManifest
 
-RULE = EdgeRule(field="part_of", type="PART_OF", target="things")
+RULE = EdgeRule(field="near", type="NEAR", target="things")
 
 
 class Things(NodeManifest):
@@ -2808,7 +2808,7 @@ def folder(name, to):
     class Folder(NodeManifest):
         label = name.capitalize()
         identity = FieldIdentity("id")
-        edges = [EdgeRule(field="part_of", type="PART_OF", target=to, on_missing="defer")]
+        edges = [EdgeRule(field="near", type="NEAR", target=to, on_missing="defer")]
 
         def matches(self, ctx):
             return ctx.path.startswith(name + "/")
@@ -2832,7 +2832,7 @@ def test_a_manifest_is_named_by_its_binding_and_loaded_once(tmp_path):
 
 # --- a commit without rules, and a second module --------------------------------
 
-PLAIN = THINGS.format(label="Thing", edge_type="PART_OF")
+PLAIN = THINGS.format(label="Thing", edge_type="NEAR")
 
 
 @pytest.mark.parametrize(
@@ -2920,6 +2920,29 @@ def test_a_folder_with_the_name_of_a_module_is_a_folder(tmp_path):
     assert names(repo, head) == ["shared.py/things.Things"]
 
 
+@pytest.mark.parametrize(
+    ("line", "advice"),
+    [
+        ('layout = Part("a.yaml")', "'Part' is not defined; write `from graphstage import Part`"),
+        ('target = Lable("Refuge")', "'Lable' is not defined"),
+        (
+            'rule = EdgeRule("region", "IN_REGION", optional=True)',
+            "argument 'optional'; EdgeRule takes field, type, target, on_missing, type_from, key_from, props_from, "
+            "incoming",
+        ),
+    ],
+)
+def test_a_wrong_name_of_graphstage_comes_with_what_to_write(
+    tmp_path,
+    line,
+    advice,
+):
+    source = f"from graphstage import EdgeRule, NodeManifest\n\n{line}\n"
+    repo, _, head = graph_repo(tmp_path, {"manifests/things.py": source})
+
+    assert refusal(repo, head).endswith(advice)
+
+
 # --- every problem of every module ----------------------------------------------
 
 
@@ -3000,7 +3023,7 @@ from graphstage import EdgeRule, Label, NodeManifest
 class Tracks(NodeManifest):
     label = "Track"
     edges = [
-        EdgeRule("reserve", "IN_PARK", target="reserves"),
+        EdgeRule("reserve", "IN_RESERVE", target="reserves"),
         EdgeRule("near", "NEAR", target=Label("Reserve")),
         EdgeRule("agency", "MANAGED_BY", target="agencies"),
     ]
@@ -3022,29 +3045,24 @@ class Tracks(NodeManifest):
 
 
 @pytest.mark.parametrize(
-    "graph, others",
+    "graph, problem",
     [
-        ({}, ["manifests: no module declares the rules of the graph as a whole"]),
-        ({"manifests/graph.py": GRAPH + "\n1 / 0\n"}, ["manifests/graph.py: ZeroDivisionError"]),
-        ({"manifests/graph.py": b"# caf\xe9\n" + GRAPH.encode()}, ["manifests/graph.py: not valid UTF-8"]),
+        (GRAPH + "\n1 / 0\n", "ZeroDivisionError"),
+        ("raise ValueError('half written')\n", "ValueError: half written"),
+        ("from no_such_package import Rules\n\n\nclass Graph(Rules):\n    pass\n", "ModuleNotFoundError"),
+        (b"# caf\xe9\n" + GRAPH.encode(), "not valid UTF-8"),
     ],
-    ids=["nowhere", "in a module that fails", "in a module that is no text"],
+    ids=["after its class", "before its class", "at the import of a base", "as no text"],
 )
-def test_missing_graph_rules_are_reported_beside_a_failed_module(
+def test_a_module_that_fails_is_not_reported_as_missing_graph_rules(
     tmp_path,
     graph,
-    others,
+    problem,
 ):
-    """They are missing when no failed module can be the one that has them."""
-    repo, _, head = mini_repo(tmp_path, {**graph, "manifests/things.py": "import no_such_package\n"})
-    found = [
-        f"{error.subject}: {error.detail}"
-        for error in errors_of(repo, head)
-        if error.subject != "manifests/things.py"
-    ]
+    """It can be the one that declares them."""
+    repo, _, head = mini_repo(tmp_path, {"manifests/graph.py": graph, "manifests/things.py": PLAIN})
 
-    assert len(found) == len(others)
-    assert all(map(str.startswith, found, others))
+    assert refusal(repo, head).startswith(f"manifests/graph.py: {problem}")
 
 
 # --- the class that holds the rules of the graph --------------------------------
@@ -3238,7 +3256,7 @@ def test_a_relative_import_is_refused_with_the_reason(checkout, statement):
     detail = refusal(*checked_out_manifest(checkout, statement))
 
     assert "ImportError: a manifest cannot use a relative import" in detail
-    assert "shared code belongs in an installed package" in detail
+    assert "each module under manifests/ is run on its own" in detail
 
 
 @pytest.mark.parametrize(
@@ -3266,8 +3284,9 @@ def test_an_import_of_another_manifest_says_how_to_name_its_classes(
         monkeypatch.setattr(sys, "path", sys.path[1:])  # The fixture puts the folder first.
 
     assert refusal(repo, head).endswith(
-        "; to name the classes of manifests/teams.py in a target or a parent, write "
-        '"teams" or a label, such as Label("Refuge")'
+        '; to name a class of manifests/teams.py in a target or a parent, write "teams" or a label, such as '
+        'Label("Refuge"); to use its code, write sys.modules["shared_rules"] = sys.modules[__name__] in it and '
+        "import from shared_rules in a module that runs later"
     )
 
 

@@ -7,10 +7,9 @@ from dataclasses import dataclass
 
 from . import ledger as ledgers
 from .errors import ApplyError, ApplyInterrupted, LedgerError, StalePlanError
-from .foreign import arrow
 from .ledger import Ledger
 from .model import KEY_PROP, STAGED_LABEL, STAGED_MARK, Edge, NodeRecord, Snapshot
-from .text import visible
+from .text import arrow, visible
 from .transactions import (
     Stopped,
     add_to_message,

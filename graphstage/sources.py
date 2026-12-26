@@ -281,7 +281,7 @@ class _Walk:
 
         read = _what_was_read(facts)
 
-        return f"`matches` read {read}" if read else "ignore_paths can name what is no part of the graph"
+        return f"`matches` read {read}" if read else "correct its path or a `matches`, or name it in ignore_paths"
 
     def _takers(self, marker: str) -> str:
         return _classes(self.by_marker[marker])
@@ -315,7 +315,7 @@ def _pieces(loaded: Loaded) -> tuple[str, ...]:
 
 def _classes(manifests: Iterable[Loaded]) -> str:
     return " and ".join(
-        loaded.qualname.removeprefix(f"{loaded.dataset}.")
+        loaded.name
         for loaded in manifests
     )
 

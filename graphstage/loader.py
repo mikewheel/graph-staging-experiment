@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import inspect
 import os
 import re
 import site
@@ -246,14 +247,16 @@ class _Loading(Declared):
     """One call of `load_rules`: what the modules have declared so far, and
     what it takes to run them.
 
-    `paths` holds the paths of the commit's manifest modules, and `runs` those
-    that ran to their end. `started` holds every run, also one that raised.
+    `paths` holds the paths of the commit's manifest modules, `runs` those that
+    ran to their end, and `failed` the source of each one that raised.
+    `started` holds every run, also one that raised.
     `forgotten` holds the second names that the call removed from
     `sys.modules` when it ended, each with the path of its module."""
 
     tree: TreeView = field(kw_only=True)
     paths: list[str] = field(default_factory=list)
     runs: dict[str, _ModuleRun] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
     started: list[_ModuleRun] = field(default_factory=list)
     forgotten: dict[str, str] = field(default_factory=dict)
     number: int = field(default_factory=count().__next__)
@@ -349,12 +352,31 @@ def _source(path: str, loading: _Loading) -> str | None:
 
 
 def _failure(exc: BaseException) -> str:
-    """The text for an exception that ended a module. Python shortens the file
-    name of a syntax error to what follows the last slash."""
+    """The text for an exception that ended a module, with what to write for a
+    name or an argument of graphstage. Python shortens the file name of a
+    syntax error to what follows the last slash."""
     if isinstance(exc, SyntaxError) and path_of_code(exc.filename):
         return f"{type(exc).__name__}: {exc.msg}, line {exc.lineno}"
 
-    return failure(exc)
+    return failure(exc) + _advice_on_a_name(exc)
+
+
+def _advice_on_a_name(exc: BaseException) -> str:
+    """The end of a message about a name of graphstage that a module did not
+    import, or about an argument that a class of graphstage does not take."""
+    import graphstage
+
+    if isinstance(exc, NameError) and exc.name in graphstage.__all__:
+        return f"; write `from graphstage import {exc.name}`"
+
+    if isinstance(exc, TypeError):
+        called = re.match(r"(\w+)\.__init__\(\) got an unexpected keyword argument", str(exc))
+        declared = called and getattr(graphstage, called[1], None)
+
+        if declared:
+            return f"; {called[1]} takes {', '.join(inspect.signature(declared).parameters) or 'no argument'}"
+
+    return ""
 
 
 def _failed_module_behind(
@@ -536,8 +558,7 @@ def _checked_import(run: _ModuleRun, loading: _Loading) -> Callable:
 
         if level:
             raise ImportError(
-                "a manifest cannot use a relative import: each module under manifests/ "
-                f"is run on its own, so shared code belongs in an installed package{advice}"
+                f"a manifest cannot use a relative import: each module under manifests/ is run on its own{advice}"
             )
 
         if name in loading.forgotten:
@@ -588,8 +609,9 @@ def _advice_on_import(
 
         if path in loading.paths:
             return (
-                f'; to name the classes of {path} in a target or a parent, write "{dataset}" '
-                'or a label, such as Label("Refuge")'
+                f'; to name a class of {path} in a target or a parent, write "{dataset}" or a label, such as '
+                f'Label("Refuge"); to use its code, write sys.modules["shared_rules"] = sys.modules[__name__] in '
+                "it and import from shared_rules in a module that runs later"
             )
 
     return ""

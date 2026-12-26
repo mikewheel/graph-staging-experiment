@@ -27,9 +27,8 @@ from .errors import (
     StalePlanError,
     UnknownRefError,
 )
-from .foreign import arrow
 from .gitio import descends, resolve_commit
-from .ledger import Ledger, read_ledger, wait_for_load
+from .ledger import NO_LEDGER, Ledger, read_ledger, wait_for_load
 from .model import Snapshot
 from .ops import (
     AddLabel,
@@ -46,7 +45,7 @@ from .plan import Plan
 from .show import written, written_apart
 from .staged import Cleared, clear_graph, read_graph
 from .step import plan_between
-from .text import visible
+from .text import arrow, visible
 from .transactions import Stopped, stop_if_asked
 
 __all__ = [
@@ -69,17 +68,25 @@ def plan_from_graph(
     driver,
     compiled: Compiled,
     database: str | None = None,
+    *,
+    stray: Callable[[str], None] | None = None,
 ) -> Plan:
     """The plan from the graph as the database holds it to that of a commit.
 
     It sets right whatever differs: what somebody changed on a staged node or
     on a relationship of graphstage, what a load that did not end left behind,
     and what other rules gave. Nodes and relationships of other programs are no
-    part of it. Raises LedgerError for a database without a graph."""
+    part of it. `stray` is called with a line for each of
+    `StagedGraph.strays`, which no op can name. Raises LedgerError for a
+    database without a graph."""
     staged = read_graph(driver, database)
 
     if staged.ledger is None:
-        raise LedgerError("this database has no ledger; load a commit with `gse load` first")
+        raise LedgerError(NO_LEDGER)
+
+    if stray is not None:
+        for line in staged.strays:
+            stray(line)
 
     as_read = replace(compiled, graph=staged.graph, sources={}, errors=())
 
@@ -173,7 +180,7 @@ def _compiled(compiler: Compiler, commit: str) -> Compiled:
         raise PlanUnappliable(exc.errors) from exc
 
     if compiled.errors:
-        raise PlanUnappliable(compiled.errors)
+        raise PlanUnappliable(compiled.errors, compiled.warnings)
 
     return compiled
 
@@ -280,7 +287,7 @@ class _Load:
         plan = self.compiler.plan(start, self.goal)
 
         if plan.errors:
-            raise PlanUnappliable(plan.errors)
+            raise PlanUnappliable(plan.errors, plan.warnings)
 
         return _Step(plan, self.goal)
 
@@ -301,8 +308,8 @@ class _Load:
 
         if at not in repo:
             problem = (
-                f"this clone lacks {place}, so whether {to[:7]} comes after it cannot be told; get the "
-                f"history with {_fetch(repo)}, or"
+                f"this clone lacks {place}; get the history with {_fetch(repo)}, or, when the graph may be "
+                "replaced,"
             )
         elif descends(repo, to, at):
             return
@@ -446,13 +453,10 @@ def check_graph(
     ledger = staged.ledger
 
     if ledger is None:
-        raise LedgerError("this database has no ledger; load a commit with `gse load` first")
+        raise LedgerError(NO_LEDGER)
 
     if ledger.loading is not None:
-        raise LedgerError(
-            f"{ledger.loading} is under way, so the graph lies between two commits; if its process is "
-            "gone, finish it with `gse load`"
-        )
+        raise LedgerError(f"the graph lies between two commits: {ledger.loading.status}")
 
     try:
         commit = _compiled(compiler, ledger.applied_ref)

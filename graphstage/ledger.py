@@ -14,7 +14,8 @@ has no `applied_ref`.
 | `loads` | How many loads there were |
 | `loading_from`, `loading_to` | The commits that a load leads from and to |
 | `loading_plan` | A digest of its plan |
-| `loading_id`, `loading_step` | The call that runs the load, and its last transaction that was stored |
+| `loading_step` | How many of its transactions were stored |
+| `loading_id` | The call that runs the load, until it stops part of the way |
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ would act on the ledger from before its wait.
 """
 LOCK = "MATCH (m:_StagingMeta) SET m._lock = true"
 CHANGE = "MATCH (m:_StagingMeta) SET m += $changes"  # a null removes a property
+RELEASE = """\
+MATCH (m:_StagingMeta)
+SET m._lock = null, m.loading_id = CASE WHEN m.loading_id <> $id THEN m.loading_id END"""
 CREATE = "CREATE (m:_StagingMeta {singleton: true})"
 DELETE = "MATCH (m:_StagingMeta) DETACH DELETE m"
 
@@ -46,12 +50,12 @@ DELETE = "MATCH (m:_StagingMeta) DETACH DELETE m"
 @dataclass(frozen=True)
 class LoadMark:
     """A load in several transactions that has not ended. `source` is None
-    for a first load."""
+    for a first load, and `id` once the call that ran the load has stopped."""
 
     source: str | None
     target: str
     plan: str
-    id: str
+    id: str | None
     step: int
 
     def __str__(self) -> str:
@@ -59,6 +63,14 @@ class LoadMark:
             return f"a first load of {self.target[:7]}"
 
         return f"a load from {self.source[:7]} to {self.target[:7]}"
+
+    @property
+    def status(self) -> str:
+        """Whether somebody is at work on the load, and how to end it."""
+        if self.id is None:
+            return f"{self} stopped part of the way; finish it with `gse load`"
+
+        return f"{self} is under way; if its process is gone, finish it with `gse load`"
 
 
 _MARK = {
@@ -110,7 +122,7 @@ def ledger_from(rows: Iterable[Mapping[str, object]]) -> Ledger | None:
     (props,) = found
     mark = None
 
-    if "loading_id" in props:
+    if props.keys() & set(_MARK.values()):
         mark = LoadMark(**{
             name: props.get(stored)
             for name, stored in _MARK.items()
@@ -149,6 +161,7 @@ def _props(stored: Mapping[str, object]) -> dict[str, object]:
     }
 
 
+NO_LEDGER = "this database has no ledger; load a commit with `gse load` first"
 _AGAIN = "remove the graph with `gse clear` and load it again with `gse load`"
 
 
@@ -209,8 +222,9 @@ def wait_for_load(
     takeover_wait: float = 60,
     stopped: Stopped = None,
 ) -> Ledger | None:
-    """The ledger, once no load is under way or the one under way has stored
-    nothing for `takeover_wait` seconds, as after its process has ended."""
+    """The ledger, once no call is at work on a load, or the one at work has
+    stored nothing for `takeover_wait` seconds, as after its process has
+    ended."""
     seen, since = None, time.monotonic()
 
     while True:
@@ -222,7 +236,7 @@ def wait_for_load(
 
         left = since + takeover_wait - time.monotonic()
 
-        if mark is None or left <= 0:
+        if mark is None or mark.id is None or left <= 0:
             return ledger
 
         stop_if_asked(stopped)

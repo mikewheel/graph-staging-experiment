@@ -39,6 +39,7 @@ from tests.support.database import (
 pytestmark = [pytest.mark.compiler, pytest.mark.neo4j]
 
 STEPS = len(second_plan().ops)  # with one row in a transaction
+NEVER = 3600  # seconds before a call takes over a load that another process may be at work on
 
 
 class Killed(BaseException):
@@ -326,8 +327,9 @@ def test_a_load_that_was_taken_over_stops_at_its_next_transaction(db):
 
     assert str(refused.value) == (
         f"another process has taken over this load, and a load from {commit_id('first')[:7]} to "
-        f"{commit_id('second')[:7]} is under way; this one stopped after 3 of its {STEPS} transactions"
+        f"{commit_id('second')[:7]} has not ended; this one stopped after 3 of its {STEPS} transactions"
     )
+    assert read_ledger(db).loading.id is not None, "the other process is waited for"
 
     apply_plan(db, second_plan(), takeover_wait=0)
 
@@ -448,32 +450,54 @@ def test_an_error_part_of_the_way_says_where_the_database_stands(db):
     assert "`~ (track-00003) set: miles` matched 0 in place of 1" in str(refused.value)
     assert str(refused.value).endswith(
         f"; this call stored 2 of 3 transactions, and a load from {commit_id('first')[:7]} to "
-        f"{commit_id('second')[:7]} is under way; apply the same plan again, or run `gse load`, to "
+        f"{commit_id('second')[:7]} has not ended; apply the same plan again, or run `gse load`, to "
         "finish it"
     )
 
     run(db, "CREATE (:_Staged:Track {_key: 'track-00003'})")
-    apply_plan(db, plan, takeover_wait=0)
+    apply_plan(db, plan, takeover_wait=NEVER)
 
     assert contents(db) == contents_of(second)
 
 
-def test_an_interruption_part_of_the_way_says_where_the_database_stands(db):
-    apply_plan(db, first_plan())
+def interrupt(driver, plan: Plan, step: int) -> ApplyInterrupted:
+    """Stop an apply once it has stored `step` transactions of one row."""
     stored = []
 
     with pytest.raises(ApplyInterrupted) as interrupted:
         apply_plan(
-            db,
-            second_plan(),
+            driver,
+            plan,
             transaction_rows=1,
-            stopped=lambda: len(stored) == 3,
+            stopped=lambda: len(stored) == step,
             progress=stored.append,
         )
 
-    assert str(interrupted.value).startswith(
+    return interrupted.value
+
+
+def test_an_interruption_part_of_the_way_says_where_the_database_stands(db):
+    apply_plan(db, first_plan())
+
+    assert str(interrupt(db, second_plan(), 3)).startswith(
         f"interrupted; this call stored 3 of {STEPS} transactions, and a load from "
     )
+
+
+def test_a_load_that_was_interrupted_is_finished_without_a_wait(db):
+    apply_plan(db, first_plan())
+    interrupt(db, second_plan(), 3)
+    mark = wait_for_load(db, takeover_wait=NEVER).loading
+
+    assert (mark.target, mark.step) == (commit_id("second"), 3)
+
+    with pytest.raises(StalePlanError, match="stopped part of the way; finish it with `gse load`"):
+        apply_plan(db, plan_between(("first", FIRST), ("third", Snapshot())), takeover_wait=NEVER)
+
+    applied = apply_plan(db, second_plan(), takeover_wait=NEVER)
+
+    assert applied.resumed
+    assert contents(db) == contents_of(SECOND)
 
 
 # --- a plan from the graph as it is -------------------------------------------

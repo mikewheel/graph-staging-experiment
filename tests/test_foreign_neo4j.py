@@ -158,7 +158,7 @@ def test_a_refusal_describes_the_node_at_the_other_end(db):
         other=survey["id"],
         other_labels=("Survey",),
     )
-    assert str(found) == f"({survey['id']})-[SURVEYED]->({FERNHOLLOW})"
+    assert str(found) == f"(:Survey {survey['id']})-[SURVEYED]->({FERNHOLLOW})"
 
 
 def test_a_refusal_comes_before_anything_of_a_load_in_parts_is_written(db):

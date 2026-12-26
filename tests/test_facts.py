@@ -618,6 +618,15 @@ def test_an_unread_field_of_an_entry_comes_with_the_two_ways_to_take_it(
     ]
 
 
+def test_a_single_entry_gets_the_same_help_as_a_list_of_entries(tmp_path):
+    marker = f"{MARKER}managers: {{agency: agency-fernhollow, rank: 1}}\n"
+
+    assert problems(refuge(tmp_path, {"refuge.yaml": marker}, with_edges(MANAGED_BY))) == [
+        "UNREAD_FIELD refuge.yaml: managers.rank: no rule reads this field; props_from of the EdgeRule "
+        'can give it to the relationship, and ignore_fields = ("managers.rank",) leaves it out'
+    ]
+
+
 def test_a_rule_that_two_manifests_declare_applies_once(tmp_path):
     manifests = with_edges('EdgeRule("region", "IN_REGION")')
     both = f'{manifests}\n\n{manifests.replace("Refuge", "Place")}'
@@ -634,7 +643,7 @@ def test_manifests_that_extend_one_base_class_apply_its_rules_once(tmp_path):
         ),
     )
     classes = '\n\nclass Refuges(Record):\n    label = "Refuge"\n\n\nclass Places(Record):\n    label = "Place"\n'
-    base += '    parent_edges = [ParentEdge("HAS_SITE", start="parent")]\n'
+    base += '    parent_edges = [ParentEdge("HOLDS", start="parent")]\n'
     base += "\n    def project(self, ctx, node):\n        super().project(ctx, node)\n"
     marker = f"{MARKER}region: region-harbor\nnear: 2.5\nclosed:\n"
     facts = refuge(tmp_path, {"refuge.yaml": marker}, base + classes, QUILLBROOK)
@@ -642,7 +651,7 @@ def test_manifests_that_extend_one_base_class_apply_its_rules_once(tmp_path):
     assert facts.labels == {"Refuge", "Place"}
     assert stated(facts) == [
         ("IN_REGION", "region-harbor", False, {}),
-        ("HAS_SITE", "refuge-quillbrook", True, {}),
+        ("HOLDS", "refuge-quillbrook", True, {}),
     ]
     assert sorted(problems(facts)) == [
         "BAD_REFERENCE refuge.yaml: near: is a fraction, and a key is text or a whole number; put it in quotes",
@@ -860,7 +869,7 @@ def test_a_field_that_a_rule_needs_is_reported_with_the_name_that_the_record_has
         "MISSING_FIELD refuge.yaml: managers[1].agncy: agency is missing, and a rule needs it; the "
         "record has agncy"
     ]
-    assert (facts.problems[0].rule, facts.problems[0].group) == ("manifests/refuges.py:16", "MissingField")
+    assert (facts.problems[0].rule, facts.problems[0].group) == ("manifests/refuges.py:16", "agency")
     assert stated(facts) == [("MANAGED_BY", "agency-x", False, {})]
 
 
@@ -1133,6 +1142,28 @@ def test_a_question_about_the_tree_is_kept_with_its_answer(tmp_path):
     ]
 
 
+def test_the_children_of_a_path_that_is_no_folder_are_none(tmp_path):
+    """The empty path is the root folder."""
+    lines = """
+    def project(self, ctx, node):
+        super().project(ctx, node)
+
+        for name, path in (("root", ""), ("maps", "maps"), ("file", "maps/a.png"), ("missing", "charts")):
+            node.set(name, ",".join(ctx.children(path)))
+"""
+    files = {f"{FOLDER}/refuge.yaml": MARKER, "maps/b.png": "", "maps/a.png": ""}
+    facts = committed(tmp_path, REFUGES + lines, files).facts(FOLDER)
+
+    assert not facts.problems
+    assert facts.props == {
+        "id": "refuge-quillbrook",
+        "root": "manifests,maps,refuges",
+        "maps": "a.png,b.png",
+        "file": "",
+        "missing": "",
+    }
+
+
 @pytest.mark.parametrize("path", ["None", "3", "'maps/'", "'/maps'", "__import__('pathlib').Path('maps')"])
 def test_a_question_about_no_path_of_the_tree_is_an_error(tmp_path, path):
     lines = f"\n    def matches(self, ctx):\n        return ctx.exists({path}) or bool(ctx.children({path}))\n"
@@ -1199,7 +1230,7 @@ def test_the_signature_tells_a_file_from_a_link_with_the_same_bytes(tmp_path):
 
 def test_the_declared_names_that_applied_are_noted(tmp_path):
     manifest = with_edges('EdgeRule("region", "IN_REGION")', MANAGED_BY) + """
-    parent_edges = [ParentEdge("HAS_SITE", start="parent")]
+    parent_edges = [ParentEdge("HOLDS", start="parent")]
     flatten = ("address",)
     ignore_fields = ("notes", "sources[].url")
 """
@@ -1217,12 +1248,11 @@ def test_the_declared_names_that_applied_are_noted(tmp_path):
         if name not in data.facts(FOLDER).used
     ]
 
-    assert len(names) == 9
+    assert len(names) == 7
     assert data.facts(FOLDER).used <= set(names)
     assert unused == [
         "edges[1] (managers MANAGED_BY)",
-        "parent_edges[0] (HAS_SITE)",
-        'layout: Part("contact.yaml")',
+        "parent_edges[0] (HOLDS)",
         'flatten: "address"',
         'ignore_fields: "sources[].url"',
     ]
@@ -1252,6 +1282,16 @@ def test_a_rule_can_read_the_bytes_of_the_files_of_its_record(tmp_path):
         "RULE_ERROR : : ValueError: ctx.raw('history.yaml'): the files of this record are refuge.yaml, "
         "contact.yaml, sources.yaml"
     ]
+
+
+def test_a_predicate_can_decline_a_file_that_is_no_text_by_its_bytes(tmp_path):
+    lines = AGENCIES.replace('ctx.path.startswith("agencies/")', 'ctx.raw()[:4] != b"\\xffTAG"')
+    files = {"agencies/fern.yaml": "id: agency-fern\n", "scans/caf\u00e9.yaml": b"\xffTAG caf\xe9 \x00"}
+    data = committed(tmp_path, lines, files)
+
+    assert data.facts("agencies/fern.yaml").key == "agency-fern"
+    declined = data.facts("scans/caf\u00e9.yaml")
+    assert (declined.matched, declined.problems) == ((), ())
 
 
 def test_a_link_at_the_place_of_a_file_is_a_problem_when_a_manifest_takes_it(

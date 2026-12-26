@@ -11,9 +11,8 @@ from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name
 from .model import Edge, Key
 from .plan import describe_entry
 from .sources import Source
-from .text import near, visible
+from .text import LONGEST, cut, near, visible
 
-LONGEST = 80  # characters of a value
 _WIDEST = 48  # a longer property does not move the column of the places
 _SUGGESTED = 3
 
@@ -21,7 +20,7 @@ _SUGGESTED = 3
 def written(value: object) -> str:
     """A property value on one line, cut to a readable length. Text stands in
     quotes, so that `"12"`, `12` and `12.0` look different."""
-    return _cut(_written(value))
+    return cut(_written(value))
 
 
 def written_apart(one: object, other: object) -> tuple[str, str]:
@@ -36,11 +35,7 @@ def written_apart(one: object, other: object) -> tuple[str, str]:
             for text in texts
         )
 
-    return _cut(texts[0]), _cut(texts[1])
-
-
-def _cut(text: str) -> str:
-    return text if len(text) <= LONGEST else f"{text[:LONGEST - 3]}..."
+    return cut(texts[0]), cut(texts[1])
 
 
 def _written(value: object) -> str:

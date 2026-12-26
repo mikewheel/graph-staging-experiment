@@ -1,4 +1,4 @@
-"""The `gse` command.
+"""The `gse` command::
 
     gse plan <from> <to>       compile the change between two commits
     gse plan --init <ref>      plan a first load
@@ -14,7 +14,7 @@
 `python -m graphstage` runs the same command. The exit status is 0 for success
 and 2 for a failure, with one `error:` message on standard error. `gse check`
 gives 1 for a difference, a guard of `gse load` gives 3, and so does
-`gse ledger` during a load. Ctrl-C gives 130.
+`gse ledger` when a load has not ended. Ctrl-C gives 130.
 """
 
 from __future__ import annotations
@@ -39,7 +39,8 @@ from .errors import (
     RulesError,
 )
 from .gitio import TreeView, resolve_commit
-from .ops import CompileError
+from .ledger import NO_LEDGER
+from .ops import CompileError, CompileWarning
 from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_entry, read_plan, render_plan, write_plan
 from .show import absence, describe, find
 from .text import visible, visible_block
@@ -94,10 +95,10 @@ def _print_any_character() -> None:
         reconfigure(errors="backslashreplace")
 
 
-def _entries(errors: Iterable[CompileError]) -> str:
+def _entries(found: Iterable[CompileError | CompileWarning]) -> str:
     return "\n".join(
-        f"  {describe_entry(error)}"
-        for error in errors
+        f"  {describe_entry(entry)}"
+        for entry in found
     )
 
 
@@ -291,7 +292,18 @@ def _plan(args: argparse.Namespace) -> int:
         with _database(args, writes=False) as (driver, _):
             from .load import plan_from_graph
 
-            plan = plan_from_graph(driver, compiled, args.database)
+            strays: list[str] = []
+            plan = plan_from_graph(driver, compiled, args.database, stray=strays.append)
+
+        if strays:
+            _say(
+                "the graph holds what no op of the plan can name, and `gse apply` removes it first:\n"
+                + "\n".join(
+                    f"  {line}"
+                    for line in strays
+                ),
+                error=True,
+            )
     else:
         plan = compiler.plan(args.from_ref, args.to_ref if args.init is None else args.init)
 
@@ -317,7 +329,7 @@ def _plan(args: argparse.Namespace) -> int:
     _say(f"\nwrote {args.out}")
 
     if plan.errors:
-        _say("the plan cannot be applied: correct the errors above, commit and plan again", error=True)
+        _say(WITH_ERRORS["apply"].format(plan_file=args.out), error=True)
 
         return FAILED
 
@@ -373,10 +385,11 @@ def _load(args: argparse.Namespace) -> int:
         from .load import load
 
         ledger = read_ledger(driver, args.database)
+        mark = ledger and ledger.loading
 
-        if ledger is not None and ledger.loading is not None:
+        if mark and mark.id:
             _say(
-                f"{ledger.loading} has not ended; it is taken over once it has stored nothing for "
+                f"{mark} has not ended; it is taken over once it has stored nothing for "
                 f"{args.takeover_wait:g} s (`--takeover-wait 0` waits for no other process)",
                 error=True,
             )
@@ -469,7 +482,7 @@ def _check(args: argparse.Namespace) -> int:
 
         if wanted and ledger and ledger.applied_ref and ledger.applied_ref != wanted:
             raise _Failure(
-                f"the graph is at {ledger.applied_ref[:7]}, and {args.ref} is {wanted[:7]}; load it with "
+                f"the graph is at {ledger.applied_ref[:7]} and not at {wanted[:7]}; load that with "
                 f"`gse load {args.ref}`"
             )
 
@@ -526,10 +539,10 @@ def _ledger(args: argparse.Namespace) -> int:
         ledger = read_ledger(driver, args.database)
 
     if ledger is None:
-        raise _Failure("this database has no ledger; load a commit with `gse load` first")
+        raise _Failure(NO_LEDGER)
 
     if ledger.loading is not None:
-        _say(f"{ledger.loading} is under way; if its process is gone, finish it with `gse load`", error=True)
+        _say(ledger.loading.status, error=True)
 
         return LOADING
 
@@ -666,7 +679,7 @@ def _parser() -> argparse.ArgumentParser:
 
     ledger = command(
         "ledger", _ledger, "print the commit the database is at",
-        "The exit status is 3 while a load is under way.",
+        "The exit status is 3 when a load has not ended.",
     )
     clear = command(
         "clear", _clear, "remove the graph from the database",
@@ -717,7 +730,9 @@ def _error_text(exc: Exception, args: argparse.Namespace) -> str:
         is_a_step_back = args.command == "load" and args.allow_rewind and codes == {"BLOCKED_DELETE"}
         what = WITH_ERRORS["rewind" if is_a_step_back else args.command].format_map(vars(args))
 
-        return f"error: {visible(what)}:\n{_entries(exc.errors)}"
+        found = exc.errors if isinstance(exc, RulesError) else (*exc.errors, *exc.warnings)
+
+        return f"error: {visible(what)}:\n{_entries(found)}"
 
     text = str(exc)
 

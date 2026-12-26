@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .ops import CompileError
+    from .ops import CompileError, CompileWarning
 
 
 class GraphStageError(Exception):
@@ -50,7 +50,7 @@ class DocumentError(GraphStageError):
         )
 
 
-def _listed(errors: tuple["CompileError", ...]) -> str:
+def _listed(errors: tuple[CompileError, ...]) -> str:
     return "; ".join(
         f"{error.code} {error.subject}: {error.detail}"
         for error in errors
@@ -61,7 +61,7 @@ class RulesError(GraphStageError):
     """The manifests of a commit do not load. `errors` holds a CompileError for
     each problem of each module."""
 
-    def __init__(self, errors: tuple["CompileError", ...]):
+    def __init__(self, errors: tuple[CompileError, ...]):
         self.errors = tuple(errors)
         super().__init__(_listed(self.errors))
 
@@ -71,10 +71,17 @@ class RulesError(GraphStageError):
 
 class PlanUnappliable(GraphStageError):
     """A plan that holds an error was offered for application, or a load was
-    asked for a commit that does not compile. `errors` holds the errors."""
+    asked for a commit that does not compile. `errors` holds the errors, and
+    `warnings` what may explain them: a data file that no manifest takes can
+    be the node that a reference does not find."""
 
-    def __init__(self, errors: tuple["CompileError", ...]):
+    def __init__(
+        self,
+        errors: tuple[CompileError, ...],
+        warnings: tuple[CompileWarning, ...] = (),
+    ):
         self.errors = tuple(errors)
+        self.warnings = tuple(warnings)
         super().__init__(f"the plan holds errors: {_listed(self.errors)}")
 
 

@@ -133,18 +133,23 @@ class Stop:
         self.left -= 1
 
 
-def interrupt(
+class Killed(BaseException):
+    """Ends a load where the end of its process would."""
+
+
+def kill(
     db,
     compiler: Compiler,
     commit: str,
-    after: int = 1,
     **options,
 ) -> None:
-    """Begin a load in small transactions and stop it between two of them."""
-    stop = Stop(after)
+    """Begin a load in small transactions and end it after the first one."""
 
-    with pytest.raises(ApplyInterrupted):
-        load(db, compiler, commit, transaction_rows=1, stopped=stop, progress=stop.count, **options)
+    def end(progress) -> None:
+        raise Killed
+
+    with pytest.raises(Killed):
+        load(db, compiler, commit, transaction_rows=1, progress=end, **options)
 
     assert read_ledger(db).loading.target == commit
 
@@ -443,9 +448,8 @@ def test_a_graph_at_a_commit_that_the_clone_lacks_is_replaced_with_permission(
     refused = refusal(db, compiler, one)
 
     assert str(refused) == (
-        f"this clone lacks {elsewhere[:7]}, which the graph is at, so whether {one[:7]} comes after it "
-        "cannot be told; get the history with `git fetch`, or pass `--allow-rewind` to load "
-        f"{one[:7]} all the same"
+        f"this clone lacks {elsewhere[:7]}, which the graph is at; get the history with `git fetch`, or, when "
+        f"the graph may be replaced, pass `--allow-rewind` to load {one[:7]} all the same"
     )
     assert refused.guard == "allow_rewind"
     assert starts(load(db, compiler, one, allow_rewind=True).plans) == ["graph"]
@@ -469,7 +473,8 @@ def test_a_shallow_clone_is_told_how_to_get_the_rest_of_the_history(
 
     for refused in (unrelated, missing):
         assert refused.guard == "allow_rewind"
-        assert "with `git fetch --unshallow`, or pass `--allow-rewind`" in str(refused)
+        assert "with `git fetch --unshallow`, or" in str(refused)
+        assert "pass `--allow-rewind`" in str(refused)
 
     with pytest.raises(LedgerError, match="get it with `git fetch --unshallow`"):
         check_graph(db, compiler)
@@ -483,7 +488,7 @@ def test_a_load_that_did_not_end_is_finished_by_the_next_one(db, tmp_path):
     reasons = []
 
     for commit in (one, two):
-        interrupt(db, compiler, commit)
+        kill(db, compiler, commit)
         loaded = load(db, compiler, commit, takeover_wait=0, planned=lambda plan, why: reasons.append(why))
 
         assert starts(loaded.plans) == ["graph"]
@@ -503,7 +508,7 @@ def test_a_load_that_did_not_end_is_finished_before_the_graph_moves_on(
     lacks."""
     compiler, (one, two, three) = repository(tmp_path, ONE, TWO, THREE)
     load(db, compiler, one)
-    interrupt(db, compiler, two)
+    kill(db, compiler, two)
 
     loaded = load(db, compiler, three, takeover_wait=0)
 
@@ -516,10 +521,24 @@ def test_the_rest_of_a_load_that_did_not_end_needs_no_permission(db, tmp_path):
     call, which was given permission."""
     compiler, (one, two) = repository(tmp_path, refuges(*range(6)), refuges())
     load(db, compiler, one)
-    interrupt(db, compiler, two, allow_empty=True)
+    kill(db, compiler, two, allow_empty=True)
 
     load(db, compiler, two, takeover_wait=0, max_deletes=0)
 
+    assert_at(db, compiler, two)
+
+
+def test_a_load_that_was_stopped_is_finished_without_a_wait(db, tmp_path):
+    compiler, (one, two) = repository(tmp_path, ONE, ONE | THREE)
+    load(db, compiler, one)
+    stop = Stop(1)
+
+    with pytest.raises(ApplyInterrupted):
+        load(db, compiler, two, transaction_rows=1, stopped=stop, progress=stop.count)
+
+    loaded = load(db, compiler, two, takeover_wait=3600)
+
+    assert starts(loaded.plans) == ["graph"]
     assert_at(db, compiler, two)
 
 
@@ -529,7 +548,7 @@ def test_the_wait_for_another_load_is_no_longer_than_it_was_asked_to_be(
 ):
     """The plan that takes over is not made to wait a second time."""
     compiler, (one,) = repository(tmp_path, ONE)
-    interrupt(db, compiler, one)
+    kill(db, compiler, one)
     started = time.monotonic()
 
     load(db, compiler, one, takeover_wait=2)
@@ -543,7 +562,7 @@ def test_a_load_past_one_that_did_not_end_is_guarded_and_the_rest_waits(
 ):
     compiler, (one, two) = repository(tmp_path, ONE, TWO)
     load(db, compiler, one)
-    interrupt(db, compiler, two)
+    kill(db, compiler, two)
 
     refused = refusal(db, compiler, one, takeover_wait=0)
 
@@ -1000,7 +1019,7 @@ def test_a_graph_that_cannot_be_checked_raises(db, tmp_path):
         check_graph(db, compiler)
 
     clear_graph(db)
-    interrupt(db, compiler, one)
+    kill(db, compiler, one)
 
     with pytest.raises(LedgerError, match=f"a first load of {one[:7]} is under way.*finish it with `gse load`"):
         check_graph(db, compiler)

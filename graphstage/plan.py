@@ -36,7 +36,7 @@ from .ops import (
     ops_problem,
 )
 from .order import in_order, phase_of
-from .text import printable, shown, visible, visible_block
+from .text import arrow, printable, shown, visible, visible_block
 from .values import value_from_json, value_to_json
 
 PLAN_FORMAT = 2
@@ -453,7 +453,7 @@ def render_plan(plan: Plan) -> str:
             *_op_lines(plan),
             *_section("New names", map(_describe_name, plan.names)),
             *_section("Unused", map(visible, plan.unused)),
-            *_section("Pending obligations (visible, not applied)", map(_describe_pending, plan.pending)),
+            *_section("Pending references (each waits for a record)", map(_describe_pending, plan.pending)),
             *_section("Warnings", map(describe_entry, plan.warnings)),
             *_section("Errors of the from side (plan is UNAPPLIABLE)", map(describe_entry, of_the_source)),
             *_section("Errors (plan is UNAPPLIABLE)", map(describe_entry, of_the_target)),
@@ -487,7 +487,7 @@ def _section(title: str, lines: Iterable[str]) -> list[str]:
 
 
 def _op_lines(plan: Plan) -> list[str]:
-    if not plan.ops:
+    if plan.is_empty:
         return ["  (no state changes)"]
 
     lines = []
@@ -522,17 +522,13 @@ def describe_op(op: StateOp) -> str:
         case RemoveLabel(key=key, label=label):
             return f"- ({visible(key)}):{visible(label)}"
         case CreateEdge(props=props):
-            return f"+ {_arrow(op)}{_fields(props=props)}"
+            return f"+ {arrow(op.src, op.type, op.dst)}{_fields(props=props)}"
         case SetEdgeProps(set=changed, unset=unset):
-            return f"~ {_arrow(op)}{_fields(set=changed, unset=unset)}"
+            return f"~ {arrow(op.src, op.type, op.dst)}{_fields(set=changed, unset=unset)}"
         case DeleteEdge():
-            return f"- {_arrow(op)}"
+            return f"- {arrow(op.src, op.type, op.dst)}"
         case _:
             raise TypeError(f"not a state op: {shown(op)}")
-
-
-def _arrow(edge: CreateEdge | SetEdgeProps | DeleteEdge | PendingEdge) -> str:
-    return f"({visible(edge.src)})-[{visible(edge.type)}]->({visible(edge.dst)})"
 
 
 def _fields(**groups: Iterable[str]) -> str:
@@ -556,7 +552,7 @@ def _describe_pending(edge: PendingEdge) -> str:
     end = visible(edge.src if edge.missing == "src" else edge.dst)
     why = f"{end} is no {visible(edge.gate)}" if edge.gate else f"no source has the key {end}"
 
-    return f"? {_arrow(edge)}  [{why}]"
+    return f"? {arrow(edge.src, edge.type, edge.dst)}  [{why}]"
 
 
 def describe_entry(entry: CompileWarning | CompileError) -> str:

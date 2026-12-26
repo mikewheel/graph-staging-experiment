@@ -8,7 +8,7 @@ relationship type and of the properties of a relationship serve both.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
@@ -16,7 +16,7 @@ from .document import below
 from .manifest import PLAIN_NAME, EdgeRule, is_plain_name, property_problem
 from .model import RESERVED_PROPS, frozen_props
 from .rules import Gate, Rules
-from .text import is_unicode, near
+from .text import close_to, is_unicode, near
 from .values import Value, type_name, value_problem
 
 LONGEST_KEY = 4000  # bytes of a key in UTF-8
@@ -157,13 +157,6 @@ def kind_of(value: object) -> str:
         return f"a value of the type {type(value).__name__}"
 
     return kind if kind == "text" else f"a {kind}"
-
-
-def close_to(name: str, known: Iterable[str]) -> str:
-    """The end of a message about an unknown name."""
-    close = near(name, sorted(known))
-
-    return f"; {close} is close" if close else ""
 
 
 # --- the references of an EdgeRule --------------------------------------------

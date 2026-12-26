@@ -4,6 +4,7 @@ the node builder."""
 
 from __future__ import annotations
 
+import textwrap
 from datetime import date, datetime, time, timezone
 
 import pytest
@@ -298,8 +299,8 @@ sources:
             },
         ),
         (
-            "contact: {phone: 555 0142, hours: [{day: Monday}, {day: Friday}]}\n",
-            {"contact_phone": "555 0142", "contact_hours_day": ["Monday", "Friday"]},
+            "contact: {phone: 555 0142, open: [{day: Monday}, {day: Friday}]}\n",
+            {"contact_phone": "555 0142", "contact_open_day": ["Monday", "Friday"]},
         ),
     ],
 )
@@ -315,13 +316,21 @@ def test_the_lines_in_the_message_for_a_nested_value_take_it(
         line.removeprefix("    ")
         for line in problem.message.splitlines()[1:]
     )
+    lines = "def project(self, ctx, node):\n    super().project(ctx, node)\n" + textwrap.indent(lines, "    ")
     taken = track(tmp_path, fields, f"{flatten}\n{lines}")
 
-    assert lines.startswith("def project(self, ctx, node):")
     assert problems(taken) == []
     assert props(taken) == wanted
     assert problems(track(tmp_path, "", f"{flatten}\n{lines}")) == []
     assert problems(track(tmp_path, "contact: {fax: 1}\n", f"{flatten}\n{lines}")) == []
+
+
+def test_a_group_inside_a_flattened_group_is_said_to_be_out_of_reach(tmp_path):
+    fields = "contact: {office: {phone: 555 0142}}\n"
+    [problem] = track(tmp_path, fields, 'flatten = ("contact",)\n').problems
+
+    assert problem.place == "contact.office"
+    assert "flatten goes one level deep, ignore_fields = " in problem.message
 
 
 def test_a_nested_value_that_super_leaves_gets_the_same_help(tmp_path):
@@ -333,7 +342,8 @@ def test_a_nested_value_that_super_leaves_gets_the_same_help(tmp_path):
         'property of each value in it, and ignore_fields = ("address",) leaves it out',
         'UNREAD_FIELD otter.yaml: sources: no rule reads this field; EdgeRule("sources", ..., '
         'key_from=...) makes a relationship of each entry, ignore_fields = ("sources",) leaves it out, '
-        "and these lines of `project` give properties:\n"
+        "and these lines give properties, in `def project(self, ctx, node):` after "
+        "`super().project(ctx, node)`:\n"
         "    record = ctx.data()\n\n"
         '    if "sources" in record:\n'
         '        node.set("sources_url", [entry["url"] for entry in record["sources"]], at="sources")',

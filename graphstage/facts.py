@@ -21,13 +21,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from .context import Candidate, Parent, Reading, SourceContext, Unreadable
+from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
 from .errors import MissingObjectError
 from .gitio import TreeView
 from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
 from .model import frozen_props
-from .node import Findings, Node, Problem, Settings, how_to_take, take_the_fields
+from .node import FieldRules, Findings, Node, Problem, how_to_take, take_the_fields
 from .references import (
     ABSENT,
     PathReference,
@@ -148,15 +148,11 @@ def signature(
 # --- the names of the rules ---------------------------------------------------
 
 
-def _class_of(loaded: Loaded) -> str:
-    return loaded.qualname.removeprefix(f"{loaded.dataset}.")
-
-
 def _name(loaded: Loaded, what: str = "") -> str:
     """How messages name a manifest or something that it declares, such as
     `manifests/refuges.py: Refuges.matches`. The facts of every record of a
     manifest hold these names, so they share one text."""
-    return sys.intern(f"{loaded.path}: {_class_of(loaded)}{what and f'.{what}'}")
+    return sys.intern(f"{loaded.path}: {loaded.name}{what and f'.{what}'}")
 
 
 def _edge_name(loaded: Loaded, number: int) -> str:
@@ -170,7 +166,8 @@ def _parent_edge_name(loaded: Loaded, number: int) -> str:
 
 
 def _piece_names(loaded: Loaded) -> dict[str, str]:
-    """The names of the pieces of a layout beside its marker, by file."""
+    """The names of the pieces of a layout beside its marker, by file. A Part
+    that may be absent is left out."""
     if loaded.folder is None:
         return {}
 
@@ -178,6 +175,7 @@ def _piece_names(loaded: Loaded) -> dict[str, str]:
         *(
             ("Part", part.name)
             for part in loaded.folder.parts
+            if not part.optional
         ),
         *(
             ("Ignored", file)
@@ -291,15 +289,15 @@ class _Evaluation:
         key = self._find_the_key(takers, document)
 
         if key is not None and not lacks_a_part:
-            settings = _settings(takers)
+            field_rules = _field_rules(takers)
             self._note_the_declared_names(takers, document)
-            self._project(takers, document, settings)
+            self._project(takers, document, field_rules)
             self._apply_the_edge_rules(takers, document)
             self._apply_the_parent_rules(takers)
             self._require_a_parent(takers)
 
             if not self.findings.stopped:
-                self._find_the_unread_fields(takers, document, settings)
+                self._find_the_unread_fields(takers, document, field_rules)
 
         return key
 
@@ -382,7 +380,7 @@ class _Evaluation:
             return function(asked.ctx, *more)
         except MissingObjectError:
             raise
-        except Unreadable:
+        except UnreadableFile:
             pass
         except RAISED_BY_RULES as exc:
             if not self.reading.needed:
@@ -400,19 +398,19 @@ class _Evaluation:
     ) -> None:
         """Note what a rule raised. `start` is where its reads begin in the
         log."""
-        where, code = ("", ""), "RULE_ERROR"
+        where, code, group = ("", ""), "RULE_ERROR", type(exc).__name__
 
         if isinstance(exc, MissingField):
             close = exc.close
             place = exc.place if close is None else below(exc.place, close)
             has = "" if close is None else f"; the record has {close}"
-            where, code = asked.document.locate(place), "MISSING_FIELD"
+            where, code, group = asked.document.locate(place), "MISSING_FIELD", str(exc.name)
             message, last = f"{exc.name} is missing, and a rule needs it{has}", exc.place
         else:
             said, last = self._last_read(asked, start)
             message = failure(exc) + said
 
-        self.findings.problem(code, where, message, rule, group=type(exc).__name__)
+        self.findings.problem(code, where, message, rule, group)
         self.read_last[self.findings.problems[-1]] = last
 
     def _last_read(self, asked: _Asked, start: int) -> tuple[str, str]:
@@ -519,7 +517,7 @@ class _Evaluation:
 
         try:
             document = self.reading.document(parts.values())
-        except Unreadable:
+        except UnreadableFile:
             for file, message in self.reading.refused.items():
                 self.findings.problem("PARSE_ERROR", (file, ""), message)
 
@@ -570,7 +568,7 @@ class _Evaluation:
 
         if not identities:
             classes = " or ".join(
-                _class_of(taker.loaded)
+                taker.loaded.name
                 for taker in takers
             )
             self.findings.problem(
@@ -597,7 +595,7 @@ class _Evaluation:
 
         if len(keys) > 1:
             given = " and ".join(
-                f"{key} by {_class_of(loaded)}"
+                f"{key} by {loaded.name}"
                 for key, loaded in keys.items()
             )
             message = f"has the keys {given}; the manifests that take a record give it one key"
@@ -690,7 +688,7 @@ class _Evaluation:
         self,
         takers: list[_Asked],
         document: SourceDocument,
-        settings: Settings,
+        field_rules: FieldRules,
     ) -> None:
         """Run each `project`, or the default projection when no manifest
         defines one."""
@@ -703,7 +701,7 @@ class _Evaluation:
 
         for taker in projecting:
             loaded = taker.loaded
-            node = Node(self.findings, taker.document, settings, reads, _name(loaded))
+            node = Node(self.findings, taker.document, field_rules, reads, _name(loaded))
             name = _name(loaded, "project")
             returned = self._call(name, loaded.manifest.project, taker, node)
 
@@ -711,7 +709,7 @@ class _Evaluation:
                 self._refuse_what_was_returned(name, "project", returned, "returns nothing; node.set gives a property")
 
         if not projecting:
-            node = Node(self.findings, document, settings, reads, _name(takers[0].loaded))
+            node = Node(self.findings, document, field_rules, reads, _name(takers[0].loaded))
             take_the_fields(node, alone=True)
 
     # --- relationships --------------------------------------------------------
@@ -836,7 +834,7 @@ class _Evaluation:
         self.findings.problem(
             "NO_RULE_FOR_PARENT",
             ("", ""),
-            f"lies in the folder of {self.parent.key} ({labels}), and no rule of {_class_of(loaded)} "
+            f"lies in the folder of {self.parent.key} ({labels}), and no rule of {loaded.name} "
             f"names such a parent. {self._allowed_parents(loaded)}",
             _name(loaded, "parent_edges"),
             group=labels,
@@ -855,7 +853,7 @@ class _Evaluation:
                 self.findings.problem(
                     "NEEDS_PARENT",
                     ("", ""),
-                    f"{_class_of(loaded)} says that its records lie in the folder of another record, "
+                    f"{loaded.name} says that its records lie in the folder of another record, "
                     f"and no folder around this one is a record. {self._allowed_parents(loaded)}",
                     _name(loaded, "parent_required"),
                 )
@@ -866,7 +864,7 @@ class _Evaluation:
         """The parents that a manifest names, with the markers of their
         folders."""
         if not loaded.parent_edges:
-            return f"{_class_of(loaded)} has no parent_edges"
+            return f"{loaded.name} has no parent_edges"
 
         allowed = dict.fromkeys(
             self._parents_by(rule)
@@ -895,7 +893,7 @@ class _Evaluation:
         self,
         takers: list[_Asked],
         document: SourceDocument,
-        settings: Settings,
+        field_rules: FieldRules,
     ) -> None:
         """Note each field that no rule read, with what can read it."""
         manifests = [
@@ -910,15 +908,15 @@ class _Evaluation:
             if found.file
         }
 
-        for place, missed in self.reading.reads.unread(document.fields, settings.ignored, faulty):
+        for place, missed in self.reading.reads.unread(document.fields, field_rules.ignored, faulty):
             pattern = re.sub(r"\[\d+\]", "[]", place)
             leaves_out = f'ignore_fields = ("{pattern}",) leaves it out'
 
             if missed is not None:
                 advice = f"a rule looked for {missed} and did not find it"
             elif place in nested:
-                advice = how_to_take(nested[place], alone=False)
-            elif pattern.partition("[]")[0] in settings.entries:
+                advice = how_to_take(nested[place])
+            elif re.split(r"\[|\.", pattern)[0] in field_rules.entries:
                 advice = f"props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
             elif place in document.files:
                 advice = f"node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
@@ -942,7 +940,7 @@ def _has_one_at(place: str, problems: list[Problem]) -> bool:
     )
 
 
-def _settings(takers: list[_Asked]) -> Settings:
+def _field_rules(takers: list[_Asked]) -> FieldRules:
     """What the manifests of a source declare about its fields, joined."""
     flatten = {}
     ignored = set()
@@ -953,7 +951,7 @@ def _settings(takers: list[_Asked]) -> Settings:
         ignored.update(taker.loaded.ignore_fields)
         rules += taker.loaded.edges
 
-    return Settings(
+    return FieldRules(
         flatten=flatten,
         ignored=frozenset(ignored),
         entries=frozenset(

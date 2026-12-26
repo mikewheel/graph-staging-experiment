@@ -166,7 +166,7 @@ class PendingEdge(_WithProps):
     `missing` says which end waits, "src" or "dst". `reason` is "no_source"
     when no source has that key, and "gate" when the node lacks the labels
     that the rule asks for, which `gate` then names, such as "Refuge or
-    Campground". `places` holds the path and the place of each statement that
+    Reserve". `places` holds the path and the place of each statement that
     gives the relationship."""
 
     src: Key

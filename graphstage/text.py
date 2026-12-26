@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterable
 from datetime import date, time
 
+LONGEST = 80  # characters of a value in a message
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
 
@@ -19,6 +20,11 @@ def stable(text: str) -> str:
     """`text` without the memory addresses a default `repr` carries, so one
     commit gives the same message on every run."""
     return _ADDRESS.sub("", text)
+
+
+def cut(text: str, longest: int = LONGEST) -> str:
+    """`text`, or its start and three dots when it is longer."""
+    return text if len(text) <= longest else f"{text[:longest - 3]}..."
 
 
 def shown(value: object) -> str:
@@ -34,7 +40,7 @@ def shown(value: object) -> str:
         if isinstance(value, int):
             text = f"<an integer of {value.bit_length()} bits>"
 
-    return text if len(text) <= 80 else text[:77] + "..."
+    return cut(text)
 
 
 def _written(value: object) -> str:
@@ -132,6 +138,11 @@ def visible_block(text: str, indent: str) -> str:
     )
 
 
+def arrow(src: str, rel: str, dst: str) -> str:
+    """A relationship by its type and the keys of its two nodes, as printed."""
+    return f"({visible(src)})-[{visible(rel)}]->({visible(dst)})"
+
+
 def near(name: str, known: Iterable[str]) -> str | None:
     """The first of the known names that `name` is close to, or None.
 
@@ -146,6 +157,14 @@ def near(name: str, known: Iterable[str]) -> str | None:
         ),
         None,
     )
+
+
+def close_to(name: str, known: Iterable[str]) -> str:
+    """The end of a message about an unknown name: the known one that it is
+    close to, or nothing."""
+    close = near(name, sorted(known))
+
+    return f"; {close} is close" if close else ""
 
 
 def _is_close(a: str, b: str) -> bool:

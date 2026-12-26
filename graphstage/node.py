@@ -31,7 +31,6 @@ from .references import (
     SCALARS,
     PathReference,
     Statement,
-    close_to,
     code_of_name,
     key_problem,
     key_text,
@@ -40,7 +39,7 @@ from .references import (
     type_problem,
 )
 from .rules import Rules, path_of_code
-from .text import shown
+from .text import close_to, shown
 from .values import Value, clean, same_value, value_problem
 
 # The codes of graphstage itself, which `node.problem` refuses.
@@ -70,7 +69,7 @@ class Problem:
     One change of a manifest can mend a problem of many sources whose messages
     differ, because they show what each source holds. Such problems have the
     same `code`, `rule` and `group`. For a rule that raised, `group` is the
-    type of the exception."""
+    type of the exception, or the name of the field that the record lacks."""
 
     code: str
     file: str
@@ -127,7 +126,7 @@ class Findings:
 
 
 @dataclass(frozen=True)
-class Settings:
+class FieldRules:
     """What the manifests of a source declare about its fields, joined."""
 
     flatten: Mapping[str, str]  # from a field to a prefix
@@ -165,19 +164,19 @@ class Node:
     method carries on. A wrong argument, such as ``on_missing="ignore"``,
     raises ValueError."""
 
-    __slots__ = ("_findings", "_document", "_settings", "_reads", "_manifest")
+    __slots__ = ("_findings", "_document", "_field_rules", "_reads", "_manifest")
 
     def __init__(
         self,
         findings: Findings,
         document: SourceDocument,
-        settings: Settings,
+        field_rules: FieldRules,
         reads: Reads,
         manifest: str,
     ):
         self._findings = findings
         self._document = document
-        self._settings = settings
+        self._field_rules = field_rules
         self._reads = reads
         self._manifest = manifest
 
@@ -434,32 +433,32 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
     for the lines after `super().project(ctx, node)`. `alone` says that no
     manifest of the record defines `project`. Nothing else can read such a
     value then, so it is an error that says how to take it."""
-    settings, document, reads = node._settings, node._document, node._reads
+    field_rules, document, reads = node._field_rules, node._document, node._reads
 
     for name, value in dict.items(document.fields):
-        if name in settings.ignored:
+        if name in field_rules.ignored:
             continue
 
-        if name in settings.flatten and isinstance(value, dict):
+        if name in field_rules.flatten and isinstance(value, dict):
             reads.log.append((document.fields, name))
 
             for inner, content in dict.items(value):
                 place = below(name, inner)
 
-                if place not in settings.ignored:
-                    _take(node, (name, inner), settings.flatten[name] + inner, content, alone)
-        elif name in settings.flatten:
+                if place not in field_rules.ignored:
+                    _take(node, (name, inner), field_rules.flatten[name] + inner, content, alone)
+        elif name in field_rules.flatten:
             problem = value_problem(value) if value is None else f"is {kind_of(value)}, and flatten takes a mapping"
             node._problem("BAD_VALUE", name, problem, None)
             reads.taken.add(name)
-        elif name in settings.entries:
+        elif name in field_rules.entries:
             continue
-        elif type(value) not in SCALARS and name in settings.references and value_problem(value):
+        elif type(value) not in SCALARS and name in field_rules.references and value_problem(value):
             reads.taken.add(name)  # The rule that reads the field reports what is wrong with it.
         else:
             _take(node, (name,), name, value, alone)
 
-            if type(value) is str and is_data_name(value) and name not in settings.references:
+            if type(value) is str and is_data_name(value) and name not in field_rules.references:
                 node._findings.paths.append(PathReference(canon(name), value, document.files[name], name))
 
 
@@ -498,7 +497,7 @@ def _take(
         message = "is an empty mapping; leave the field out"
 
         if value:
-            message = f"is {_form_of(value)}, and a property holds one value or a list of values. {how_to_take(nested, alone)}"
+            message = f"is {_form_of(value)}, and a property holds one value or a list of values. {how_to_take(nested)}"
 
         node._problem("BAD_VALUE", place, message, node._manifest, group=place)
         node._reads.taken.add(place)
@@ -546,9 +545,8 @@ def _is_a_list_of_mappings(value: list) -> bool:
     )
 
 
-def how_to_take(nested: Nested, alone: bool) -> str:
-    """What to write in the manifest for a mapping or a list of mappings.
-    `alone` says that the manifest has no `project` yet."""
+def how_to_take(nested: Nested) -> str:
+    """What to write in the manifest for a mapping or a list of mappings."""
     top, value = nested.path[0], nested.value
     leaves_out = f"ignore_fields = ({_quoted(nested.place)},) leaves it out"
 
@@ -572,18 +570,11 @@ def how_to_take(nested: Nested, alone: bool) -> str:
         ),
     ]
 
-    if alone:
-        body = [
-            "def project(self, ctx, node):",
-            "    super().project(ctx, node)",
-            *(
-                f"    {line}".rstrip()
-                for line in body
-            ),
-        ]
+    ways = f"{edges if len(nested.path) == 1 else 'flatten goes one level deep, '}{leaves_out}"
 
     return "\n".join([
-        f"{edges if len(nested.path) == 1 else ''}{leaves_out}, and these lines of `project` give properties:",
+        f"{ways}, and these lines give properties, in `def project(self, ctx, node):` after "
+        "`super().project(ctx, node)`:",
         *(
             f"    {line}".rstrip()
             for line in body

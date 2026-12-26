@@ -266,6 +266,38 @@ def test_ops_are_compared_with_the_types_of_their_values():
     assert SetProps("k", {"a": 1}) != CreateNode("k", REFUGE, {"a": 1})
 
 
+def test_a_node_is_compared_with_its_labels_and_the_types_of_its_values():
+    """Whether two graphs are equal rests on this."""
+    node = refuge(name="Quillbrook", dogs=1)
+
+    assert node == NodeRecord(["Refuge"], {"dogs": 1, "name": "Quillbrook"})
+    assert Snapshot({"k": node}) == Snapshot({"k": refuge(name="Quillbrook", dogs=1)})
+
+    for other in (
+        NodeRecord({"Refuge", "Spot"}, node.props),
+        NodeRecord((), node.props),
+        refuge(name="Quillbrook", dogs=True),
+        refuge(name="Quillbrook", dogs=1.0),
+        refuge(name="Quillbrook"),
+        refuge(name="Quillbrook", dogs=1, area=2),
+    ):
+        assert node != other and other != node
+        assert Snapshot({"k": node}) != Snapshot({"k": other})
+
+
+def test_a_graph_does_not_change_after_it_is_made():
+    tags = ["reeds"]
+    props, near = {"tags": tags}, {"by": tags}
+    nodes, edges = {"k": NodeRecord(REFUGE, props)}, {("k", "NEAR", "k"): near}
+    graph = Snapshot(nodes, edges)
+    tags.append("otters")
+    props["name"] = near["miles"] = 1
+    nodes.clear()
+    edges.clear()
+
+    assert graph == Snapshot({"k": refuge(tags=["reeds"])}, {("k", "NEAR", "k"): {"by": ["reeds"]}})
+
+
 def test_a_problem_at_a_file_name_that_is_no_unicode_can_still_be_written():
     """The name of a data file or of a manifest reaches every text of an entry,
     and half of a surrogate pair in one of them would stop the plan file."""

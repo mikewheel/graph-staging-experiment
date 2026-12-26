@@ -58,7 +58,7 @@ def resolve_commit(repo: pygit2.Repository, ref) -> pygit2.Commit:
     try:
         return found.peel(pygit2.Commit)
     except (ValueError, pygit2.GitError) as exc:
-        raise UnknownRefError(f"{str(ref)!r} does not name a commit in this repository") from exc
+        raise _unknown(repo, ref) from exc
 
 
 def _resolve(repo: pygit2.Repository, ref) -> pygit2.Object:
@@ -68,7 +68,14 @@ def _resolve(repo: pygit2.Repository, ref) -> pygit2.Object:
     try:
         return repo[ref] if isinstance(ref, pygit2.Oid) else repo.revparse_single(str(ref))
     except (KeyError, ValueError, pygit2.GitError) as exc:
-        raise UnknownRefError(f"{str(ref)!r} does not name a commit in this repository") from exc
+        raise _unknown(repo, ref) from exc
+
+
+def _unknown(repo: pygit2.Repository, ref) -> UnknownRefError:
+    if str(ref) == "HEAD" and repo.head_is_unborn:
+        return UnknownRefError("'HEAD' does not name a commit, because this branch has no commit yet")
+
+    return UnknownRefError(f"{str(ref)!r} does not name a commit in this repository")
 
 
 def descends(
@@ -94,19 +101,11 @@ class TreeView:
             self.commit, tree = None, found
         else:
             commit = resolve_commit(repo, ref)
-            self.commit, tree = str(commit.id), self._tree_of(commit)
+            self.commit = str(commit.id)
+            tree = self._object(str(commit.tree_id), f"commit {self.commit[:7]}, its root folder")
 
         self.id = str(tree.id)
         self._folders: dict[str, Mapping[str, Entry]] = {"": self._listed(tree)}
-
-    @staticmethod
-    def _tree_of(commit: pygit2.Commit) -> pygit2.Tree:
-        try:
-            return commit.tree
-        except (KeyError, pygit2.GitError) as exc:
-            raise MissingObjectError(
-                f"commit {str(commit.id)[:7]}: its tree is not in this repository. {_PARTIAL_CLONE}"
-            ) from exc
 
     @staticmethod
     def _listed(tree: pygit2.Tree) -> Mapping[str, Entry]:

@@ -68,7 +68,7 @@ def answer(
     return tree.kind(path) is not None if asks == "exists" else tree.children(path)
 
 
-class Unreadable(Exception):
+class UnreadableFile(Exception):
     """A rule needs a file that cannot be read."""
 
 
@@ -110,7 +110,7 @@ class Reading:
             self.refused[name] = f"is {kind}, and a record is read from files of its own"
             self.needed = True
 
-            raise Unreadable
+            raise UnreadableFile
 
         path = join(self.candidate.path, name) if self.candidate.marker else self.candidate.path
 
@@ -118,7 +118,7 @@ class Reading:
 
     def document(self, parts: Iterable[Part]) -> SourceDocument:
         """The main file joined with these parts, apart from those that the
-        folder lacks. Every file is tried before Unreadable is raised, so
+        folder lacks. Every file is tried before UnreadableFile is raised, so
         `refused` holds all that cannot be read."""
         pieces = (
             (self.candidate.main, None),
@@ -140,7 +140,7 @@ class Reading:
             ):
                 self.needed = True
 
-                raise Unreadable
+                raise UnreadableFile
 
             self._documents[pieces] = self._joined([name for name, _ in pieces])
 
@@ -150,7 +150,7 @@ class Reading:
         """Hold the fields of a file, or why it cannot be read."""
         try:
             content = read_document(self.raw(name), suffix_of(name))
-        except Unreadable:
+        except UnreadableFile:
             return
         except DocumentError as exc:
             self.refused[name] = str(exc)

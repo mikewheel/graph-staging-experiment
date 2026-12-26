@@ -9,6 +9,8 @@ Random histories check it for each pair of their commits, in both directions.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from collections import Counter
 from itertools import permutations
 from pathlib import Path
@@ -105,3 +107,33 @@ def check(
         else:
             seen["plans without errors"] += 1
             assert apply_ops(fresh[a].graph, plan.ops) == fresh[b].graph, f"{where}: {a} -> {b}"
+
+
+PRINTS_THE_PLANS = """
+import sys
+
+from graphstage import Compiler, render_plan, write_plan
+
+compiler = Compiler(sys.argv[1])
+
+for before, after in zip([None, *sys.argv[2:]], sys.argv[2:]):
+    plan = compiler.plan(before, after)
+    sys.stdout.buffer.write((write_plan(plan) + render_plan(plan)).encode())
+"""
+
+
+def test_a_plan_has_the_same_text_in_every_process(tmp_path):
+    """Python gives the elements of a set another order in each process."""
+    for seed in (5, 6, 7):  # histories with nodes of two labels
+        repo, commits = commit_all(tmp_path / f"history-{seed}", history_of(seed, COMMITS))
+        texts = {
+            subprocess.run(
+                [sys.executable, "-c", PRINTS_THE_PLANS, repo.path, *commits],
+                env={**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": os.pathsep.join(sys.path)},
+                capture_output=True,
+                check=True,
+            ).stdout
+            for hash_seed in ("0", "1", "2")
+        }
+
+        assert len(texts) == 1

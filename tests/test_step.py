@@ -130,11 +130,11 @@ def test_an_edit_of_the_manifests_reaches_the_files_that_did_not_change(
     )
 
 
-def test_every_plan_lists_the_references_that_wait(tmp_path):
-    waiting = without(RESERVES, TAMBERLY)
-    plan = planned(tmp_path, waiting, waiting | {NOTE: "text: The reeds are back\n"})
+@pytest.mark.parametrize("before", [None, without(RESERVES, TAMBERLY)], ids=["from nothing", "from a commit"])
+def test_every_plan_lists_the_references_that_wait(tmp_path, before):
+    plan = planned(tmp_path, before, without(RESERVES, TAMBERLY) | {NOTE: "text: The reeds are back\n"})
 
-    assert plan.created == (NOTE,)
+    assert NOTE in plan.created
     assert [
         (edge.src, edge.dst, edge.places)
         for edge in plan.pending
@@ -261,6 +261,23 @@ def test_a_node_that_its_manifest_gives_up_is_held_too(tmp_path):
     plan = planned(tmp_path, RESERVES, RESERVES | {"manifests/agencies.py": rules})
 
     assert ("BLOCKED_DELETE", QUILLBROOK) in codes(plan)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        without(RESERVES, TAMBERLY),
+        RESERVES | {"manifests/agencies.py": AGENCIES.replace('startswith("agencies/")', 'startswith("offices/")')},
+    ],
+    ids=["a deleted file", "a file that no manifest takes any more"],
+)
+def test_a_policy_that_comes_with_the_delete_holds_no_node(tmp_path, after):
+    """The commit that sets on_delete = "block" can delete what the rules
+    before it allowed to go."""
+    plan = planned(tmp_path, RESERVES | {"manifests/agencies.py": BY_CASCADE}, after)
+
+    assert not plan.errors
+    assert "agency-tamberly" in plan.deleted
 
 
 def test_one_manifest_of_several_can_hold_a_node(tmp_path):
@@ -450,8 +467,20 @@ def test_a_reference_by_path_follows_the_new_key_when_the_policy_allows_it(
             FERNHOLLOW,
         ),
         ({QUILLBROOK: "id: refuge-fernhollow\nmanager: agency-tamberly\n"}, QUILLBROOK),
+        (
+            {
+                QUILLBROOK: "id: refuge-marsh\nmanager: agency-tamberly\n",
+                FERNHOLLOW: "id: refuge-quillbrook\n",
+            },
+            QUILLBROOK,
+        ),
     ],
-    ids=["exchanged keys", "exchanged keys and references", "the key of a record that goes"],
+    ids=[
+        "exchanged keys",
+        "exchanged keys and references",
+        "the key of a record that goes",
+        "a key that another record takes",
+    ],
 )
 def test_a_record_and_the_node_that_it_had_hold_another_node(
     tmp_path,
@@ -467,6 +496,20 @@ def test_a_record_and_the_node_that_it_had_hold_another_node(
         (error.code, error.subject)
         for error in plan.errors
     ] == [("BLOCKED_DELETE", holder)]
+
+
+def test_a_record_that_moves_over_another_one_still_holds_a_node(tmp_path):
+    """The path is the key here, so the moved record takes a node that the
+    graph has already."""
+    marsh = "notes/marsh.yaml"
+    text = f"agency: {TAMBERLY}\n"
+    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: text, marsh: "text: Dry\n"}
+    plan = planned(tmp_path, before, without(before, TAMBERLY, NOTE) | {marsh: text})
+
+    assert [
+        (error.code, error.subject)
+        for error in plan.errors
+    ] == [("BLOCKED_DELETE", marsh)]
 
 
 # --- records with another key -------------------------------------------------
@@ -755,6 +798,23 @@ def test_rules_that_give_unchanged_files_another_key_are_refused(
     assert error.rule == "agencies.Agencies"
     assert "whatever other programs added to the old one would be lost" in error.detail
     assert not plan.ops
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"manifests/agencies.py": BY_CODE},
+        {"manifests/notes.py": NOTES.replace('"Note"\n', '"Note"\n    identity = FieldIdentity("id")\n')},
+    ],
+    ids=["the same keys from another field", "a manifest without records"],
+)
+def test_another_identity_that_changes_no_key_is_no_mistake(tmp_path, change):
+    before = without(RESERVES, "agencies/", "refuges/") | {
+        "agencies/fern.yaml": "id: agency-fern\ncode: agency-fern\n",
+    }
+    plan = planned(tmp_path, before, before | change)
+
+    assert plan.is_empty and not plan.warnings
 
 
 @pytest.mark.parametrize("backwards", [False, True], ids=["a part of now", "a part of before"])

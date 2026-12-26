@@ -366,11 +366,11 @@ class EdgeRule:
         region: region-harbor             EdgeRule("region", "IN_REGION")
         near:                             EdgeRule("near", "NEAR")
           - refuge-fernhollow
-          - refuge-fernhollow
+          - refuge-otterbank
 
         (refuge-quillbrook)-[IN_REGION]->(region-harbor)
         (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
-        (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
+        (refuge-quillbrook)-[NEAR]->(refuge-otterbank)
 
     **The field holds a list of entries.** `key_from` names the field of an
     entry that holds the key, and `props_from` the fields that become

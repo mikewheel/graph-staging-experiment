@@ -6,7 +6,7 @@ the statements of one relationship are joined. `Compiler.plan` compares two
 commits.
 
 A mistake stops the source or the reference that it is in and nothing else, so
-one compile lists every mistake of a commit.
+one compile lists the mistakes of all sources.
 """
 
 from __future__ import annotations
@@ -33,8 +33,8 @@ from .plan import Plan
 from .references import PathReference, Statement, type_problem
 from .rules import Rules
 from .sources import Found, Source, find_sources, unclaimed_warnings
-from .step import plan_between, plan_without_changes
-from .text import shown
+from .step import plan_between
+from .text import arrow, shown
 from .values import Value, same_value
 
 """
@@ -84,49 +84,36 @@ class Compiler:
     def compile(self, ref) -> Compiled:
         """The graph of a commit or of a tree. Raises RulesError when its
         manifests do not load."""
-        tree = TreeView(self.repo, ref)
-
-        return self._compiled(tree, load_rules(tree))
+        return self._compiled(TreeView(self.repo, ref))
 
     def plan(self, from_ref, to_ref) -> Plan:
         """The change from one commit to another. Each side is a ref or a
-        `Compiled`, and `from_ref=None` plans from nothing. A plan between two
-        equal trees is empty, and no source is looked at."""
+        `Compiled`, and `from_ref=None` plans from nothing. Manifests that do
+        not load are errors of the plan."""
         old, new = (
             side if side is None or isinstance(side, Compiled) else TreeView(self.repo, side)
             for side in (from_ref, to_ref)
         )
 
-        if old is None:
-            return plan_between(None, self._side(new))
+        return plan_between(None if old is None else self._side(old), self._side(new))
 
-        if _tree_of(old) == _tree_of(new):
-            return plan_without_changes(self._side(old, evaluated=False), self._side(new, evaluated=False))
-
-        return plan_between(self._side(old), self._side(new))
-
-    def _side(
-        self,
-        side: Compiled | TreeView,
-        evaluated: bool = True,
-    ) -> Compiled:
-        """A side of a plan. The errors of manifests that do not load are
-        those of the side."""
+    def _side(self, side: Compiled | TreeView) -> Compiled:
         if isinstance(side, Compiled):
             return side
 
         try:
-            rules = load_rules(side)
+            return self._compiled(side)
         except RulesError as exc:
             return _put_together(side, None, Found(), exc.errors)
 
-        return self._compiled(side, rules) if evaluated else _put_together(side, rules, Found())
+    def _compiled(self, tree: TreeView) -> Compiled:
+        rules = load_rules(tree)
+        found = Found()
 
-    def _compiled(self, tree: TreeView, rules: Rules | None) -> Compiled:
-        if rules is None:
-            return _put_together(tree, None, Found())
+        if rules is not None:
+            found = find_sources(rules, tree, partial(self._facts_of, rules, tree))
 
-        return _put_together(tree, rules, find_sources(rules, tree, partial(self._facts_of, rules, tree)))
+        return _put_together(tree, rules, found)
 
     def _facts_of(
         self,
@@ -160,10 +147,6 @@ class Compiler:
         self._kept[known] = facts
 
         return facts
-
-
-def _tree_of(side: Compiled | TreeView) -> str:
-    return side.tree if isinstance(side, Compiled) else side.id
 
 
 def _put_together(
@@ -237,7 +220,7 @@ class _Together:
                 self._resolve(source)
 
         self.edges = self._joined(self.stated)
-        self.obligations = self._joined(self.waiting)
+        self.pending_edges = self._joined(self.waiting)
 
     @staticmethod
     def _is_sound(sources: list[Source]) -> bool:
@@ -270,7 +253,8 @@ class _Together:
                         "DUPLICATE_KEY",
                         source.path,
                         "",
-                        f"{len(sources)} sources have the key {key}, and a key is that of one node",
+                        f"{len(sources)} sources have the key {key}, and a key is that of one node; "
+                        "change all but one",
                         key=key,
                     )
                     for source in sources
@@ -307,12 +291,13 @@ class _Together:
 
         if problem is not None:
             code, message = problem
-            self._refuse(
-                code,
-                source,
-                reference,
-                f"holds the path of {key}, and {reference.type}, from the name of the field, {message}",
+            said = (
+                f"{reference.type}, from the name of the field, {message}"
+                if reference.type
+                else "the name of the field has no letter from A to Z for a relationship type; write the key in "
+                "place of the path, and an EdgeRule for the field"
             )
+            self._refuse(code, source, reference, f"holds the path of {key}, and {said}")
 
             return
 
@@ -387,6 +372,11 @@ class _Together:
             self.waiting.setdefault((edge, missing, *reason), []).append((source, statement))
         elif others is None:
             message = f"no source has the key {statement.key}"
+            named = self._by_file.get(statement.key)
+
+            if named is not None and named.facts.key is not None:
+                message += f"; the record in that file has the key {named.facts.key}"
+
             self._refuse("DANGLING_REF", source, statement, message, statement.rule)
         else:
             labels = ", ".join(sorted(others[0].facts.labels))
@@ -454,7 +444,10 @@ class _Together:
                 is_sound = False
                 ends = (source.facts.key, statement.key)
                 src, dst = reversed(ends) if statement.incoming else ends
-                message = f"({src})-[{statement.type}]->({dst}) is stated twice; {', '.join(conflicts)}"
+                message = (
+                    f"{arrow(src, statement.type, dst)} is stated twice; {', '.join(conflicts)}; write one "
+                    "value, or give each its own type or its own record between the two"
+                )
                 self._refuse("EDGE_CONFLICT", source, statement, message, statement.rule)
 
         if not is_sound:
@@ -492,7 +485,7 @@ class _Together:
                 ),
                 gate=gate,
             )
-            for (edge, missing, reason, gate), props in self.obligations.items()
+            for (edge, missing, reason, gate), props in self.pending_edges.items()
             if edge[2 if missing == "src" else 0] in self.nodes
         ]
 
@@ -524,7 +517,7 @@ def _unused(rules: Rules, found: Found) -> tuple[str, ...]:
                 if name not in used
             ]
         else:
-            lines.append(f"{loaded.path}: {loaded.qualname.removeprefix(f'{loaded.dataset}.')} takes no source")
+            lines.append(f"{loaded.path}: {loaded.name} takes no source")
 
     lines += [
         f'GraphRules.ignore_paths: "{pattern}" covers no data file'

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -111,8 +112,9 @@ def apply_plan(
 
     A plan of up to `transaction_rows` rows is one transaction. A larger one is
     several, and a load that was stopped between two of them is finished by
-    the same plan: the call waits until the other process has stored nothing
-    for `takeover_wait` seconds and then takes the load over.
+    the same plan. After a refusal or an interruption the next call goes on at
+    once. When the process or the connection of a load ended, the next call
+    waits until the load has stored nothing for `takeover_wait` seconds.
 
     `foreign` is "fail" or "detach", in place of the plan's own
     `foreign_relationships`. `stopped` is asked between statements, and a true
@@ -176,7 +178,7 @@ def _refuse_unfit(plan: Plan) -> None:
     """Raise for a plan that no database can take. A plan can start from or
     lead to a tree that no commit names, and the ledger holds a commit."""
     if plan.errors:
-        raise PlanUnappliable(plan.errors)
+        raise PlanUnappliable(plan.errors, plan.warnings)
 
     for verb, side in (("starts from", plan.source), ("leads to", plan.target)):
         if side is not None and (side.commit is None or side.compile_version is None):
@@ -257,8 +259,8 @@ class _Load:
             return "the graph and the ledger are unchanged"
 
         return (
-            f"this call stored {self.stored} of {len(self.parts)} transactions, and {self.mark} is "
-            "under way; apply the same plan again, or run `gse load`, to finish it"
+            f"this call stored {self.stored} of {len(self.parts)} transactions, and {self.mark} has "
+            "not ended; apply the same plan again, or run `gse load`, to finish it"
         )
 
     def run(self) -> Applied:
@@ -274,8 +276,13 @@ class _Load:
             except _LedgerMoved:
                 continue
 
-        for step in range(2, len(self.parts) + 1):
-            detached += self.store(step)
+        try:
+            for step in range(2, len(self.parts) + 1):
+                detached += self.store(step)
+        except (ApplyError, ApplyInterrupted):
+            self.give_back()
+
+            raise
 
         return Applied(
             from_ref=self.from_ref,
@@ -395,7 +402,7 @@ class _Load:
             if plan.source is None and plan.ledger is None:
                 return None
 
-            raise LedgerError("this database has no ledger; load a commit with `gse load` first")
+            raise LedgerError(ledgers.NO_LEDGER)
 
         if plan.ledger is not None and same_props(plan.ledger, ledger.props):
             return ledger.loading
@@ -405,8 +412,7 @@ class _Load:
                 return ledger.loading
 
             raise StalePlanError(
-                f"{ledger.loading} is under way, so no other plan can start; if its process is "
-                "gone, finish it with the plan that it applied or with `gse load`"
+                f"{ledger.loading.status} or with the plan that it applied; until then no other plan can start"
             )
 
         at = ledger.applied_ref
@@ -461,7 +467,7 @@ class _Load:
 
         if ledger.loading.id != self.id:
             raise StalePlanError(
-                f"another process has taken over this load, and {ledger.loading} is under way; {so_far}"
+                f"another process has taken over this load, and {ledger.loading} has not ended; {so_far}"
             )
 
     def create_ledger(self, tx) -> None:
@@ -514,6 +520,19 @@ class _Load:
 
         with refusals("the move of the ledger"):
             tx.run(ledgers.CHANGE, {"changes": changes}).consume()
+
+    def give_back(self) -> None:
+        """Take the id of this call off the load mark, so that the next call
+        has nobody to wait for. When this fails, the next call waits."""
+        from neo4j.exceptions import DriverError
+
+        def release(tx) -> None:
+            with refusals("the release of the load mark"):
+                tx.run(ledgers.LOCK).consume()
+                tx.run(ledgers.RELEASE, {"id": self.id}).consume()
+
+        with suppress(ApplyError, DriverError):
+            write_transaction(self.driver, self.database, release)
 
     # --- inside a transaction ---
 

@@ -33,7 +33,7 @@ from .manifest import (
     names_problem,
 )
 from .ops import CompileError
-from .text import failure, near, shown
+from .text import close_to, failure, near, shown
 
 """
 What a rule can raise that is reported as an error of the commit. `sys.exit()`
@@ -46,7 +46,7 @@ RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 class Gate:
     """The nodes that a `target` or a `parent` takes. `any` holds the
     alternatives, and a node passes when it carries every label of one of
-    them. `text` names the gate in messages, such as "Refuge or Campground"."""
+    them. `text` names the gate in messages, such as "Refuge or Reserve"."""
 
     text: str
     any: tuple[frozenset[str], ...]
@@ -66,14 +66,15 @@ class Loaded:
 
     `dataset` is the path of its module below `manifests/` without `.py`, and
     the name that a `target` uses: `reserves/refuges` for
-    `manifests/reserves/refuges.py`. `qualname` names the manifest in messages:
-    the dataset, a dot, and the module's name for the class.
+    `manifests/reserves/refuges.py`. `name` is that of the class in the module,
+    and `qualname` the dataset, a dot and that name.
 
     The compiler reads the declarations here, and from `manifest` only the
     methods. An attribute of the instance can be a property that answers
     differently each time."""
 
     dataset: str
+    name: str
     qualname: str
     manifest: NodeManifest
     labels: frozenset[str]
@@ -168,12 +169,10 @@ class Declared:
     problems found so far.
 
     `classes` holds the path of the module, the name and the class of each, in
-    the order of the paths and then of the definitions. `failed` holds the
-    source of each module that did not run to its end, and `incomplete` the
+    the order of the paths and then of the definitions. `incomplete` holds the
     path of each module that may declare something that is not at hand."""
 
     classes: list[tuple[str, str, type]] = field(default_factory=list)
-    failed: dict[str, str] = field(default_factory=dict)
     incomplete: set[str] = field(default_factory=set)
     errors: list[CompileError] = field(default_factory=list)
 
@@ -630,7 +629,7 @@ def _settings(declared: Declared) -> dict[str, object]:
             f"declares GraphRules a second time: {listed}; a repository has one such class, so "
             "move the settings of both into it",
         )
-    elif not _may_declare_the_graph(declared):
+    elif not declared.incomplete:  # A module that did not load can be the one that declares them.
         declared.refuse(
             MANIFESTS,
             "no module declares the rules of the graph as a whole; write `from graphstage import "
@@ -638,15 +637,6 @@ def _settings(declared: Declared) -> dict[str, object]:
         )
 
     return {}
-
-
-def _may_declare_the_graph(declared: Declared) -> bool:
-    """Whether a module with an error can be the one that declares the
-    GraphRules: its text names them, or was not read."""
-    return any(
-        "GraphRules" in declared.failed.get(path, "GraphRules")
-        for path in declared.incomplete
-    )
 
 
 def _read_settings(declaration: _Declaration) -> dict[str, object]:
@@ -710,6 +700,7 @@ def _loaded(
     takes_a_file, folder = read("layout", _layout) or (False, None)
     found = Loaded(
         dataset=dataset_of(path),
+        name=name,
         qualname=_qualname(path, name),
         manifest=declaration.instance,
         labels=labels,
@@ -777,7 +768,6 @@ def _each_rule(
                     continue
 
                 seen.add(id(rule))
-                name = loaded.qualname.removeprefix(f"{loaded.dataset}.")
                 arguments = ", ".join(
                     f'"{argument}"'
                     for argument in (getattr(rule, "field", None), rule.type)
@@ -785,7 +775,7 @@ def _each_rule(
                 )
                 called = f"{type(rule).__name__}({arguments})"
 
-                yield loaded, f"{name}.{attribute}: {called}", rule
+                yield loaded, f"{loaded.name}.{attribute}: {called}", rule
 
 
 def _check_the_layouts(
@@ -845,7 +835,7 @@ def _check_the_types(
 
 
 def _unlisted(type_: str, allowed: frozenset[str]) -> str:
-    return f"of the type {type_}, which relationship_types leaves out{_close(type_, allowed)}"
+    return f"of the type {type_}, which relationship_types leaves out{close_to(type_, allowed)}"
 
 
 def _checked_gates(
@@ -920,7 +910,7 @@ def _alternatives(
         if one.name not in known and not incomplete:
             raise _Refused(
                 f'Label("{one.name}") names a label that no manifest gives and that node_labels '
-                f"does not list{_close(one.name, known)}"
+                f"does not list{close_to(one.name, known)}"
             )
 
         return [frozenset([one.name])]
@@ -954,13 +944,6 @@ def _alternatives(
     return found
 
 
-def _close(name: str, known: Iterable[str]) -> str:
-    """The end of a message about an unknown name."""
-    close = near(name, sorted(known))
-
-    return f"; {close} is close" if close else ""
-
-
 def _close_module(name: str, manifests: tuple[Loaded, ...]) -> str:
     """The end of a message about a name that leads to no module. The name can
     leave out a module's folder, or be the path of its file or the name of a
@@ -976,4 +959,4 @@ def _close_module(name: str, manifests: tuple[Loaded, ...]) -> str:
         if module.rpartition("/")[2] in parts
     ]
 
-    return _close(name, modules) or (f'; "{meant[0]}" is one' if meant else "")
+    return close_to(name, modules) or (f'; "{meant[0]}" is one' if meant else "")

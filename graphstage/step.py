@@ -67,16 +67,6 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
     )
 
 
-def plan_without_changes(old: Compiled, new: Compiled) -> Plan:
-    """The plan between two commits with equal trees."""
-    return Plan(
-        source=_side(old),
-        target=_side(new),
-        foreign_relationships=new.foreign_relationships,
-        errors=_of_side(new.errors, "to"),
-    )
-
-
 def _side(compiled: Compiled) -> Side:
     return Side(compiled.commit, compiled.tree, compiled.rules, compiled.compile_version)
 

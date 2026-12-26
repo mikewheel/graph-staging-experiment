@@ -6,8 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .errors import ForeignRelationships
-from .model import STAGED_MARK
-from .text import visible
+from .model import STAGED_LABEL, STAGED_MARK
+from .text import arrow
 from .transactions import refusals
 
 LISTED = 100  # relationships that ForeignRelationships holds
@@ -27,14 +27,21 @@ class ForeignRelationship:
     other_labels: tuple[str, ...]
 
     def __str__(self) -> str:
+        """The relationship with the labels of a node that has no key, such as
+        `(:Person 4:5d2f:17)-[VISITED]->(refuge-otterbank)`."""
+        other = self.other
+
+        if STAGED_LABEL not in self.other_labels:
+            labels = "".join(
+                f":{label}"
+                for label in self.other_labels
+            )
+            other = f"{labels} {other}".lstrip()
+
         if self.outgoing:
-            return arrow(self.key, self.type, self.other)
+            return arrow(self.key, self.type, other)
 
-        return arrow(self.other, self.type, self.key)
-
-
-def arrow(start: str, rel: str, end: str) -> str:
-    return f"({visible(start)})-[{visible(rel)}]->({visible(end)})"
+        return arrow(other, self.type, self.key)
 
 
 _LOOK = """\

@@ -88,11 +88,12 @@ def value_problem(value: object) -> str | None:
     })
 
     if len(types) > 1:
-        advice = (
-            "; write the whole numbers with a decimal point, such as 2.0"
-            if types == ["fraction", "whole number"]
-            else ""
-        )
+        advice = "; write each as a value of one type"
+
+        if types == ["fraction", "whole number"]:
+            advice = "; write the whole numbers with a decimal point, such as 2.0"
+        elif "text" in types:
+            advice = "; put quotes around each value that is to be text"
 
         return f"is a list of several types ({', '.join(types)}){advice}"
 
