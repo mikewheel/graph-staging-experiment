@@ -429,7 +429,7 @@ From a commit that declares both, the plan to this one would delete a node and r
 Phase 2 — set props / flip labels:
   - (things/special/two.yaml):Thing
 Phase 5 — delete nodes:
-  - (things/one.yaml)
+  - (things/one.yaml :Thing)
 Warnings:
   ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```

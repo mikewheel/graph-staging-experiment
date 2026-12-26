@@ -111,7 +111,7 @@ wrote plan.json
 - The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it.
 - `New names` lists what the graph did not have before. A misspelled label or field shows there.
 
-`plan.json` holds the same plan, for `gse apply plan.json`. The same two commits always give the same file.
+`plan.json` holds the same plan, for `gse apply plan.json`, which refuses the file once somebody has edited it. The same two commits always give the same file.
 
 ## 3. A reference to a record that comes later
 
@@ -168,7 +168,7 @@ Phase 3 — create edges / set edge props:
 Phase 4 — delete edges:
   - (alice)-[MEMBER_OF]->(analytics)
 Phase 5 — delete nodes:
-  - (alice)
+  - (alice :Person)
 Warnings:
   ! REIDENTIFICATION people/alice.yaml: The key was alice and is alicia: the node alice is deleted, and alicia is created
 Summary: 4 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)
@@ -398,6 +398,34 @@ target: neo4j://neo4j:7687, the default database, user neo4j
 Plan: ∅ -> f82fdbe
   nodes: 11 created, 0 changed, 0 deleted
   relationships: 10 created, 0 changed, 0 deleted
+New names:
+  label Employee: 1 node(s)
+  label Milestone: 2 node(s)
+  label Person: 7 node(s)
+  label Project: 1 node(s)
+  label Team: 1 node(s)
+  relationship type BUDDY: 1 relationship(s)
+  relationship type HAS_MEMBER: 2 relationship(s)
+  relationship type HAS_MILESTONE: 2 relationship(s)
+  relationship type MEMBER_OF: 2 relationship(s)
+  relationship type MENTOR: 1 relationship(s)
+  relationship type REVIEWED_BY: 1 relationship(s)
+  relationship type SPONSORED_BY: 1 relationship(s)
+  property agency: 2 node(s)
+  property approved: 1 node(s)
+  property buddy: 1 node(s)
+  property budget_eur: 1 node(s)
+  property due: 2 node(s)
+  property employee_no: 1 node(s)
+  property id: 11 node(s)
+  property mentor: 1 node(s)
+  property name: 11 node(s)
+  property starts: 1 node(s)
+  property team: 2 node(s)
+  relationship property role: 2 relationship(s)
+  relationship property share: 1 relationship(s)
+  relationship property since: 2 relationship(s)
+Warnings:
   ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
 Summary: 21 op(s), 0 pending, 26 new name(s), 1 warning(s), 0 error(s)
 loaded: the graph is at f82fdbe
@@ -457,6 +485,8 @@ target: neo4j://neo4j:7687, the default database, user neo4j
 Plan: f82fdbe -> e93aab4
   nodes: 1 created, 2 changed, 0 deleted
   relationships: 0 created, 0 changed, 0 deleted
+New names:
+  label Contractor: 2 node(s)
 Summary: 3 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
 loaded: the graph is at e93aab4
 ```

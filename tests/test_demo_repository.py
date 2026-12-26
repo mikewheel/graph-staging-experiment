@@ -175,7 +175,7 @@ def test_a_record_with_another_key_is_another_node(plan_is):
         CreateNode("alicia", {"Person"}, {"id": "alicia", "name": "Alicia Nguyen", "team": "analytics"}),
         CreateEdge("alicia", "MEMBER_OF", "analytics"),
         DeleteEdge("alice", "MEMBER_OF", "analytics"),
-        DeleteNode("alice"),
+        DeleteNode("alice", {"Person"}),
         warnings=[("REIDENTIFICATION", "people/alice.yaml")],
     )
 
@@ -260,7 +260,7 @@ def test_a_cascading_delete_takes_the_relationships_along(plan_is):
     plan_is(
         "E1",
         DeleteEdge("alicia", "MEMBER_OF", "analytics"),
-        DeleteNode("analytics"),
+        DeleteNode("analytics", {"Team"}),
         pending=[("alicia", "MEMBER_OF", "analytics")],
     )
 

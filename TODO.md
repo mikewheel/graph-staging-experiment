@@ -12,7 +12,6 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
 
 1. **The store** (Claude). A sqlite file in the git directory keeps what each record gave, under the signature that `graphstage/facts.py` already works out, so that the next process reads it: about 3.5 s in place of 8.3 s. The steps are in [The store](plans/scale.md#the-store). Finished when plans are equal with and without the store, and the time of `gse plan` in a new process is measured for 30,000 and 200,000 records.
 2. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.8 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
-3. **A short form of a large plan** (Claude). `gse plan` prints a line for each op, 120,070 lines for the first load of the same repository. `gse load` prints counts, warnings and the summary. Finished when `gse plan` does the same above 1,000 ops, and `--print-plan` prints every op.
 
 ## Declarations in place of code
 
@@ -87,17 +86,16 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
       - Cons: a misspelled key under `"defer"` never fails.
 
    Recommended: option 1, because it shows the mistake in the change that makes it.
-4. **A digest in the plan file** (Claude). `gse apply` applies a value that somebody edited in `plan.json`, and the ledger, the node in the database that records which commit the graph is at, then names one that the graph does not equal. Finished when `write_plan` and `read_plan` in `graphstage/plan.py` write and check a SHA-256 of its content, with a test for an edited value and for a missing line.
-5. **Rules that give two answers** (Claude). A manifest that reads a clock or keeps state between calls compiles without a message, and the graph never equals its commit. Finished with the second evaluation and `gse check --fresh` of [Rules that give two answers](plans/trust.md#rules-that-give-two-answers).
-6. **Mistakes that a plan does not mention** (Claude). Finished when each has a warning or an error and a test:
+4. **Rules that give two answers** (Claude). A manifest that reads a clock or keeps state between calls compiles without a message, and the graph never equals its commit. Finished with the second evaluation and `gse check --fresh` of [Rules that give two answers](plans/trust.md#rules-that-give-two-answers).
+5. **Mistakes that a plan does not mention** (Claude). Finished when each has a warning or an error and a test:
    - A file moves, and `mentor: refuges/fernhollow.yaml` in another record still names the old path. The relationship is deleted without a warning.
    - A file is moved and its `id` edited in one plan. The node is replaced without the `REIDENTIFICATION` warning.
    - `importlib.import_module("helper")` in a manifest reads a file of the working directory, which is no part of the commit.
    - A path reference in a field named `größe` gets the type `GR_E`.
 
    The other [smaller gaps](plans/data-model.md#smaller-gaps) of the data model need a decision first.
-7. **A time limit for a transaction** (Claude). A load waits for the lock of another program for as long as the server lets it. Finished when `gse apply`, `gse load` and `gse clear` take `--timeout`, with a test in which another session holds the lock.
-8. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
+6. **A time limit for a transaction** (Claude). A load waits for the lock of another program for as long as the server lets it. Finished when `gse apply`, `gse load` and `gse clear` take `--timeout`, with a test in which another session holds the lock.
+7. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
 
    Background:
    - **`cypher-shell`**, the command line client of Neo4j, reads `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`.
@@ -112,7 +110,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 8.3 s for one changed reco
       - Cons: the container of the server must not read the same file. Each `.env` that exists has to be edited.
 
    Recommended: option 2, because a change costs the least while few programs set these names.
-9. **What a commit did to one record** (Claude). `gse show` prints a record at one commit. Finished when `gse show refuge-quillbrook main~1..main` prints what changed, with the field or the rule behind each change.
+8. **What a commit did to one record** (Claude). `gse show` prints a record at one commit. Finished when `gse show refuge-quillbrook main~1..main` prints what changed, with the field or the rule behind each change.
 
 ## Loading into Neo4j
 
@@ -189,6 +187,7 @@ Each waits for a change in how graphstage is used.
 
 ## Done recently
 
+- 2026-12-26: A plan file ends with a digest, so that `gse apply` refuses one that was edited or cut off, and `gse plan` prints a plan of more than 1,000 ops in short, with every op under `--print-plan`.
 - 2026-12-26: The model of 0.3.0. Every repository declares `GraphRules`. A record is a file or a folder with a marker, with lists, dates, times, references from lists, properties on relationships and a relationship to the record above it. A graph that an earlier release loaded is cleared and loaded again.
 - 2026-12-26: One compiler for every commit, with a reader on libyaml. It lists all mistakes of a commit in one run, and random histories test that a plan and a build from nothing give the same graph.
 - 2026-12-26: Loads in batches and in several transactions, which can be finished after an interruption, leave the relationships of other programs alone, and check that each commit was stored.

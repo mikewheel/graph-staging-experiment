@@ -8,12 +8,13 @@
   "warnings": [],
   "ops": [
     {"op": "DeleteEdge", "dst": "analytics", "src": "alicia", "type": "MEMBER_OF"},
-    {"op": "DeleteNode", "key": "analytics"}
+    {"op": "DeleteNode", "key": "analytics", "labels": ["Team"]}
   ],
   "pending": [
     {"op": "PendingEdge", "dst": "analytics", "gate": "", "missing": "dst", "places": [["people/alice.yaml", "team"]], "props": {}, "reason": "no_source", "src": "alicia", "type": "MEMBER_OF"}
   ],
   "names": [],
   "unused": [],
-  "strays": []
+  "strays": [],
+  "sha256": "b3a07fffde1962d549abc09d16cb1ff4c0571e17388fd69b336f4313df0e405a"
 }

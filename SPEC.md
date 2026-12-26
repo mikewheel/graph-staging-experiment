@@ -487,9 +487,9 @@ A `MIXED_TYPES` warning names a node that the plan creates or changes and whose 
 | 3 | `CreateEdge` | `src`, `type`, `dst`, `props` |
 | 3 | `SetEdgeProps` | `src`, `type`, `dst`, `set`, `unset` |
 | 4 | `DeleteEdge` | `src`, `type`, `dst` |
-| 5 | `DeleteNode` | `key` |
+| 5 | `DeleteNode` | `key`, `labels` |
 
-The ops run by phase, and by key within a phase. A plan has at most one op for a node, for its properties, for each of its labels and for a relationship. Ops that do not go together, such as a `CreateNode` and a `DeleteNode` of one key, are refused with `OpError`.
+The ops run by phase, and by key within a phase. A plan has at most one op for a node, for its properties, for each of its labels and for a relationship. Ops that do not go together, such as a `CreateNode` and a `DeleteNode` of one key, are refused with `OpError`. The `labels` of a `DeleteNode` tell the reader of a plan what goes.
 
 `gse plan` writes the plan to `plan.json`:
 
@@ -508,7 +508,8 @@ The ops run by phase, and by key within a phase. A plan has at most one op for a
   "pending": [],
   "names": [],
   "unused": [],
-  "strays": []
+  "strays": [],
+  "sha256": "07c1ecc4..."
 }
 ```
 
@@ -521,11 +522,35 @@ The ops run by phase, and by key within a phase. A plan has at most one op for a
 | `names` | Labels, relationship types and names of properties that are new to the graph, with a count. A misspelled name shows here |
 | `unused` | Rules that applied to nothing |
 | `strays` | For a plan from the graph, what it removes first because no op can name it: pairs of an element id and the line that `gse plan` prints |
+| `sha256` | A digest of the text before it |
 
 - Dates and times are `{"$date": "1987-05-02"}`, `{"$datetime": "2026-11-02T09:00:00+00:00"}` and `{"$time": "09:30:00"}`.
 - The same two commits give the same file, byte for byte.
 - A plan with errors is written too, holds no ops, and cannot be applied.
+- `gse apply` compares the digest before it connects, and refuses a file that was edited or cut off. The line ends of Windows, which git can write on a checkout, count as no change. The digest finds accidents: whoever edits a file on purpose can write a new digest too.
 - A file with another format number, a missing or unknown name, or an op that breaks a rule is refused.
+
+### The printed plan
+
+`gse plan` prints a line for each op. A plan of more than 1,000 ops is printed in short:
+
+```
+Plan: 3b779cc -> d8b566a
+  nodes: 600 created, 0 changed, 180 deleted
+  relationships: 900 created, 0 changed, 240 deleted
+Removes:
+  - (refuge-fernhollow :Refuge)
+  ...
+  and 370 more: 144 HAS_TRACK, 120 Track, 48 IN_REGION, 48 MANAGED_BY, 10 Refuge
+Summary: 1920 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
+
+wrote plan.json, which has a line for each of the 1920 ops; `--print-plan` prints them all
+```
+
+- `Removes` lists the ops that delete a node, a relationship, a label or a property, the nodes first.
+- The short form has the first 50 lines of this list, of the strays, of the pending references and of the warnings, and counts the others by kind. New names, unused rules and errors are all there.
+- `gse load` prints the short form of a plan of any size before it applies it.
+- `--print-plan` makes both commands print every op.
 
 ## 7. The database
 
@@ -564,7 +589,7 @@ graphstage writes to Neo4j 5.
 | `rules`, `compile_version` | The rules and the compiler that gave the graph |
 | `release` | The version of graphstage |
 | `loads` | The number of loads |
-| `loading_from`, `loading_to`, `loading_plan` | For a load that has not ended: its two commits, and a digest of its plan |
+| `loading_from`, `loading_to`, `loading_plan` | For a load that has not ended: its two commits, and the `sha256` of its plan |
 | `loading_step` | How many of its transactions were stored |
 | `loading_id` | The call that runs it. Absent once that call has stopped with an error |
 
@@ -688,7 +713,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `--repo <path>` | `plan`, `load`, `check`, `show`: the data repository, by default the current folder |
 | `--database <name>` | All but `show`: a database of the server other than its default one |
 | `--out <file>` | `plan`: another name for the plan file |
-| `--print-plan` | `load`: every op, in place of a summary |
+| `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
 | `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
 | `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
 | `--limit N` | `check`: how many differences to print, by default 50 |
@@ -722,7 +747,7 @@ with connect(resolve_settings()) as driver:
 |---|---|
 | `Compiler.compile(ref)` | Returns a `Compiled` with `graph`, `sources`, `pending`, `errors`, `warnings` and `unused`. Raises `RulesError` when the manifests do not load |
 | `Compiler.plan(from_ref, to_ref)` | Returns a `Plan`. `None` for `from_ref` plans from nothing |
-| `write_plan`, `read_plan`, `render_plan` | The text of a plan file, the plan of such a text, and the printed form |
+| `write_plan`, `read_plan`, `render_plan` | The text of a plan file, the plan of such a text, and the printed form, which `short=True` makes short |
 | `diff(old, new)`, `apply_ops(graph, ops)` | The ops between two graphs, and the graph after them |
 | `read_document(data, suffix)` | The values of a data file |
 | `graphstage.db` | `connect`, `resolve_settings`, `apply_plan`, `read_ledger`, `read_graph`, `clear_graph` |

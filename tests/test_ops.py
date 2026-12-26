@@ -158,7 +158,7 @@ FIT_OPS = [
         CreateNode("k", frozenset({"Refuge", "Spot"}), {"value": value})
         for value in VALUES
     ),
-    DeleteNode("k"),
+    DeleteNode("k", {"Refuge", "a `label` of another program"}),
     SetProps("k", {"opened": date(1987, 5, 2)}, ("b", "a")),
     AddLabel("k", "Refuge"),
     RemoveLabel("k", "Refuge"),
@@ -200,7 +200,7 @@ def test_the_json_form_starts_with_the_op_and_has_its_names_in_order():
         ({"op": ["DeleteNode"]}, "unknown op: ['DeleteNode']"),
         ("DeleteNode", "unknown op: 'DeleteNode'"),
         ({"op": "DeleteNode"}, "DeleteNode has no 'key'"),
-        ({"op": "DeleteNode", "key": "k", "detach": True}, "DeleteNode has the unknown name 'detach'"),
+        ({"op": "DeleteNode", "key": "k", "labels": [], "detach": True}, "DeleteNode has the unknown name 'detach'"),
     ],
 )
 def test_json_that_is_no_op_is_refused(d, problem):
@@ -600,7 +600,7 @@ def test_the_ops_between_two_graphs():
         CreateEdge(QUILLBROOK, "HAS_TRACK", TRACK, {"order": 1}),
         SetEdgeProps(QUILLBROOK, "MANAGED_BY", "agency-tamberly-lands", {"role": "partner"}, ("since",)),
         DeleteEdge(QUILLBROOK, "NEAR", FERNHOLLOW),
-        DeleteNode(FERNHOLLOW),
+        DeleteNode(FERNHOLLOW, {"Refuge"}),
     )
     assert diff(AFTER, AFTER) == ()
 

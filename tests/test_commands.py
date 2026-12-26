@@ -274,6 +274,24 @@ def test_plan_prints_the_plan_and_writes_the_file_that_apply_takes(gse, data):
     assert text == plan_text(data.path, data.first, data.second)
 
 
+def test_plan_prints_a_large_plan_in_short(gse, data, monkeypatch):
+    """The last line says where every op is."""
+    args = ["plan", data.second, data.first, "--repo", data.path, "--out", "back.json"]
+    plan = Compiler(str(data.path)).plan(data.second, data.first)
+    ops = len(plan.ops)
+    long = f"{render_plan(plan)}\n\nwrote back.json\n"
+
+    monkeypatch.setattr(cli, "MANY_OPS", ops)
+    assert gse(*args).out == long
+
+    monkeypatch.setattr(cli, "MANY_OPS", ops - 1)
+    assert gse(*args).out == (
+        f"{render_plan(plan, short=True)}\n\n"
+        f"wrote back.json, which has a line for each of the {ops} ops; `--print-plan` prints them all\n"
+    )
+    assert gse(*args, "--print-plan").out == long
+
+
 def test_plan_goes_to_head_when_no_commit_is_given(gse, data):
     for args, start in (([data.first], data.first), (["--init"], None)):
         assert gse("plan", *args, "--repo", data.path, "-o", "to-head.json").status == 0
@@ -462,6 +480,37 @@ def test_apply_refuses_a_file_that_is_no_plan(
 
     assert message.startswith(problem)
     assert ("; make the plan again with `gse plan`" in message) is ("cannot use" in problem)
+
+
+def test_apply_refuses_a_plan_that_was_edited_before_it_connects(
+    gse,
+    data,
+    no_database,
+):
+    gse("plan", data.first, data.second, "--repo", data.path)
+    file = Path("plan.json")
+    file.write_text(file.read_text(encoding="utf-8").replace('"miles": 4', '"miles": 5'), encoding="utf-8")
+
+    assert gse("apply", "plan.json") == Printed(
+        2,
+        "",
+        "error: cannot use plan.json: the file was changed after `gse plan` wrote it; make the plan again "
+        "with `gse plan`\n",
+    )
+
+
+def test_apply_takes_a_plan_with_the_line_ends_of_windows(
+    gse,
+    data,
+    no_database,
+):
+    """Git can write them on a checkout. The command gets as far as the
+    database, where nothing answers."""
+    gse("plan", data.first, data.second, "--repo", data.path)
+    file = Path("plan.json")
+    file.write_bytes(file.read_bytes().replace(b"\n", b"\r\n"))
+
+    assert "ServiceUnavailable" in gse("apply", "plan.json").error()
 
 
 def test_a_failure_spells_out_the_control_characters_of_a_path(gse):
@@ -1040,15 +1089,9 @@ def keep(gse, data, db):
 def test_a_database_is_loaded_checked_and_moved_on(keep, data):
     at_first = data.first[:7]
     loaded = keep("load", data.first)
+    plan = Compiler(str(data.path)).plan(None, data.first)
 
-    assert loaded.out == (
-        f"Plan: ∅ -> {at_first}\n"
-        "  nodes: 3 created, 0 changed, 0 deleted\n"
-        "  relationships: 2 created, 0 changed, 0 deleted\n"
-        '  ! unused: GraphRules.ignore_paths: "lookups/**" covers no data file\n'
-        "Summary: 5 op(s), 2 pending, 13 new name(s), 0 warning(s), 0 error(s)\n"
-        f"loaded: the graph is at {at_first}\n"
-    )
+    assert loaded.out == f"{render_plan(plan, short=True)}\nloaded: the graph is at {at_first}\n"
     assert loaded.status == 0
     assert loaded.err.startswith("target: bolt://") and loaded.err.count("\n") == 1
     assert keep("ledger") == Printed(0, f"{data.first}\n", "")
@@ -1066,11 +1109,13 @@ def test_a_database_is_loaded_checked_and_moved_on(keep, data):
 
     moved = keep("load")
 
-    assert (
+    assert moved.out.startswith(
         f"Plan: {at_first} -> {data.second[:7]}\n"
         "  nodes: 1 created, 1 changed, 0 deleted\n"
         "  relationships: 1 created, 0 changed, 0 deleted\n"
-    ) in moved.out, "the source of a new relationship is no changed node"
+        "New names:\n"
+        "  relationship type NEAR: 1 relationship(s)\n"
+    ), "the source of a new relationship is no changed node"
     assert moved.out.count("UNCLAIMED_FILE notes") == 1
     assert keep("check", "HEAD").status == 0
     assert keep("load").out == (
@@ -1099,7 +1144,7 @@ def test_a_plan_file_does_the_same_in_two_steps(keep, data):
 def test_load_prints_every_op_when_asked(keep, data):
     printed = keep("load", data.first, "--print-plan")
 
-    assert "  + (track-otter-loop :Track) props: id, miles\n" in printed.out
+    assert printed.out.startswith(render_plan(Compiler(str(data.path)).plan(None, data.first)))
 
 
 @pytest.mark.neo4j
@@ -1188,7 +1233,7 @@ def test_load_names_the_rules_that_gave_nothing(gse, tmp_path, db):
         "manifests/reserves.py": RULES.replace('EdgeRule("near"', 'EdgeRule("neer"'),
     })
 
-    assert "\n  ! unused: manifests/reserves.py: Refuges.edges[1] (neer NEAR) applied to no source\n" in gse(
+    assert "\n  manifests/reserves.py: Refuges.edges[1] (neer NEAR) applied to no source\n" in gse(
         "load", "--repo", "data",
     ).out
 
@@ -1288,7 +1333,7 @@ def test_a_load_that_plans_from_the_graph_names_what_it_takes(
         "  (refuge-quillbrook) visits: 3 in the database, nothing in the commit\n"
         "  and 1 more\n"
     )
-    assert loaded.out.count("UNCLAIMED_FILE") == 1, "both plans have the warning"
+    assert loaded.out.count("Plan: ") == loaded.out.count("UNCLAIMED_FILE") == 2, "each plan is printed whole"
     assert keep("check", data.third).status == 0
 
 

@@ -6,8 +6,8 @@ What graphstage lacks, the ways to build each part, and a recommendation.
 |---|---|
 | [Data model](data-model.md) | Declarations in place of code, several nodes from one file, several relationships of one type, pending references, changed keys |
 | [Operations](operations.md) | A workflow for a data repository, guards for plans, checks, settings, Amazon Neptune |
-| [Scale](scale.md) | A store between two processes, a commit that costs what it changes, large plans |
-| [Trust](trust.md) | Manifest code, rules that give two answers, edited plan files |
+| [Scale](scale.md) | A store between two processes, a commit that costs what it changes, several processes |
+| [Trust](trust.md) | Manifest code, rules that give two answers, imports from the working directory |
 
 Each feature has the same parts:
 

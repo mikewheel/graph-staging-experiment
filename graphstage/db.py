@@ -14,7 +14,6 @@ then finds the ledger moved.
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from collections.abc import Callable, Iterable
 from contextlib import suppress
@@ -37,7 +36,7 @@ from .foreign import ForeignRelationship, clear_the_way, refuse_foreign_relation
 from .ledger import Ledger, LoadMark, read_ledger, wait_for_load
 from .model import STAGED_LABEL
 from .ops import DeleteNode
-from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_op, write_plan
+from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_op
 from .settings import Neo4jSettings, connect, resolve_settings
 from .staged import Cleared, StagedGraph, clear_graph, read_graph, remove_strays
 from .statements import Batch, batches
@@ -245,12 +244,6 @@ class _Load:
         self.refused_batch: int | None = None  # of several rows, in the last try
 
     @cached_property
-    def digest(self) -> str:
-        """Tells whether a load under way is one of this plan. The same two
-        commits give the same plan file."""
-        return hashlib.sha256(write_plan(self.plan).encode()).hexdigest()
-
-    @cached_property
     def from_ref(self) -> str | None:
         if self.plan.source is not None:
             return self.plan.source.commit
@@ -300,7 +293,7 @@ class _Load:
             to_ref=self.plan.target.commit,
             transactions=len(self.parts),
             loads=self.loads,
-            resumed=found is not None and found.plan == self.digest,
+            resumed=found is not None and found.plan == self.plan.digest,
             detached=tuple(detached),
         )
 
@@ -415,7 +408,7 @@ class _Load:
             return ledger.loading
 
         if ledger.loading is not None:
-            if ledger.loading.plan == self.digest:
+            if ledger.loading.plan == self.plan.digest:
                 return ledger.loading
 
             raise StalePlanError(
@@ -497,7 +490,7 @@ class _Load:
         return LoadMark(
             source=self.from_ref,
             target=self.plan.target.commit,
-            plan=self.digest,
+            plan=self.plan.digest,
             id=self.id,
             step=step,
         )

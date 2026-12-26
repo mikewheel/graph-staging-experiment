@@ -24,7 +24,6 @@ import gc
 import os
 import signal
 import sys
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,7 +40,7 @@ from .errors import (
 )
 from .gitio import TreeView, resolve_commit
 from .ledger import NO_LEDGER
-from .ops import CompileError, CompileWarning, CreateEdge, DeleteEdge, SetEdgeProps
+from .ops import CompileError, CompileWarning
 from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_entry, read_plan, render_plan, write_plan
 from .show import absence, describe, find
 from .text import visible, visible_block
@@ -50,6 +49,7 @@ DIFFERENT = 1
 FAILED = 2
 REFUSED = LOADING = 3
 INTERRUPTED = 130  # the exit status that a shell gives a command that Ctrl-C ended
+MANY_OPS = 1000  # `gse plan` prints the short form of a plan with more
 
 LOST = 50  # lines about what a plan from the graph removes or replaces
 
@@ -134,6 +134,8 @@ def _open_repo(path: str):
 
 
 def _read_plan_file(path: str) -> Plan:
+    """The plan in a file. Python reads the line ends of Windows, which git can
+    write on a checkout, as those that `gse plan` wrote."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
@@ -308,12 +310,14 @@ def _plan(args: argparse.Namespace) -> int:
     except OSError as exc:
         unwritten = f"cannot write {args.out}: {exc.strerror or exc}"
 
-    _say(render_plan(plan))
+    is_short = len(plan.ops) > MANY_OPS and not args.print_plan
+    _say(render_plan(plan, short=is_short))
 
     if unwritten:
         raise _Failure(unwritten)
 
-    _say(f"\nwrote {args.out}")
+    pointer = f", which has a line for each of the {len(plan.ops)} ops; `--print-plan` prints them all"
+    _say(f"\nwrote {args.out}{pointer if is_short else ''}")
 
     if plan.errors:
         only_the_start = all(
@@ -372,11 +376,9 @@ def _say_wait(driver, args: argparse.Namespace) -> None:
 
 def _load(args: argparse.Namespace) -> int:
     compiler = Compiler(_open_repo(args.repo))
-    said: list[str] = []
 
     def say_plan(plan: Plan, why: str, lost: Sequence[str]) -> None:
-        """Print a plan before it is applied. One that takes the place of
-        another has the same warnings."""
+        """Print a plan before it is applied."""
         if why:
             _say(f"planning from the graph as the database holds it, because {why}", error=True)
 
@@ -384,16 +386,7 @@ def _load(args: argparse.Namespace) -> int:
             _say(f"the plan removes or replaces {len(lost)} thing(s) that the database holds:", error=True)
             _say(_first(lost, LOST), error=True)
 
-        if args.print_plan:
-            _say(render_plan(plan))
-        else:
-            notes = [
-                note
-                for note in _notes(plan)
-                if note not in said
-            ]
-            said.extend(notes)
-            _say(_in_short(plan, notes))
+        _say(render_plan(plan, short=not args.print_plan))
 
     with _database(args, writes=True) as (driver, stopped):
         from .load import load
@@ -441,35 +434,6 @@ def _first(lines: Sequence[str], limit: int) -> str:
             for line in lines[:limit]
         ),
         *([f"  and {more} more"] if more > 0 else []),
-    ])
-
-
-def _notes(plan: Plan) -> list[str]:
-    """What a plan has to say about the commit beside its ops."""
-    return [
-        *map(describe_entry, plan.warnings),
-        *(
-            f"! unused: {visible(rule)}"
-            for rule in plan.unused
-        ),
-    ]
-
-
-def _in_short(plan: Plan, notes: Iterable[str]) -> str:
-    """The first and the last line of the printed plan, with the numbers of
-    nodes and relationships and these notes between them."""
-    first, *_, last = render_plan(plan).splitlines()
-    ops = Counter(map(type, plan.ops))
-
-    return "\n".join([
-        first,
-        f"  nodes: {len(plan.created)} created, {len(plan.changed)} changed, {len(plan.deleted)} deleted",
-        f"  relationships: {ops[CreateEdge]} created, {ops[SetEdgeProps]} changed, {ops[DeleteEdge]} deleted",
-        *(
-            f"  {note}"
-            for note in notes
-        ),
-        last,
     ])
 
 
@@ -638,7 +602,8 @@ def _parser() -> argparse.ArgumentParser:
 
     plan = command(
         "plan", _plan, "compile the change between two commits into a plan file",
-        "The exit status is 2 when the plan holds errors.",
+        f"A plan of more than {MANY_OPS} ops is printed in short: how many nodes and relationships it changes, and "
+        "what is deleted. The exit status is 2 when the plan holds errors.",
     )
     plan.add_argument("from_ref", metavar="from", nargs="?", help="the commit that the database is at")
     plan.add_argument("to_ref", metavar="to", nargs="?", default="HEAD", help="the commit to move it to (HEAD)")
@@ -660,7 +625,6 @@ def _parser() -> argparse.ArgumentParser:
         "one of the guards --allow-empty, --max-deletes and --allow-rewind refuses the load.",
     )
     load.add_argument("ref", nargs="?", default="HEAD", help="the commit to load (HEAD)")
-    load.add_argument("--print-plan", action="store_true", help="print every op of the plan")
     load.add_argument("--allow-empty", action="store_true", help="load a commit without nodes over a graph")
     load.add_argument(
         "--max-deletes", metavar="N", type=_number_from(0),
@@ -670,6 +634,9 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-rewind", action="store_true",
         help="load a commit that does not come after the one that the graph is at",
     )
+
+    for planner in (plan, load):
+        planner.add_argument("--print-plan", action="store_true", help="print every op, in place of the short form")
 
     for writer in (apply, load):
         writer.add_argument(

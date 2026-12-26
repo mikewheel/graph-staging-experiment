@@ -5,8 +5,7 @@
 | [The store](#the-store) | A sqlite file that keeps what each record evaluated to between two processes | M |
 | [The move](#the-move) | Carry the graph of one commit to the next through the changed files alone | L |
 | [Several processes](#several-processes) | None until a first compile is what people wait for | M |
-| [Large plans](#large-plans) | The short form of `gse load` for `gse plan` as well | S |
-| [Not now](#not-now) | A saved graph, a cache of parsed files, a refresh of single datasets | |
+| [Not now](#not-now) | A saved graph, a cache of parsed files, a refresh of single datasets, a plan file read in parts | |
 
 ## Today
 
@@ -196,28 +195,6 @@ A failed move leaves the held graph as it was: the changes are made in a layer a
 
 A. With the store, a compile from nothing happens once for each change of the rules.
 
-## Large plans
-
-### Today
-
-`gse plan` prints a line for each op: 120,070 lines for a first load of 30,050 records. `gse load` prints a short form of the same plan, with the first line, the counts, the warnings and the summary. The plan file has 232 bytes for each op, and `gse apply` holds it whole.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. The short form in `gse plan` | Above 1,000 ops `gse plan` prints what `gse load` prints, and `--print-plan` prints every op | S | |
-| B. A plan file read line by line | The file already has one op on a line, so `gse apply` can send a batch and forget it | M | The checks over all ops of a plan need the keys in memory |
-
-### Recommended
-
-A. B when a plan of several million ops has to be applied from a small machine.
-
-### Steps
-
-1. `__main__.py`: one choice of form for `gse plan` and `gse load`.
-2. Tests: the form on both sides of the limit, and `--print-plan`.
-
 ## Not now
 
 | Feature | Gain | Why it waits |
@@ -225,3 +202,4 @@ A. B when a plan of several million ops has to be applied from a small machine.
 | The whole graph of a commit in one saved file | 0.6 s at 30,050 records, once the store exists | A wrong file gives a plan with missing ops |
 | A cache of parsed files | Up to 2.1 s of 6.4 s after an edit of a manifest | The store covers every other case |
 | Evaluating only the datasets whose manifests changed | Most of a compile after an edit of a manifest | A module can reach any other through shared code, targets and `ctx.exists` |
+| A plan file read line by line | Memory: `gse apply` holds the whole plan, 702 MB for 120,048 ops | The checks over all ops of a plan need the keys in memory, and no plan has several million ops |

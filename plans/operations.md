@@ -225,4 +225,4 @@ A. B when somebody has a cluster and a use for it, and C only after the probe.
 |---|---|---|
 | Two releases of graphstage on one database | `gse load` of an older release finds a graph of a newer compiler, and plans from the graph back to what it compiles itself | A refusal unless `--allow-rewind` is given |
 | Relationships of other programs | They matter only when a load deletes a node, and nothing lists them before | `gse check --foreign` counts them by type |
-| What was applied | The ledger has the commit and the number of loads | The time, the commit before, and the SHA-256 of the plan file, printed by `gse ledger --verbose` |
+| What was applied | The ledger has the commit and the number of loads | The time, the commit before, and the `sha256` of the plan, printed by `gse ledger --verbose` |

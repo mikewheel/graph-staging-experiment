@@ -6,11 +6,13 @@ spelled out, so the lines of a printed plan can be counted and trusted."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
 import subprocess
 import sys
+from collections import Counter
 from datetime import date, datetime, timezone
 
 import pytest
@@ -57,7 +59,7 @@ OPS = (
     CreateEdge(QUILLBROOK, "MANAGED_BY", "agency-fernhollow", {"since": 1990, "role": "owner"}),
     SetEdgeProps(QUILLBROOK, "MANAGED_BY", AGENCY, {"role": "partner"}, ("since",)),
     DeleteEdge(QUILLBROOK, "NEAR", FERNHOLLOW),
-    DeleteNode(FERNHOLLOW),
+    DeleteNode(FERNHOLLOW, {"Refuge"}),
 )
 FULL = plan_of(
     *OPS,
@@ -90,19 +92,6 @@ def test_a_plan_names_the_nodes_that_it_creates_changes_and_deletes():
     assert FULL.created == ("track-otter-loop",)
     assert FULL.changed == (QUILLBROOK,)
     assert FULL.deleted == (FERNHOLLOW,)
-
-
-def test_a_plan_counts_what_it_holds():
-    assert FULL.summary() == {
-        "ops": 9,
-        "created": 1,
-        "changed": 1,
-        "deleted": 1,
-        "pending": 1,
-        "names": 2,
-        "warnings": 1,
-        "errors": 0,
-    }
 
 
 def test_a_plan_is_empty_without_ops_and_errors():
@@ -202,14 +191,22 @@ def test_a_side_can_come_from_a_repository_with_sha256_ids():
 # --- the plan file ------------------------------------------------------------
 
 
-def test_a_plan_file_has_a_line_for_each_element():
+def with_digest(content: str) -> str:
+    """The plan file with this text before its last entry, which is the
+    SHA-256 of that text."""
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+    return f'{content},\n  "sha256": "{digest}"\n}}\n'
+
+
+def test_a_plan_file_has_a_line_for_each_element_and_a_digest_at_the_end():
     plan = plan_of(
         SetProps(QUILLBROOK, {"opened": date(1987, 5, 2)}, ("opend",)),
         CreateNode(AGENCY, {"Agency"}, {"name": "Tamberly Länder"}),
         names=[("label", "Agency", 1)],
     )
 
-    assert write_plan(plan) == """\
+    assert write_plan(plan) == with_digest("""\
 {
   "graphstage_plan": 2,
   "from": {"commit": "%s", "compile_version": 1, "rules": "rules-1", "tree": "%s"},
@@ -227,9 +224,7 @@ def test_a_plan_file_has_a_line_for_each_element():
     ["label", "Agency", 1]
   ],
   "unused": [],
-  "strays": []
-}
-""" % ("0" * 40, "a" * 40, "1" * 40, "b" * 40)
+  "strays": []""" % ("0" * 40, "a" * 40, "1" * 40, "b" * 40))
 
 
 @pytest.mark.parametrize(
@@ -250,6 +245,69 @@ def test_a_plan_survives_its_file(plan):
 
     assert read_plan(text.encode("utf-8").decode("utf-8")) == plan
     assert write_plan(read_plan(text)) == text
+
+
+def test_the_digest_of_a_plan_is_the_one_in_its_file():
+    text = write_plan(FULL)
+
+    assert text.endswith(f'\n  "sha256": "{FULL.digest}"\n}}\n')
+    assert read_plan(text).digest == FULL.digest
+    assert plan_of(*OPS).digest != FULL.digest
+
+
+def lines_of_full() -> list[str]:
+    return write_plan(FULL).splitlines(keepends=True)
+
+
+def without_a_line() -> str:
+    """The file of FULL without the line that deletes a relationship."""
+    return "".join(
+        line
+        for line in lines_of_full()
+        if '"op": "DeleteEdge"' not in line
+    )
+
+
+def with_two_ops_swapped() -> str:
+    lines = lines_of_full()
+    at = next(
+        number
+        for number, line in enumerate(lines)
+        if '"op": "AddLabel"' in line
+    )
+    lines[at], lines[at + 1] = lines[at + 1], lines[at]
+
+    return "".join(lines)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        write_plan(FULL).replace('"miles": 2.5', '"miles": 3.5'),
+        write_plan(FULL).replace('"foreign_relationships": "fail"', '"foreign_relationships": "detach"'),
+        without_a_line(),
+        with_two_ops_swapped(),
+        write_plan(FULL).replace('  "names": [', '  "ops": [],\n  "names": ['),
+        write_plan(FULL).replace(FULL.digest, "0" * 64),
+        write_plan(FULL).replace(f',\n  "sha256": "{FULL.digest}"', ""),
+        write_plan(FULL) + "\n",
+        write_plan(FULL).replace('"op": "DeleteNode"', '"op": "DropNode"'),
+    ],
+    ids=[
+        "a value",
+        "an option",
+        "a line is gone",
+        "two ops are swapped",
+        "a name is there twice",
+        "the digest",
+        "the digest is gone",
+        "a blank line at the end",
+        "an op that does not exist",
+    ],
+)
+def test_a_plan_file_that_was_changed_is_refused(text):
+    with pytest.raises(PlanFormatError, match="^the file was changed after `gse plan` wrote it$"):
+        read_plan(text)
 
 
 IN_ANOTHER_PROCESS = """
@@ -280,10 +338,10 @@ def test_a_plan_file_has_the_same_bytes_whatever_the_hash_seed():
     assert len(texts) == 1
 
 
-def changed(**names) -> str:
-    """The file of a plan with one op, with some of its top-level names
-    replaced, or left out for the value `...`."""
-    document = {**json.loads(write_plan(plan_of(DeleteNode("k")))), **names}
+def content(**names) -> str:
+    """The text before the digest in the file of a plan with one op, with some
+    of its top-level names replaced, or left out for the value `...`."""
+    document = {**json.loads(write_plan(plan_of(DeleteNode("k")))), "sha256": ..., **names}
 
     return json.dumps(
         {
@@ -291,7 +349,13 @@ def changed(**names) -> str:
             for name, value in document.items()
             if value is not ...
         }
-    )
+    ).removesuffix("}")
+
+
+def file_with(**names) -> str:
+    """Such a file with the digest of its content, as a program that writes
+    plan files of its own could make it."""
+    return with_digest(content(**names))
 
 
 SIDE = {"commit": "0" * 40, "tree": None, "rules": None, "compile_version": 1}
@@ -301,7 +365,7 @@ TOO_DEEP = "not a graphstage plan: its JSON is nested too deeply to read"
 def nested(name: str) -> str:
     """The file of a plan whose `name` holds 5,000 lists in one another. Python
     reads this much as JSON, and a walk through it overflows the stack."""
-    return changed(**{name: "@"}).replace('"@"', '{"a": ' + "[" * 5000 + "]" * 5000 + "}")
+    return with_digest(content(**{name: "@"}).replace('"@"', '{"a": ' + "[" * 5000 + "]" * 5000 + "}"))
 
 
 @pytest.mark.parametrize(
@@ -311,30 +375,33 @@ def nested(name: str) -> str:
         (write_plan(FULL)[:-300], "not JSON, or cut off: "),
         ('{"graphstage_plan": NaN}', "not JSON: it holds NaN"),
         ("[]", "not a graphstage plan of format 2: '[]'"),
-        (changed(graphstage_plan=1), "not a graphstage plan of format 2: "),
+        (file_with(graphstage_plan=1), "not a graphstage plan of format 2: "),
         ('{"graphstage_plan": 2, "ops": ' + "1" * 5000 + "}", "not a graphstage plan: it holds a number too long to read"),
         ("[" * 200_000, TOO_DEEP),
         (nested("ledger"), TOO_DEEP),
-        (changed(ops=...), "malformed plan: the plan has no 'ops'"),
-        (changed(statements=[]), "malformed plan: the plan has the unknown name 'statements'"),
-        (changed(ops={}), "malformed plan: 'ops' must be a list, not {}"),
-        (changed(ops=[{"op": "DeleteNode"}]), "malformed plan: ops[0]: DeleteNode has no 'key'"),
-        (changed(ops=[{"op": "DropNode"}]), "malformed plan: ops[0]: unknown op: 'DropNode'"),
+        (file_with(ops=...), "malformed plan: the plan has no 'ops'"),
+        (file_with(statements=[]), "malformed plan: the plan has the unknown name 'statements'"),
+        (file_with(ops={}), "malformed plan: 'ops' must be a list, not {}"),
+        (file_with(ops=[{"op": "DeleteNode"}]), "malformed plan: ops[0]: DeleteNode has no 'key'"),
+        (file_with(ops=[{"op": "DropNode"}]), "malformed plan: ops[0]: unknown op: 'DropNode'"),
         (
-            changed(ops=[{"op": "DeleteNode", "key": "k", "detach": 1}]),
+            file_with(ops=[{"op": "DeleteNode", "key": "k", "labels": [], "detach": 1}]),
             "malformed plan: ops[0]: DeleteNode has the unknown name 'detach'",
         ),
-        (changed(errors=[{"op": "DeleteNode", "key": "k"}]), "malformed plan: errors[0]: DeleteNode has no place here"),
-        (changed(to=None), "malformed plan: 'to' must be an object, not None"),
-        (changed(to={**SIDE, "ref": "main"}), "malformed plan: 'to' has the unknown name 'ref'"),
-        (changed(**{"from": {**SIDE, "commit": "main"}}), "malformed plan: 'from': 'commit' must be a full object id"),
-        (changed(foreign_relationships="keep"), "malformed plan: 'foreign_relationships' must be 'fail' or 'detach'"),
-        (changed(names=[["label", "Refuge"]]), "malformed plan: 'names' holds ['label', 'Refuge'], which is no kind"),
-        (changed(names=[["label", "Refuge", 0]]), "malformed plan: 'names' holds ['label', 'Refuge', 0], which is no"),
-        (changed(names=[["label", "Refuge", True]]), "malformed plan: 'names' holds ['label', 'Refuge', True]"),
-        (changed(names=[["tag", "Refuge", 1]]), "malformed plan: the name 'Refuge' is of the unknown kind 'tag'"),
-        (changed(unused=[5]), "malformed plan: 'unused' holds 5, which is no text"),
-        (changed(ledger=[]), "malformed plan: 'ledger' must be an object or null, not []"),
+        (
+            file_with(errors=[{"op": "DeleteNode", "key": "k", "labels": []}]),
+            "malformed plan: errors[0]: DeleteNode has no place here",
+        ),
+        (file_with(to=None), "malformed plan: 'to' must be an object, not None"),
+        (file_with(to={**SIDE, "ref": "main"}), "malformed plan: 'to' has the unknown name 'ref'"),
+        (file_with(**{"from": {**SIDE, "commit": "main"}}), "malformed plan: 'from': 'commit' must be a full object id"),
+        (file_with(foreign_relationships="keep"), "malformed plan: 'foreign_relationships' must be 'fail' or 'detach'"),
+        (file_with(names=[["label", "Refuge"]]), "malformed plan: 'names' holds ['label', 'Refuge'], which is no kind"),
+        (file_with(names=[["label", "Refuge", 0]]), "malformed plan: 'names' holds ['label', 'Refuge', 0], which is no"),
+        (file_with(names=[["label", "Refuge", True]]), "malformed plan: 'names' holds ['label', 'Refuge', True]"),
+        (file_with(names=[["tag", "Refuge", 1]]), "malformed plan: the name 'Refuge' is of the unknown kind 'tag'"),
+        (file_with(unused=[5]), "malformed plan: 'unused' holds 5, which is no text"),
+        (file_with(ledger=[]), "malformed plan: 'ledger' must be an object or null, not []"),
     ],
 )
 def test_a_text_that_is_no_plan_is_refused(text, problem):
@@ -347,20 +414,20 @@ def test_a_text_that_is_no_plan_is_refused(text, problem):
 @pytest.mark.parametrize(
     "ops, problem",
     [
-        ([{"op": "DeleteNode", "key": 5}], "malformed plan: ops[0]: DeleteNode.key must be text, not 5"),
+        ([{"op": "DeleteNode", "key": 5, "labels": []}], "malformed plan: ops[0]: DeleteNode.key must be text, not 5"),
         (
-            [{"op": "DeleteNode", "key": "k"}, {"op": "AddLabel", "key": "k", "label": ""}],
+            [{"op": "DeleteNode", "key": "k", "labels": []}, {"op": "AddLabel", "key": "k", "label": ""}],
             "malformed plan: ops[1]: AddLabel.label '' is no name that the database takes (key 'k')",
         ),
         (
-            [{"op": "DeleteNode", "key": "k"}, {"op": "DeleteNode", "key": "k"}],
+            [{"op": "DeleteNode", "key": "k", "labels": []}] * 2,
             "one plan cannot hold two DeleteNode ops for the key 'k'",
         ),
     ],
 )
 def test_a_plan_file_with_ops_that_cannot_be_applied_is_refused(ops, problem):
     with pytest.raises(OpError) as refused:
-        read_plan(changed(ops=ops))
+        read_plan(file_with(ops=ops))
 
     assert str(refused.value) == problem
     assert isinstance(refused.value, GraphStageError)
@@ -385,7 +452,7 @@ def test_a_printed_plan():
         "Phase 4 — delete edges:",
         "  - (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)",
         "Phase 5 — delete nodes:",
-        "  - (refuge-fernhollow)",
+        "  - (refuge-fernhollow :Refuge)",
         "New names:",
         "  label Track: 1 node(s)",
         "  property miles: 1 node(s)",
@@ -397,6 +464,91 @@ def test_a_printed_plan():
         "  ! UNCLAIMED_FILE drafts/: no manifest claims a.yaml",
         "Summary: 9 op(s), 1 pending, 2 new name(s), 1 warning(s), 0 error(s)",
     ]
+
+
+def test_the_short_form_counts_the_changes_and_lists_what_they_remove():
+    """An op that removes a property is in the list. All that follows the ops
+    is as in the long form."""
+    long = render_plan(FULL).splitlines()
+
+    assert render_plan(FULL, short=True).splitlines() == [
+        "Plan: 0000000 -> 1111111",
+        "  nodes: 1 created, 1 changed, 1 deleted",
+        "  relationships: 2 created, 1 changed, 1 deleted",
+        "Removes:",
+        "  - (refuge-fernhollow :Refuge)",
+        "  - (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)",
+        "  ~ (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands) set: role; unset: since",
+        "  ~ (refuge-quillbrook) set: opened; unset: opend",
+        "  - (refuge-quillbrook):Closed",
+        *long[long.index("New names:"):],
+    ]
+
+
+def test_the_short_form_counts_what_it_does_not_list_by_kind():
+    """Of the strays, the removals, the pending references and the warnings it
+    lists the first 50. Every new name and every unused rule is there."""
+    keys = [
+        f"refuge-{number:02}"
+        for number in range(70)
+    ]
+    plan = plan_of(
+        *(
+            SetProps(f"track-{key}", {"miles": 2}, ("closed", "warden") if key in keys[60:] else ("closed",))
+            for key in keys[:66]
+        ),
+        *(
+            RemoveLabel(f"track-{key}", "Closed")
+            for key in keys[66:]
+        ),
+        *(
+            DeleteEdge(key, "SUPPLIES" if key in keys[-5:] else "NEAR", AGENCY)
+            for key in keys
+        ),
+        *(
+            DeleteNode(key, () if key in keys[-3:] else {"Refuge", "Seasonal"})
+            for key in keys
+        ),
+        pending=[
+            PendingEdge(key, "HAS_TRACK", "track-x", "dst", "no_source")
+            for key in keys
+        ],
+        warnings=[
+            CompileWarning("REIDENTIFICATION" if key in keys[-2:] else "PARENT_CHANGED", key, "detail")
+            for key in keys
+        ],
+        names=[
+            ("property", key, 1)
+            for key in keys
+        ],
+        unused=keys,
+        strays=[
+            (key, f"a node without a key, beside {key}")
+            for key in keys
+        ],
+    )
+    lines = render_plan(plan, short=True).splitlines()
+
+    assert [
+        line
+        for line in lines
+        if line.startswith("  and ")
+    ] == [
+        "  and 20 more",
+        "  and 160 more: 65 NEAR, 60 unset closed, 17 Refuge:Seasonal, 6 unset closed and warden, 5 SUPPLIES, "
+        "4 Closed, 3 without a label",
+        "  and 20 more: 20 HAS_TRACK",
+        "  and 20 more: 18 PARENT_CHANGED, 2 REIDENTIFICATION",
+    ]
+    assert "  nodes: 0 created, 70 changed, 70 deleted" in lines
+    assert "  relationships: 0 created, 0 changed, 70 deleted" in lines
+    assert Counter(
+        line.split()[0]
+        for line in lines
+        if line.startswith(("  a node ", "  ~ ", "  - ", "  ? ", "  ! ", "  property "))
+    ) == {"a": 50, "-": 50, "?": 50, "!": 50, "property": 70}
+    assert lines.count("  refuge-69") == 1, "the last of the unused rules"
+    assert "  and " not in render_plan(plan)
 
 
 def test_a_node_without_a_label_is_printed_by_its_key():
@@ -515,6 +667,7 @@ PLANS_WITH_ONE_VALUE = [
             CreateNode("a", {EVIL}, {}),
             CreateNode("a", {"Refuge"}, {EVIL: 1}),
             DeleteNode(EVIL),
+            DeleteNode("a", {EVIL}),
             SetProps(EVIL, {"a": 1}),
             SetProps("a", {EVIL: 1}),
             SetProps("a", {}, (EVIL,)),
@@ -551,6 +704,15 @@ def test_every_value_is_printed_on_one_line(lists):
     assert SPELLED in text
     assert "\x1b" not in text
     assert len(lines) == 4 + nothing  # the title, a heading, the value and the summary
+
+
+def test_the_short_form_counts_a_label_with_a_line_break_on_one_line():
+    plan = plan_of(*(
+        DeleteNode(f"track-{number:02}", {EVIL})
+        for number in range(51)
+    ))
+
+    assert render_plan(plan, short=True).split("\n")[-2] == f"  and 1 more: 1 {SPELLED}"
 
 
 def test_a_key_that_forges_the_rest_of_a_plan_stays_on_its_line():
