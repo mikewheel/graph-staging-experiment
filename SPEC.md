@@ -687,6 +687,7 @@ A load that stops between two of its transactions leaves the graph between two c
 | A statement finds less than the plan says is there | `ApplyError` without a `code` | Rolled back. `gse load` goes on with a plan from the graph |
 | The connection is lost during a commit | The driver's `IncompleteCommit` | The transaction may be stored. `gse load` reads the ledger and goes on from there. Run `gse apply` again: a plan that was applied is refused |
 | No connection, or a wrong password | The driver's error | Nothing was written |
+| The server closes the connection just as it is asked for the rows of a statement | Nothing: the driver, up to release 6.4.1, can [loop without end](scripts/README.md#driver_looppy) | The transaction is rolled back. End the process and run the command again. Ctrl-C ends `gse`; `apply`, `load` and `clear` need it twice |
 | The graph is at another commit, or another load has not ended | `StalePlanError` | Nothing was written |
 | Another call has taken over this load | `StalePlanError` | The other call finishes it |
 | The graph was loaded under other rules | `RulesDiffer` | Nothing was written |

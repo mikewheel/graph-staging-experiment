@@ -128,6 +128,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_diagrams.py` | The committed diagrams are the ones that `tools/make_diagrams.py` draws |
 | `test_layout_tool.py` | `tools/check_layout.py`, and that the repository follows its rules |
 | `test_package.py` | The version, and the names that a dependent project imports |
+| `test_scripts.py` | `scripts/driver_loop.py` ends, and says whether the installed driver loops |
 | `test_compose_file.py` | The ports of `docker-compose.yml`, and the release of its Neo4j |
 
 ## The demo repository
