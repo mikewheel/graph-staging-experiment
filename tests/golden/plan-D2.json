@@ -1,40 +1,16 @@
 {
+  "graphstage_plan": 2,
+  "from": {"commit": "553b1f8c93201c2557c9424f2372e65233ee6537", "compile_version": 1, "rules": "the id of the rules", "tree": "a55c6c486c94941b3dec5036463cf3e3e49cbecc"},
+  "to": {"commit": "053fc259d06584e48550963201e67ef4a593fc5e", "compile_version": 1, "rules": "the id of the rules", "tree": "0728f6ee2c0cba37b38b509a7196de3a13db8141"},
+  "foreign_relationships": "fail",
+  "ledger": null,
   "errors": [],
-  "from_ref": "678ac644a1a011ae5a00a9648f9afe465ae475bd",
-  "graphstage_plan": 1,
+  "warnings": [],
   "ops": [
-    {
-      "key": "frank",
-      "label": "Employee",
-      "op": "RemoveLabel"
-    },
-    {
-      "key": "frank",
-      "op": "SetProps",
-      "set": {},
-      "unset": [
-        "employee_no"
-      ]
-    }
+    {"op": "SetProps", "key": "frank", "set": {}, "unset": ["employee_no"]},
+    {"op": "RemoveLabel", "key": "frank", "label": "Employee"}
   ],
   "pending": [],
-  "statements": [
-    {
-      "cypher": "MATCH (n:_Staged {_key: $key}) REMOVE n:Employee",
-      "params": {
-        "key": "frank"
-      }
-    },
-    {
-      "cypher": "MATCH (n:_Staged {_key: $key}) SET n += $set",
-      "params": {
-        "key": "frank",
-        "set": {
-          "employee_no": null
-        }
-      }
-    }
-  ],
-  "to_ref": "2e0a50324a18bfe01183e6bc3e5d86af110eba1c",
-  "warnings": []
+  "names": [],
+  "unused": []
 }

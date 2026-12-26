@@ -1,0 +1,20 @@
+{
+  "graphstage_plan": 2,
+  "from": {"commit": "d76ec177763fc45da259035b5bfd5f422dc22c7f", "compile_version": 1, "rules": "the id of the rules", "tree": "5abedec9d9e4c771553e4ce10851e254734346cc"},
+  "to": {"commit": "02fd1f5bedae0f6b5e21e176848dc651d9134455", "compile_version": 1, "rules": "the id of the rules", "tree": "c1505817c6885a3aad80a5b1a93de35621c7d40e"},
+  "foreign_relationships": "fail",
+  "ledger": null,
+  "errors": [],
+  "warnings": [],
+  "ops": [
+    {"op": "CreateEdge", "dst": "bob", "props": {"role": "lead", "since": {"$date": "2026-03-02"}}, "src": "atlas", "type": "HAS_MEMBER"},
+    {"op": "CreateEdge", "dst": "carol", "props": {"role": "engineer", "since": {"$date": "2026-04-13"}}, "src": "atlas", "type": "HAS_MEMBER"}
+  ],
+  "pending": [],
+  "names": [
+    ["relationship type", "HAS_MEMBER", 2],
+    ["relationship property", "role", 2],
+    ["relationship property", "since", 2]
+  ],
+  "unused": []
+}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -439,6 +440,23 @@ def test_the_command_exits_zero_when_nothing_is_found(
 
     assert check_layout.main([str(tmp_path)]) == 0
     assert capsys.readouterr().out == ""
+
+
+def test_without_arguments_the_command_checks_the_tracked_files_that_are_there(
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    for name in ("tidy.py", "deleted.py", "untracked.py"):
+        (tmp_path / name).write_text("x = 1\n")
+
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    subprocess.run(["git", "add", "tidy.py", "deleted.py"], check=True)
+    (tmp_path / "deleted.py").unlink()
+
+    assert check_layout.main([]) == 0
+    assert capsys.readouterr().err == "0 finding(s) in 1 file(s)\n"
 
 
 # --- the repository -----------------------------------------------------------

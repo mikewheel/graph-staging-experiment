@@ -36,7 +36,6 @@ addopts = "-ra --strict-markers"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
-    "diff: what git and pygit2 report for the commits of the demo repository",
     "compiler: the compiler, the plans and the command line",
     "neo4j: needs a reachable Neo4j, which the tests wipe; skipped when none answers",
 ]

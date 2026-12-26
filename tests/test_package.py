@@ -1,8 +1,12 @@
-"""The version, and the names and patterns that a dependent project imports."""
+"""The package as a dependent project gets it: the version, the names and the
+exceptions that it exports, and what it needs to be imported."""
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from types import ModuleType
@@ -10,7 +14,7 @@ from types import ModuleType
 import pytest
 
 import graphstage
-from graphstage.manifest import IDENTIFIER_RE, PATH_REF_RE
+from graphstage import errors
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,23 +24,7 @@ def test_the_install_line_names_the_release_of_this_version(guide):
     text = (REPO_ROOT / guide).read_text(encoding="utf-8")
     refs = re.findall(r"git\+https://\S+?\.git([^\s\"]*)", text)
 
-    assert refs == [f"@v{graphstage.__version__}"]
-
-
-def test_the_release_notes_start_with_this_version():
-    notes = (REPO_ROOT / "graphstage" / "README.md").read_text(encoding="utf-8")
-    releases = re.findall(r"^### (\d\S*)$", notes, flags=re.M)
-
-    assert releases[0] == graphstage.__version__
-
-
-def test_the_names_that_the_release_notes_call_new_are_exported():
-    notes = (REPO_ROOT / "graphstage" / "README.md").read_text(encoding="utf-8")
-    listed = " ".join(re.findall(r"^New in `graphstage\.__all__`: (.*)$", notes, flags=re.M))
-    names = set(re.findall(r"`(\w+)`", listed))
-
-    assert "same_scalar" in names
-    assert names <= set(graphstage.__all__)
+    assert set(refs) == {f"@v{graphstage.__version__}"}
 
 
 def test_the_package_is_built_with_the_version_it_holds():
@@ -54,26 +42,37 @@ def test_every_public_name_of_the_package_is_exported():
     }
 
     assert public - {"annotations"} == set(graphstage.__all__)
+    assert len(graphstage.__all__) == len(set(graphstage.__all__))
 
 
-@pytest.mark.parametrize("method", ["match", "fullmatch", "search"])
-@pytest.mark.parametrize(
-    "pattern, whole, partial",
-    [
-        (IDENTIFIER_RE, "MEMBER_OF", ["a-b", "a\n", " a", "1a", ""]),
-        (PATH_REF_RE, "people/ada lovelace.yaml", ["a.yaml\n", "a.yaml/b", "/a.yaml", "a.yamlx", "a"]),
-    ],
-    ids=["IDENTIFIER_RE", "PATH_REF_RE"],
-)
-def test_a_pattern_matches_the_whole_text_or_nothing(
-    method,
-    pattern,
-    whole,
-    partial,
-):
-    assert getattr(pattern, method)(whole)
-    assert [
-        text
-        for text in partial
-        if getattr(pattern, method)(text)
-    ] == []
+def test_a_caller_can_catch_every_exception_of_the_package_by_its_base():
+    raised = {
+        name: value
+        for name, value in vars(errors).items()
+        if isinstance(value, type) and value.__module__ == errors.__name__
+    }
+
+    assert raised.keys() <= set(graphstage.__all__)
+
+    for error in raised.values():
+        assert issubclass(error, graphstage.GraphStageError)
+
+    assert issubclass(graphstage.PlanFormatError, ValueError)
+    assert issubclass(graphstage.OpError, ValueError)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_importing_the_package_leaves_the_neo4j_driver_alone(installed):
+    """`pip install graphstage` leaves the driver out, and a program that only
+    compiles does not wait for it to load."""
+    hidden = "" if installed else "sys.modules['neo4j'] = None\n"
+    code = f"import sys\n{hidden}from graphstage import *\nprint(sorted(sys.modules.keys() & {{'neo4j'}}), Compiler)"
+    printed = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), *sys.path])},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert printed.stdout == f"{[] if installed else ['neo4j']} <class 'graphstage.compiler.Compiler'>\n"

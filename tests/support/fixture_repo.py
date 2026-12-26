@@ -1,43 +1,32 @@
-"""Builds the demo repository the tests and the tutorial use (SPEC §9).
+"""The demo repository: people, teams and projects, whose history shows one
+behaviour in each commit.
 
-Data and rules
---------------
-YAML files are data, one file per node. Python files under manifests/ are
-rules, committed in the same tree as the data they govern. The manifest
-sources are staged as text and nothing here imports them: the compiler loads
-them from the commit it compiles (commits F1 and F2 depend on that).
+`COMMITS` is that history. Each entry has the label of the commit, its message
+and what it changes in the files of the commit before it, so the list can be
+read from the top like a log with its patches. The letters group the commits:
 
-How the commits are staged
---------------------------
-Each commit is declared as the complete content of its tree: a dict from
-file path to file content. The builder turns each dict into a git tree and
-commits it with explicit parents. Git derives renames and deletes by
-comparing trees, as it does for real data.
+    A   nodes, properties, and a reference to a record that comes later
+    B   a file with another name, and a record with another key
+    C   a field that holds the path of another record
+    D   a second label for some of the records
+    E   the delete of a record that others refer to
+    F   records that are folders, relationships with properties, nesting
+    G   changes of the rules without a change of the data
 
-Two properties the tests rely on:
+A few commits lie on branches of their own. They show what an error looks like,
+or the same data under another rule.
 
-- No working directory is involved. Trees are built in memory with pygit2's
-  TreeBuilder. The checkout at the end is for browsing.
-- Commits are reproducible. Author, email and timestamps are constants, so
-  every build gives the same commit ids on any machine. A test pins this.
-
-Two identity variants
----------------------
-`build_fixture_repo` takes `people_identity`: the field People declares as
-its FieldIdentity ("id" by default), or None, in which case every person is
-keyed by PathIdentity. The two variants stage the same commits and differ in
-one file, manifests/people.py.
-
-`python -m tests.support.fixture_repo` (or `just fixture`) builds the default
-variant at fixtures/people-and-teams.
+The author and the times are fixed, so every build gives the same commit ids.
+A commit that is added at the end of the list leaves the ids of the others.
 """
 
 from __future__ import annotations
 
 import shutil
-import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from textwrap import dedent
 
 import pygit2
 from pygit2 import enums
@@ -50,322 +39,573 @@ EMAIL = "fixtures@graph-staging.local"
 BASE_TIME = 1_767_225_600  # 2026-01-01 00:00:00 UTC; each commit is one minute later
 
 
-# --- the rules: Python manifest classes, staged as text ----------------------
+@dataclass(frozen=True)
+class DemoCommit:
+    """A commit as the change that it makes to the one before it.
+
+    `files` holds the files that it writes, `edits` a text of a file and what
+    replaces it, `moves` the old and the new path of a file or a folder, and
+    `deletes` paths. `after` is the label of the commit before it, where that
+    is another one than the entry above."""
+
+    label: str
+    message: str
+    files: Mapping[str, str] = field(default_factory=dict)
+    edits: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    moves: Mapping[str, str] = field(default_factory=dict)
+    deletes: tuple[str, ...] = ()
+    branch: str = "main"
+    after: str | None = None
 
 
-def people_py(identity: str | None = "id") -> str:
-    """manifests/people.py — the Person rules. Two knobs turn during the story:
-    `identity` is None in the PathIdentity-regime variant (People proposes
-    nothing), and commit F2 switches it from "id" to "email" — a manifest edit
-    that mass re-identifies a whole dataset."""
-    imports = "EdgeRule, FieldIdentity, NodeManifest" if identity else "EdgeRule, NodeManifest"
-    identity_line = f'    identity = FieldIdentity("{identity}")\n' if identity else ""
+# --- the history --------------------------------------------------------------
 
-    return f'''\
-from graphstage import {imports}
-
-
-class People(NodeManifest):
-    label = "Person"
-{identity_line}    edges = [EdgeRule(field="team", type="MEMBER_OF", target="teams", on_missing="defer")]
-
-    def matches(self, ctx):
-        return ctx.path.startswith("people/") or "email" in ctx.data()
-'''
+COMMITS = [
+    DemoCommit(
+        "A0",
+        "the rules for people and teams",
+        files={
+            "manifests/graph.py": '''
+                from graphstage import GraphRules
 
 
-def teams_py(on_delete: str = "cascade") -> str:
-    """manifests/teams.py — the e2-block branch flips the delete policy."""
-    return f'''\
-from graphstage import FieldIdentity, NodeManifest
+                class Graph(GraphRules):
+                    """The rules of the whole graph. All of them keep their defaults."""
+            ''',
+            "manifests/people.py": '''
+                from graphstage import EdgeRule, FieldIdentity, NodeManifest
 
 
-class Teams(NodeManifest):
-    label = "Team"
-    identity = FieldIdentity("id")
-    on_delete = "{on_delete}"
+                class People(NodeManifest):
+                    label = "Person"
+                    identity = FieldIdentity("id")
+                    edges = [EdgeRule("team", "MEMBER_OF", target="teams", on_missing="defer")]
 
-    def matches(self, ctx):
-        return ctx.path.startswith("teams/")
-'''
-
-
-"""
-Stacks with Person (D1): a second label on the same node, and a second
-identity proposal that must agree for the compile to stay silent.
-"""
-EMPLOYEES_PY = '''\
-from graphstage import FieldIdentity, NodeManifest
+                    def matches(self, ctx):
+                        return ctx.path.startswith("people/")
+            ''',
+            "manifests/teams.py": '''
+                from graphstage import FieldIdentity, NodeManifest
 
 
-class Employees(NodeManifest):
-    label = "Employee"
-    identity = FieldIdentity("id")
+                class Teams(NodeManifest):
+                    label = "Team"
+                    identity = FieldIdentity("id")
+                    on_delete = "cascade"
 
-    def matches(self, ctx):
-        return "employee_no" in ctx.data()
-'''
+                    def matches(self, ctx):
+                        return ctx.path.startswith("teams/")
+            ''',
+        },
+    ),
+    DemoCommit(
+        "A1",
+        "add alice and the analytics team",
+        files={
+            "people/alice.yaml": """
+                id: alice
+                name: Alice Nguyen
+                team: analytics
+            """,
+            "teams/analytics.yaml": """
+                id: analytics
+                name: Analytics
+            """,
+        },
+    ),
+    DemoCommit(
+        "A2",
+        "add bob, whose team has no file yet",
+        files={
+            "people/bob.yaml": """
+                id: bob
+                name: Bob Okafor
+                team: mna
+            """,
+        },
+    ),
+    DemoCommit(
+        "A3",
+        "add the team of bob",
+        files={
+            "teams/mna.yaml": """
+                id: mna
+                name: Mergers & Acquisitions
+            """,
+        },
+    ),
+    DemoCommit(
+        "A4",
+        "change the name of alice",
+        edits={"people/alice.yaml": ("name: Alice Nguyen", "name: Alicia Nguyen")},
+    ),
+    DemoCommit(
+        "B1",
+        "rename bob.yaml to robert.yaml",
+        moves={"people/bob.yaml": "people/robert.yaml"},
+    ),
+    DemoCommit(
+        "B2",
+        "change the id of alice to alicia",
+        edits={"people/alice.yaml": ("id: alice", "id: alicia")},
+    ),
+    DemoCommit(
+        "C1",
+        "add carol, whose mentor is the path of alice.yaml",
+        files={
+            "people/carol.yaml": """
+                id: carol
+                name: Carol Ibarra
+                mentor: people/alice.yaml
+            """,
+        },
+    ),
+    DemoCommit(
+        "C2",
+        "add dave, whose buddy is a path without a file",
+        files={
+            "people/dave.yaml": """
+                id: dave
+                name: Dave Patel
+                agency: Initech Staffing
+                buddy: people/erin.yaml
+            """,
+        },
+    ),
+    DemoCommit(
+        "C3",
+        "add the buddy of dave",
+        files={
+            "people/erin.yaml": """
+                id: erin
+                name: Erin Kowalski
+                agency: Vandelay Staffing
+            """,
+        },
+    ),
+    DemoCommit(
+        "C4",
+        "change the mentor of carol",
+        edits={"people/carol.yaml": ("mentor: people/alice.yaml", "mentor: people/robert.yaml")},
+    ),
+    DemoCommit(
+        "D1",
+        "add frank and heidi, and a label for employees",
+        files={
+            "manifests/employees.py": '''
+                from graphstage import NodeManifest
 
-# Arrives only in commit F1: a schema change with zero data files touched.
-CONTRACTORS_PY = '''\
-from graphstage import NodeManifest
+
+                class Employees(NodeManifest):
+                    label = "Employee"
+
+                    def matches(self, ctx):
+                        return ctx.path.startswith("people/") and "employee_no" in ctx.data()
+            ''',
+            "people/frank.yaml": """
+                id: frank
+                name: Frank Morrow
+                employee_no: 7401
+            """,
+            "people/heidi.yaml": """
+                id: heidi
+                name: Heidi Lindqvist
+                employee_no: 7402
+            """,
+        },
+    ),
+    DemoCommit(
+        "D2",
+        "remove the employee number of frank",
+        edits={"people/frank.yaml": ("employee_no: 7401\n", "")},
+    ),
+    DemoCommit(
+        "E1",
+        "delete the analytics team",
+        deletes=("teams/analytics.yaml",),
+    ),
+    DemoCommit(
+        "E2",
+        "alice joins the team of bob",
+        edits={"people/alice.yaml": ("team: analytics", "team: mna")},
+    ),
+    DemoCommit(
+        "F1",
+        "add the project atlas, which is a folder",
+        files={
+            "manifests/projects.py": '''
+                from graphstage import FieldIdentity, Folder, NodeManifest, Part
 
 
-class Contractors(NodeManifest):
-    label = "Contractor"
-
-    def matches(self, ctx):
-        return "agency" in ctx.data()
-'''
-
-
-def identity_probe_py(identity_field: str) -> str:
-    """manifests/identity_probe.py — exists only on the b3-* branches. It
-    matches any file with a `probe` field and proposes its own identity. With
-    "email" it disagrees with People's FieldIdentity("id") and the compile
-    must fail (unanimity rule); with "id" both proposals agree and the same
-    tree compiles clean."""
-    return f'''\
-from graphstage import FieldIdentity, NodeManifest
-
-
-class IdentityProbe(NodeManifest):
-    label = "Probe"
-    identity = FieldIdentity("{identity_field}")
-
-    def matches(self, ctx):
-        return "probe" in ctx.data()
-'''
+                class Projects(NodeManifest):
+                    label = "Project"
+                    identity = FieldIdentity("id")
+                    layout = Folder("project.yaml", Part("budget.yaml", optional=True))
+            ''',
+            "projects/atlas/project.yaml": """
+                id: atlas
+                name: Atlas
+                starts: 2026-03-02
+            """,
+            "projects/atlas/budget.yaml": """
+                budget_eur: 120000
+                approved: 2026-02-10
+            """,
+        },
+    ),
+    DemoCommit(
+        "F2",
+        "list the members of atlas",
+        files={
+            "manifests/projects.py": '''
+                from graphstage import EdgeRule, FieldIdentity, Folder, NodeManifest, Part
 
 
-# --- the data: one YAML file per node ----------------------------------------
+                class Projects(NodeManifest):
+                    label = "Project"
+                    identity = FieldIdentity("id")
+                    layout = Folder("project.yaml", Part("budget.yaml", optional=True))
+                    edges = [
+                        EdgeRule(
+                            "members",
+                            "HAS_MEMBER",
+                            target="people",
+                            key_from="person",
+                            props_from=("role", "since"),
+                        ),
+                    ]
+            ''',
+            "projects/atlas/project.yaml": """
+                id: atlas
+                name: Atlas
+                starts: 2026-03-02
+                members:
+                  - person: bob
+                    role: lead
+                    since: 2026-03-02
+                  - person: carol
+                    role: engineer
+                    since: 2026-04-13
+            """,
+        },
+    ),
+    DemoCommit(
+        "F3",
+        "add two milestones in the folder of atlas",
+        files={
+            "manifests/milestones.py": '''
+                from graphstage import FieldIdentity, NodeManifest
 
-"""
-Versions are spelled out so that each commit changes one thing. Every person
-carries an email: People's predicate uses it, and commit F2, where identity
-switches to the email field, needs it on every node.
-"""
 
-ALICE_V1 = "id: alice\nname: Alice Nguyen\nemail: alice@acme.example\nteam: analytics\n"
-ALICE_V2 = "id: alice\nname: Alicia Nguyen\nemail: alice@acme.example\nteam: analytics\n"  # A4: name only
-ALICE_V3 = "id: alicia\nname: Alicia Nguyen\nemail: alice@acme.example\nteam: analytics\n"  # B2: id only — the trap
-BOB_V1 = "id: bob\nname: Bob Okafor\nemail: bob@acme.example\nteam: mna\n"
-# B1 stages BOB_V1 bytes unchanged at people/robert.yaml: a pure file rename.
-CAROL_V1 = "id: carol\nname: Carol Ibarra\nemail: carol@acme.example\nmentor: people/alice.yaml\n"
-CAROL_V2 = "id: carol\nname: Carol Ibarra\nemail: carol@acme.example\nmentor: people/robert.yaml\n"  # C4
-DAVE_V1 = "id: dave\nname: Dave Patel\nemail: dave@acme.example\nagency: Initech Staffing\nbuddy: people/erin.yaml\n"
-ERIN_V1 = "id: erin\nname: Erin Kowalski\nemail: erin@acme.example\nagency: Vandelay Staffing\n"
-FRANK_V1 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\nemployee_no: 7401\n"
-FRANK_V2 = "id: frank\nname: Frank Morrow\nemail: frank@acme.example\n"  # D2: employee_no removed
-GRACE_V1 = "id: grace\nname: Grace Unruh\nemail: grace@acme.example\nprobe: unanimity\n"  # b3-* only
+                class Milestones(NodeManifest):
+                    label = "Milestone"
+                    identity = FieldIdentity("id")
 
-"""
-b4 only: a second file claiming robert.yaml's id. Under FieldIdentity both
-files resolve to the key 'bob', which a keyed dict would merge silently, so
-the compile fails with DUPLICATE_KEY (SPEC §1). Under PathIdentity paths
-are unique within a tree and the same tree compiles clean.
-"""
-IVAN_V1 = "id: bob\nname: Ivan Petrov\nemail: ivan@acme.example\n"
-ANALYTICS = "id: analytics\nname: Analytics\n"
-MNA = "id: mna\nname: Mergers & Acquisitions\n"
+                    def matches(self, ctx):
+                        return "/milestones/" in ctx.path
+            ''',
+            "projects/atlas/milestones/beta.yaml": """
+                id: atlas-beta
+                name: Public beta
+                due: 2026-06-30
+            """,
+            "projects/atlas/milestones/launch.yaml": """
+                id: atlas-launch
+                name: Launch
+                due: 2026-10-01
+            """,
+        },
+    ),
+    DemoCommit(
+        "F4",
+        "name the relationship between a project and a milestone",
+        files={
+            "manifests/milestones.py": '''
+                from graphstage import FieldIdentity, NodeManifest, ParentEdge
 
 
-def _without(files: dict[str, str], *paths: str) -> dict[str, str]:
-    out = dict(files)
+                class Milestones(NodeManifest):
+                    label = "Milestone"
+                    identity = FieldIdentity("id")
+                    parent_edges = [ParentEdge("HAS_MILESTONE", parent="projects", start="parent")]
 
-    for path in paths:
-        del out[path]
+                    def matches(self, ctx):
+                        return "/milestones/" in ctx.path
+            ''',
+        },
+    ),
+    DemoCommit(
+        "F5",
+        "add links that name their own type",
+        files={
+            "manifests/projects.py": '''
+                from graphstage import EdgeRule, FieldIdentity, Folder, NodeManifest, Part
 
-    return out
+
+                class Projects(NodeManifest):
+                    label = "Project"
+                    identity = FieldIdentity("id")
+                    layout = Folder("project.yaml", Part("budget.yaml", optional=True))
+                    edges = [
+                        EdgeRule(
+                            "members",
+                            "HAS_MEMBER",
+                            target="people",
+                            key_from="person",
+                            props_from=("role", "since"),
+                        ),
+                        EdgeRule("links", type_from="type", key_from="to", props_from=("share",)),
+                    ]
+            ''',
+            "projects/atlas/project.yaml": """
+                id: atlas
+                name: Atlas
+                starts: 2026-03-02
+                members:
+                  - person: bob
+                    role: lead
+                    since: 2026-03-02
+                  - person: carol
+                    role: engineer
+                    since: 2026-04-13
+                links:
+                  - type: SPONSORED_BY
+                    to: mna
+                    share: 0.5
+                  - type: REVIEWED_BY
+                    to: heidi
+            """,
+        },
+    ),
+    DemoCommit(
+        "F6",
+        "move the folder of atlas",
+        moves={"projects/atlas": "projects/2026/atlas"},
+    ),
+    DemoCommit(
+        "F7",
+        "add the project borealis, with a slip in the name of its file",
+        files={
+            "projects/2026/borealis/projct.yaml": """
+                id: borealis
+                name: Borealis
+                starts: 2026-09-01
+            """,
+        },
+    ),
+    DemoCommit(
+        "F8",
+        "correct the name of the file",
+        moves={"projects/2026/borealis/projct.yaml": "projects/2026/borealis/project.yaml"},
+    ),
+    DemoCommit(
+        "G1",
+        "add a label for people who come from an agency",
+        files={
+            "manifests/contractors.py": '''
+                from graphstage import NodeManifest
+
+
+                class Contractors(NodeManifest):
+                    label = "Contractor"
+
+                    def matches(self, ctx):
+                        return ctx.path.startswith("people/") and "agency" in ctx.data()
+            ''',
+        },
+    ),
+    DemoCommit(
+        "G2",
+        "take the name of a milestone as its key",
+        edits={"manifests/milestones.py": ('FieldIdentity("id")', 'FieldIdentity("name")')},
+    ),
+    DemoCommit(
+        "B3-CONFLICT",
+        "two manifests give grace different keys",
+        branch="b3-conflict",
+        after="B2",
+        files={
+            "manifests/speakers.py": '''
+                from graphstage import FieldIdentity, NodeManifest
+
+
+                class Speakers(NodeManifest):
+                    label = "Speaker"
+                    identity = FieldIdentity("badge")
+
+                    def matches(self, ctx):
+                        return ctx.path.startswith("people/") and "badge" in ctx.data()
+            ''',
+            "people/grace.yaml": """
+                id: grace
+                name: Grace Unruh
+                badge: S-114
+            """,
+        },
+    ),
+    DemoCommit(
+        "B3-AGREE",
+        "two manifests give grace the same key",
+        branch="b3-agree",
+        after="B2",
+        files={
+            "manifests/speakers.py": '''
+                from graphstage import FieldIdentity, NodeManifest
+
+
+                class Speakers(NodeManifest):
+                    label = "Speaker"
+                    identity = FieldIdentity("id")
+
+                    def matches(self, ctx):
+                        return ctx.path.startswith("people/") and "badge" in ctx.data()
+            ''',
+            "people/grace.yaml": """
+                id: grace
+                name: Grace Unruh
+                badge: S-114
+            """,
+        },
+    ),
+    DemoCommit(
+        "B4-DUP",
+        "add ivan with the id of bob",
+        branch="b4-duplicate-key",
+        after="B2",
+        files={
+            "people/ivan.yaml": """
+                id: bob
+                name: Ivan Petrov
+            """,
+        },
+    ),
+    DemoCommit(
+        "E1-BLOCK-1",
+        "refuse the delete of a team that others refer to",
+        branch="e1-block",
+        after="D2",
+        edits={"manifests/teams.py": ('on_delete = "cascade"', 'on_delete = "block"')},
+    ),
+    DemoCommit(
+        "E1-BLOCK-2",
+        "delete the analytics team",
+        branch="e1-block",
+        deletes=("teams/analytics.yaml",),
+    ),
+]
+
+MAIN_LABELS = [
+    commit.label
+    for commit in COMMITS
+    if commit.branch == "main"
+]
+
+# The label of the commit before each one, and None for the first.
+PARENT: dict[str, str | None] = {
+    commit.label: commit.after or (above.label if above else None)
+    for above, commit in zip([None, *COMMITS], COMMITS)
+}
+
+
+def files_of(label: str) -> dict[str, str]:
+    """Every file of a commit, by its path."""
+    commit = next(
+        commit
+        for commit in COMMITS
+        if commit.label == label
+    )
+    files = files_of(PARENT[label]) if PARENT[label] else {}
+
+    for old, new in commit.moves.items():
+        files = {
+            new + path.removeprefix(old) if _is_in(path, old) else path: text
+            for path, text in files.items()
+        }
+
+    for path, (old, new) in commit.edits.items():
+        assert files[path].count(old) == 1, f"{label}: {path} has to hold {old!r} once"
+        files[path] = files[path].replace(old, new)
+
+    for path in commit.deletes:
+        del files[path]
+
+    return files | {
+        path: dedent(text).lstrip("\n")
+        for path, text in commit.files.items()
+    }
+
+
+def _is_in(path: str, moved: str) -> bool:
+    return path == moved or path.startswith(f"{moved}/")
+
+
+# --- the repository -----------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class CommitSpec:
-    label: str  # how tests refer to this commit
-    branch: str  # ref the commit lands on
-    parent: str | None  # label of the parent commit
-    message: str
-    files: dict[str, str] = field(repr=False)
-
-
-def specs(people_identity: str | None = "id") -> list[CommitSpec]:
-    """The whole commit plan as complete tree snapshots, one per commit.
-
-    `people_identity` parametrizes the identity regime (see module docstring);
-    everything else is identical between the two variants.
-    """
-    manifests = {
-        "manifests/people.py": people_py(people_identity),
-        "manifests/teams.py": teams_py(),
-        "manifests/employees.py": EMPLOYEES_PY,
-    }
-
-    """
-    Phase A — adds, stitching, deferral. Git cannot stage an empty folder, so
-    at A0 the people/ and teams/ folders do not exist.
-    """
-    s_a0 = dict(manifests)
-    s_a1 = s_a0 | {"people/alice.yaml": ALICE_V1, "teams/analytics.yaml": ANALYTICS}
-    s_a2 = s_a1 | {"people/bob.yaml": BOB_V1}
-    s_a3 = s_a2 | {"teams/mna.yaml": MNA}
-    s_a4 = s_a3 | {"people/alice.yaml": ALICE_V2}
-
-    # Phase B — identity regimes.
-    s_b1 = _without(s_a4, "people/bob.yaml") | {"people/robert.yaml": BOB_V1}
-    s_b2 = s_b1 | {"people/alice.yaml": ALICE_V3}
-    s_b3_conflict = s_b2 | {
-        "manifests/identity_probe.py": identity_probe_py("email"),
-        "people/grace.yaml": GRACE_V1,
-    }
-    s_b3_agree = s_b2 | {
-        "manifests/identity_probe.py": identity_probe_py("id"),
-        "people/grace.yaml": GRACE_V1,
-    }
-    s_b4 = s_b2 | {"people/ivan.yaml": IVAN_V1}
-
-    # Phase C — auto-hydrated edges.
-    s_c1 = s_b2 | {"people/carol.yaml": CAROL_V1}
-    s_c2 = s_c1 | {"people/dave.yaml": DAVE_V1}
-    s_c3 = s_c2 | {"people/erin.yaml": ERIN_V1}
-    s_c4 = s_c3 | {"people/carol.yaml": CAROL_V2}
-
-    # Phase D — labels are derived, not sticky.
-    s_d1 = s_c4 | {"people/frank.yaml": FRANK_V1}
-    s_d2 = s_d1 | {"people/frank.yaml": FRANK_V2}
-
-    # Phase E — deletes and policy.
-    s_e1 = _without(s_d2, "teams/analytics.yaml")
-    s_e2_1 = s_d2 | {"manifests/teams.py": teams_py(on_delete="block")}
-    s_e2_2 = _without(s_e2_1, "teams/analytics.yaml")
-
-    """
-    Phase F — manifest evolution. dave and erin already carry `agency`
-    fields, so F1 adds two :Contractor labels without touching data.
-    """
-    s_f1 = s_e1 | {"manifests/contractors.py": CONTRACTORS_PY}
-    s_f2 = s_f1 | {"manifests/people.py": people_py("email")}
-
-    return [
-        CommitSpec("A0", "main", None, "A0: manifests only — empty graph", s_a0),
-        CommitSpec("A1", "main", "A0", "A1: add alice and analytics — two nodes, one declared edge", s_a1),
-        CommitSpec("A2", "main", "A1", "A2: add bob, whose team mna does not exist yet", s_a2),
-        CommitSpec("A3", "main", "A2", "A3: add teams/mna.yaml — the pending edge can now land", s_a3),
-        CommitSpec("A4", "main", "A3", "A4: change alice's name — a property update, nothing else", s_a4),
-        CommitSpec("B1", "main", "A4", "B1: rename bob.yaml to robert.yaml, same id inside", s_b1),
-        CommitSpec("B2", "main", "B1", "B2: alice's id becomes alicia in place — the identity trap", s_b2),
-        CommitSpec("C1", "main", "B2", "C1: carol's mentor names people/alice.yaml — an auto-edge", s_c1),
-        CommitSpec("C2", "main", "C1", "C2: dave's buddy names a file that does not exist", s_c2),
-        CommitSpec("C3", "main", "C2", "C3: add erin — dave's auto-edge can now land", s_c3),
-        CommitSpec("C4", "main", "C3", "C4: carol's mentor moves to people/robert.yaml — edge churn", s_c4),
-        CommitSpec("D1", "main", "C4", "D1: frank has email and employee_no — labels stack", s_d1),
-        CommitSpec("D2", "main", "D1", "D2: frank loses employee_no — a label comes off", s_d2),
-        CommitSpec("E1", "main", "D2", "E1: delete teams/analytics.yaml — cascade", s_e1),
-        CommitSpec("F1", "main", "E1", "F1: add manifests/contractors.py — schema change, zero data files", s_f1),
-        CommitSpec("F2", "main", "F1", "F2: people.py switches identity to email — mass re-identification", s_f2),
-        CommitSpec("B3-CONFLICT", "b3-conflict", "B2", "b3-conflict: grace matches two manifests that disagree on identity", s_b3_conflict),
-        CommitSpec("B3-AGREE", "b3-agree", "B2", "b3-agree: grace matches two manifests that agree on identity", s_b3_agree),
-        CommitSpec("E2-BLOCK-1", "e2-block", "D2", "e2-block 1/2: switch teams to on_delete: block", s_e2_1),
-        CommitSpec("E2-BLOCK-2", "e2-block", "E2-BLOCK-1", "e2-block 2/2: delete analytics — compile must refuse", s_e2_2),
-        # Appended last so every earlier commit keeps its timestamp (and SHA).
-        CommitSpec("B4-DUP", "b4-duplicate-key", "B2", "b4: ivan claims id bob — two files, one key under FieldIdentity", s_b4),
-    ]
-
-
-# The default-regime plan, for anything that wants it without building a repo.
-SPECS: list[CommitSpec] = specs()
-
-MAIN_LABELS = ["A0", "A1", "A2", "A3", "A4", "B1", "B2", "C1", "C2", "C3", "C4", "D1", "D2", "E1", "F1", "F2"]
-BRANCH_LABELS = [
-    s.label
-    for s in SPECS
-    if s.label not in MAIN_LABELS
-]
-
-
-@dataclass
 class FixtureRepo:
+    """The demo repository on disk, with the id of each commit by its label."""
+
     path: Path
     repo: pygit2.Repository
     commits: dict[str, pygit2.Oid]
 
-    def commit(self, label: str) -> pygit2.Commit:
-        return self.repo[self.commits[label]]
-
-    def diff_for(self, label: str, find_renames: bool = False) -> pygit2.Diff:
-        """The diff that *created* this commit: parent tree vs. commit tree.
-
-        A first commit has no parent, so we diff its tree against the empty
-        tree — swapped, or git would report every file as deleted.
-        """
-        commit = self.commit(label)
-
-        if commit.parents:
-            diff = self.repo.diff(commit.parents[0].tree, commit.tree)
-        else:
-            diff = commit.tree.diff_to_tree(swap=True)
-
-        if find_renames:
-            diff.find_similar()  # pairs delete+add into a rename, when similar enough
-
-        return diff
-
-    def deltas(
-        self,
-        label: str,
-        find_renames: bool = False,
-    ) -> list[pygit2.DiffDelta]:
-        return list(self.diff_for(label, find_renames).deltas)
-
     def file_at(self, label: str, path: str) -> str | None:
-        """The content of one file as of one commit, or None if absent."""
-        tree = self.commit(label).tree
+        """The content of a file as of a commit, or None when it has none."""
+        tree = self.repo[self.commits[label]].tree
 
-        if path not in tree:
-            return None
+        return self.repo[tree[path].id].data.decode() if path in tree else None
 
-        return self.repo[tree[path].id].data.decode()
 
-    def tree_files(self, label: str) -> dict[str, str]:
-        """Every blob in the commit's tree, as {path: blob id}. The full
-        inventory of one state — what a wipe-and-rebuild oracle starts from."""
-        out: dict[str, str] = {}
+def build_fixture_repo(dest: Path | str = DEFAULT_DEST) -> FixtureRepo:
+    """Build the demo repository at `dest`, in the place of what is there."""
+    dest = Path(dest)
 
-        def walk(tree: pygit2.Tree, prefix: str) -> None:
-            for entry in tree:
-                path = f"{prefix}{entry.name}"
+    if dest.exists():
+        shutil.rmtree(dest)
 
-                if entry.type_str == "tree":
-                    walk(self.repo[entry.id], f"{path}/")
-                else:
-                    out[path] = str(entry.id)
+    repo = pygit2.init_repository(dest, initial_head="main")
+    ids: dict[str, pygit2.Oid] = {}
 
-        walk(self.commit(label).tree, "")
+    for number, commit in enumerate(COMMITS):
+        parent = PARENT[commit.label]
+        signature = pygit2.Signature(AUTHOR, EMAIL, BASE_TIME + 60 * number, 0)
+        ids[commit.label] = repo.create_commit(
+            None,
+            signature,
+            signature,
+            f"{commit.label}: {commit.message}",
+            _tree_from_snapshot(repo, files_of(commit.label)),
+            [ids[parent]] if parent else [],
+        )
+        repo.references.create(f"refs/heads/{commit.branch}", ids[commit.label], force=True)
 
-        return out
+    repo.set_head("refs/heads/main")
+    repo.checkout_head(strategy=enums.CheckoutStrategy.FORCE | enums.CheckoutStrategy.RECREATE_MISSING)
+
+    return FixtureRepo(path=dest, repo=repo, commits=ids)
 
 
 def _tree_from_snapshot(
     repo: pygit2.Repository,
-    files: dict[str, str],
+    files: Mapping[str, str | bytes],
 ) -> pygit2.Oid:
-    """A git tree (with subtrees) from a {path: content} dict."""
+    """A git tree that holds these files, each given by its path."""
     root: dict = {}
 
     for path, text in files.items():
-        parts = path.split("/")
+        *folders, name = path.split("/")
         node = root
 
-        for part in parts[:-1]:
-            node = node.setdefault(part, {})
+        for folder in folders:
+            node = node.setdefault(folder, {})
 
-        node[parts[-1]] = repo.create_blob(text if isinstance(text, bytes) else text.encode())
+        node[name] = repo.create_blob(text if isinstance(text, bytes) else text.encode())
 
     def write(node: dict) -> pygit2.Oid:
         builder = repo.TreeBuilder()
 
-        for name in sorted(node):
-            value = node[name]
-
+        for name, value in node.items():
             if isinstance(value, dict):
                 builder.insert(name, write(value), enums.FileMode.TREE)
             else:
@@ -374,53 +614,3 @@ def _tree_from_snapshot(
         return builder.write()
 
     return write(root)
-
-
-def build_fixture_repo(
-    dest: Path | str = DEFAULT_DEST,
-    people_identity: str | None = "id",
-) -> FixtureRepo:
-    """Build the whole fixture repo at `dest`, wiping whatever was there.
-
-    Safe to call any time: the destination only ever holds generated data.
-    `people_identity` selects the identity regime (see module docstring).
-    """
-    dest = Path(dest)
-
-    if dest.exists():
-        shutil.rmtree(dest)
-
-    repo = pygit2.init_repository(dest, initial_head="main")
-
-    commits: dict[str, pygit2.Oid] = {}
-
-    for index, spec in enumerate(specs(people_identity)):
-        signature = pygit2.Signature(AUTHOR, EMAIL, BASE_TIME + 60 * index, 0)
-        tree = _tree_from_snapshot(repo, spec.files)
-        parents = [commits[spec.parent]] if spec.parent else []
-        oid = repo.create_commit(None, signature, signature, spec.message, tree, parents)
-        repo.references.create(f"refs/heads/{spec.branch}", oid, force=True)
-        commits[spec.label] = oid
-
-    repo.set_head("refs/heads/main")
-    repo.checkout_head(strategy=enums.CheckoutStrategy.FORCE | enums.CheckoutStrategy.RECREATE_MISSING)
-
-    return FixtureRepo(path=dest, repo=repo, commits=commits)
-
-
-def main(argv: list[str]) -> None:
-    dest = Path(argv[1]) if len(argv) > 1 else DEFAULT_DEST
-    fx = build_fixture_repo(dest)
-    print(f"Fixture repo built at {fx.path}\n")
-
-    for spec in SPECS:
-        short = str(fx.commits[spec.label])[:7]
-        print(f"  {short}  {spec.branch:<12} {spec.message}")
-
-    print("\nBrowse it:")
-    print(f"  cd {dest}")
-    print("  git log --oneline --graph --all")
-
-
-if __name__ == "__main__":
-    main(sys.argv)

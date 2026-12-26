@@ -137,6 +137,17 @@ def test_the_lists_of_a_plan_do_not_depend_on_the_order_in_which_they_are_given(
     assert FULL.ops == OPS
 
 
+def test_a_plan_takes_each_of_its_lists_from_an_iterator():
+    """A generator can be read once, and a plan goes over its ops several
+    times."""
+    lists = {
+        name: iter(getattr(FULL, name))
+        for name in ("ops", "pending", "warnings", "names", "unused")
+    }
+
+    assert Plan(FROM, TO, "fail", **lists) == FULL
+
+
 def test_ops_that_cannot_be_one_plan_make_none():
     with pytest.raises(OpError, match="^one plan cannot hold CreateNode and DeleteNode for the key 'k'$"):
         plan_of(DeleteNode("k"), CreateNode("k", {"Refuge"}, {}))
@@ -177,6 +188,12 @@ def test_a_side_holds_full_ids(side, problem):
         Side(*side)
 
     assert str(refused.value) == problem
+
+
+def test_a_side_can_come_from_a_repository_with_sha256_ids():
+    plan = plan_of(source=Side("0" * 64, "a" * 64, None, 1), target=Side("1" * 64, "b" * 64, None, 1))
+
+    assert read_plan(write_plan(plan)) == plan
 
 
 # --- the plan file ------------------------------------------------------------
@@ -370,7 +387,7 @@ def test_a_printed_plan():
         "  property miles: 1 node(s)",
         "Unused:",
         "  ignore pattern lookups/**",
-        "Pending obligations (visible, not applied):",
+        "Pending references (each waits for a record):",
         "  ? (refuge-quillbrook)-[MANAGED_BY]->(agency-x)  [no source has the key agency-x]",
         "Warnings:",
         "  ! UNCLAIMED_FILE drafts/: no manifest claims a.yaml",
@@ -382,10 +399,19 @@ def test_a_node_without_a_label_is_printed_by_its_key():
     assert describe_op(CreateNode("refuge-quillbrook", (), {"miles": 2})) == "+ (refuge-quillbrook) props: miles"
 
 
+def test_a_plan_without_a_change_says_so():
+    assert render_plan(plan_of(warnings=[CompileWarning("UNCLAIMED_FILE", "drafts", "a.yaml")])).splitlines() == [
+        "Plan: 0000000 -> 1111111",
+        "  (no state changes)",
+        "Warnings:",
+        "  ! UNCLAIMED_FILE drafts: a.yaml",
+        "Summary: 0 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)",
+    ]
+
+
 def test_the_errors_of_the_from_side_stand_under_a_heading_of_their_own():
     assert render_plan(REFUSED).splitlines() == [
         "Plan: 0000000 -> 1111111",
-        "  (no state changes)",
         "Errors of the from side (plan is UNAPPLIABLE):",
         "  x DANGLING_REF refuges/q: no source",
         "      rule: manifests/r.py:3",
@@ -438,7 +464,7 @@ def test_a_mistake_found_several_times_is_one_entry_with_its_first_places():
     found = [
         render_plan(
             plan_of(errors=[CompileError("RULE_ERROR", "refuges/a", "name is missing", count=count, places=given)])
-        ).splitlines()[3:-1]
+        ).splitlines()[2:-1]
         for count, given in [(40, places), (2, places[:2]), (2, places), (7, [])]
     ]
     first = "  x RULE_ERROR refuges/a: name is missing"
@@ -506,7 +532,7 @@ PLANS_WITH_ONE_VALUE = [
 def test_every_value_is_printed_on_one_line(lists):
     text = render_plan(Plan(FROM, TO, "fail", **lists))
     lines = text.split("\n")
-    nothing = 0 if "ops" in lists else 1  # the line that says so
+    nothing = 0 if lists.keys() & {"ops", "errors"} else 1  # the line that says so
 
     assert SPELLED in text
     assert "\x1b" not in text
@@ -528,7 +554,7 @@ def test_a_message_of_several_lines_is_indented_under_its_entry():
     error = CompileError("PARSE_ERROR", "a.yaml", "line 3\x1b[2J: a tab\rline 5\x07: a tab\nSummary: forged")
     lines = render_plan(plan_of(errors=[error])).split("\n")
 
-    assert lines[3:-1] == [
+    assert lines[2:-1] == [
         "  x PARSE_ERROR a.yaml: line 3\\x1b[2J: a tab",
         "      line 5\\x07: a tab",
         "      Summary: forged",

@@ -15,18 +15,6 @@ def fixture_repo(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
-def path_identity_repo(tmp_path_factory):
-    """The demo repository with a `manifests/people.py` that names no identity,
-    so that the key of a person is the path of the file."""
-    from tests.support.fixture_repo import build_fixture_repo
-
-    return build_fixture_repo(
-        tmp_path_factory.mktemp("fixture-path-identity") / "people-and-teams",
-        people_identity=None,
-    )
-
-
-@pytest.fixture(scope="session")
 def neo4j_driver():
     """A driver for the database that the tests may wipe, or a skip."""
     pytest.importorskip("neo4j")

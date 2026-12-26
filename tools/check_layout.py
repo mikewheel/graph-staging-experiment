@@ -922,7 +922,8 @@ SUFFIXES = (".py", ".ipynb")
 
 def source_files(arguments: list[str]) -> list[Path]:
     """The files to check: the arguments, with folders searched, or every
-    tracked Python file and notebook when there are none."""
+    tracked Python file and notebook when there are none. A tracked file that
+    was deleted is left out."""
     if not arguments:
         listed = subprocess.run(
             ["git", "ls-files", *(f"*{suffix}" for suffix in SUFFIXES)],
@@ -934,6 +935,7 @@ def source_files(arguments: list[str]) -> list[Path]:
         return [
             Path(name)
             for name in listed.stdout.splitlines()
+            if Path(name).is_file()
         ]
 
     files: list[Path] = []

@@ -1,0 +1,15 @@
+{
+  "graphstage_plan": 2,
+  "from": {"commit": "e93aab4251a3098d04e632cf6e702ff4a13be24b", "compile_version": 1, "rules": "the id of the rules", "tree": "7b5a06d05217d99e0663f2cb38a141c7f3a54ab5"},
+  "to": {"commit": "1dde8ce31b91bf875c7770d89150fc94b65113c0", "compile_version": 1, "rules": "the id of the rules", "tree": "e6bb1a47827dfc753a23989da5f2c37b1e44e529"},
+  "foreign_relationships": "fail",
+  "ledger": null,
+  "errors": [
+    {"op": "CompileError", "code": "REIDENTIFICATION_UNSUPPORTED", "count": 2, "detail": "the manifests give this record the key Public beta in place of atlas-beta, and its files did not change. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again", "file": "projects/2026/atlas/milestones/beta.yaml", "key": "Public beta", "place": "", "places": [["projects/2026/atlas/milestones/beta.yaml", ""], ["projects/2026/atlas/milestones/launch.yaml", ""]], "rule": "milestones.Milestones", "side": null, "subject": "projects/2026/atlas/milestones/beta.yaml"}
+  ],
+  "warnings": [],
+  "ops": [],
+  "pending": [],
+  "names": [],
+  "unused": []
+}
