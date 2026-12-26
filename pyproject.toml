@@ -17,6 +17,8 @@ dependencies = [
 # The Neo4j driver, which `gse apply` and the database tests need.
 # `gse plan` runs without it.
 apply = ["neo4j>=5.28"]
+# The test runner. The database tests need `apply` as well.
+test = ["pytest>=8.4"]
 # The Sphinx docs site (docs/README.md).
 docs = ["sphinx>=8", "furo>=2024.8", "myst-parser>=4"]
 

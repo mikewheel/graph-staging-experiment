@@ -1,0 +1,79 @@
+# Run the tests on each pull request and on each push to main.
+#
+# The database job wipes its database, which is a container that lives as long
+# as the job. GRAPHSTAGE_NEEDS_NEO4J makes a test that cannot reach it fail,
+# where it is skipped on a computer without a database.
+
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[apply,test]"
+      - run: pytest
+
+  database:
+    name: Neo4j ${{ matrix.neo4j }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        neo4j: ["5"]
+    services:
+      neo4j:
+        image: neo4j:${{ matrix.neo4j }}
+        env:
+          NEO4J_AUTH: neo4j/graphstage
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p graphstage 'RETURN 1'"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 30
+    env:
+      LOCAL_NEO4J_URI: bolt://127.0.0.1:7687
+      LOCAL_NEO4J_USER: neo4j
+      LOCAL_NEO4J_PASSWORD: graphstage
+      GRAPHSTAGE_NEEDS_NEO4J: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install -e ".[apply,test]"
+      - run: pytest -m neo4j
+
+  docs:
+    name: Docs and layout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[docs]"
+      - run: sphinx-build -W --keep-going -b html -c docs . docs/_build/html
+      - run: python tools/check_layout.py
