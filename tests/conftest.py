@@ -2,30 +2,24 @@ from __future__ import annotations
 
 import pytest
 
-from tests.support.fixture_repo import FixtureRepo, build_fixture_repo
-from tests.support.neo4j_env import driver_to_wipe
+from tests.support import database
 
 
 @pytest.fixture(scope="session")
-def fixture_repo(tmp_path_factory) -> FixtureRepo:
-    """The fixture repo in the default identity regime — People proposes
-    FieldIdentity("id") — built fresh in a temp dir for this test session.
+def fixture_repo(tmp_path_factory):
+    """The demo repository, built in a temporary folder. The commits have the
+    same ids on every build."""
+    from tests.support.fixture_repo import build_fixture_repo
 
-    Identical to what `just fixture` builds (same SHAs — commits are
-    reproducible), just kept out of the working tree.
-    """
     return build_fixture_repo(tmp_path_factory.mktemp("fixture") / "people-and-teams")
 
 
 @pytest.fixture(scope="session")
-def path_identity_repo(tmp_path_factory) -> FixtureRepo:
-    """The Phase B parametrization variant: manifests/people.py makes no
-    identity proposal, so people fall to the repo default, PathIdentity.
+def path_identity_repo(tmp_path_factory):
+    """The demo repository with a `manifests/people.py` that names no identity,
+    so that the key of a person is the path of the file."""
+    from tests.support.fixture_repo import build_fixture_repo
 
-    Same commit plan, same messages, same timestamps as `fixture_repo`; the
-    only blob that differs anywhere is manifests/people.py. Expected graph
-    outcomes for Phase B differ between the two regimes *by design*.
-    """
     return build_fixture_repo(
         tmp_path_factory.mktemp("fixture-path-identity") / "people-and-teams",
         people_identity=None,
@@ -34,5 +28,28 @@ def path_identity_repo(tmp_path_factory) -> FixtureRepo:
 
 @pytest.fixture(scope="session")
 def neo4j_driver():
-    """A live Neo4j driver, or a skip that explains itself."""
-    yield from driver_to_wipe(pytest.importorskip("neo4j"))
+    """A driver for the database that the tests may wipe, or a skip."""
+    pytest.importorskip("neo4j")
+
+    yield from database.driver_to_wipe()
+
+
+@pytest.fixture()
+def db(neo4j_driver):
+    """The driver, with an empty database before and after the test. The
+    constraints of an earlier load stay."""
+    database.run(neo4j_driver, "MATCH (n) DETACH DELETE n")
+    yield neo4j_driver
+    database.run(neo4j_driver, "MATCH (n) DETACH DELETE n")
+
+
+@pytest.fixture()
+def new_db(db):
+    """The database as a new one is, without the constraints of graphstage."""
+    from graphstage.constraints import UNIQUE
+
+    for name in UNIQUE:
+        database.run(db, f"DROP CONSTRAINT {name} IF EXISTS")
+        database.run(db, f"DROP INDEX {name} IF EXISTS")
+
+    return db

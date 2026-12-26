@@ -150,8 +150,8 @@ class ForeignRelationships(ApplyError):
     def __init__(
         self,
         message: str,
-        relationships: tuple,
-        more: bool,
+        relationships: tuple = (),
+        more: bool = False,
     ):
         super().__init__(message)
         self.relationships = tuple(relationships)

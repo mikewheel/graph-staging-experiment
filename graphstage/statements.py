@@ -10,7 +10,9 @@ that could end its own quoting.
 A node is found by its label `_Staged` and its key in `_key`. Every
 relationship that graphstage writes has the property `_staged`, and every
 statement for a relationship matches on it, so a relationship that another
-program wrote between the same two nodes is left alone.
+program wrote between the same two nodes is left alone. Properties are added to
+those that are there, since a load that is run again finds nodes which another
+program may have written on in the meantime.
 """
 
 from __future__ import annotations
@@ -66,19 +68,16 @@ class Batch:
 def batches(
     ops: Iterable[StateOp],
     rows: int = 1000,
-    *,
-    detach: bool = False,
 ) -> Iterator[Batch]:
     """The statements for the ops of a plan, in the order in which they run,
     with at most `rows` rows each. The rows of a text stand in the order of
-    their keys. With `detach`, a node is deleted together with the
-    relationships that it still has. Raises OpError for a label or a type that
-    cannot be written into a statement, and ValueError for `rows` below 1."""
+    their keys. Raises OpError for a label or a type that cannot be written
+    into a statement, and ValueError for `rows` below 1."""
     for _, phase in groupby(in_order(ops), key=phase_of):
         by_text: dict[str, list[StateOp]] = {}
 
         for op in phase:
-            by_text.setdefault(_text(op, detach), []).append(op)
+            by_text.setdefault(_text(op), []).append(op)
 
         for text in sorted(by_text):
             group = by_text[text]
@@ -88,14 +87,14 @@ def batches(
                 yield Batch(text, list(map(_row, part)), type(group[0]), exact)
 
 
-def _text(op: StateOp, detach: bool) -> str:
+def _text(op: StateOp) -> str:
     match op:
         case CreateNode(labels=labels):
             names = "".join(
                 f":{_written(label, 'label')}"
                 for label in sorted(labels)
             )
-            body = "MERGE (n:_Staged {_key: row.key})\nSET n = row.props, n._key = row.key"
+            body = "MERGE (n:_Staged {_key: row.key})\nSET n += row.props"
             body += f"\nSET n{names}" if names else ""
         case SetProps():
             body = f"{_NODE}\nSET n += row.props"
@@ -104,12 +103,9 @@ def _text(op: StateOp, detach: bool) -> str:
         case RemoveLabel(label=label):
             body = f"{_NODE}\nREMOVE n:{_written(label, 'label')}"
         case DeleteNode():
-            body = f"{_NODE}\n{'DETACH DELETE' if detach else 'DELETE'} n"
+            body = f"{_NODE}\nDELETE n"
         case CreateEdge():
-            body = (
-                f"{_ENDS}\nMERGE (a)-[{_relationship(op)}]->(b)\n"
-                "SET r = row.props, r._staged = true"
-            )
+            body = f"{_ENDS}\nMERGE (a)-[{_relationship(op)}]->(b)\nSET r += row.props"
         case SetEdgeProps():
             body = f"{_ENDS}\nOPTIONAL MATCH (a)-[{_relationship(op)}]->(b)\nSET r += row.changes"
         case DeleteEdge():

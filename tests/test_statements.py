@@ -30,7 +30,7 @@ pytestmark = pytest.mark.compiler
 CREATE_TRACK = """\
 UNWIND $rows AS row
 MERGE (n:_Staged {_key: row.key})
-SET n = row.props, n._key = row.key
+SET n += row.props
 SET n:Track
 RETURN count(*) AS rows"""
 
@@ -57,7 +57,7 @@ UNWIND $rows AS row
 MATCH (a:_Staged {_key: row.src}) USING INDEX SEEK a:_Staged(_key)
 MATCH (b:_Staged {_key: row.dst}) USING INDEX SEEK b:_Staged(_key)
 MERGE (a)-[r:MANAGED_BY {_staged: true}]->(b)
-SET r = row.props, r._staged = true
+SET r += row.props
 RETURN count(*) AS rows"""
 
 SET_MANAGED_BY = """\
@@ -123,19 +123,11 @@ def test_the_statement_of_an_op(op, text, row, exact):
     assert list(batches([op])) == [Batch(text, [row], type(op), exact)]
 
 
-def test_a_node_is_deleted_with_its_relationships_when_asked():
-    (kept,) = batches([DeleteEdge("a", "NEAR", "b")], detach=True)
-    (batch,) = batches([DeleteNode(REFUGE)], detach=True)
-
-    assert batch.text == DELETE_NODE.replace("DELETE n", "DETACH DELETE n")
-    assert "DETACH" not in kept.text
-
-
 def test_the_labels_of_a_node_stand_in_one_order_and_a_node_may_have_none():
-    (several,) = batches([CreateNode("a", {"Site", "Refuge"}, {})])
+    (several,) = batches([CreateNode("a", {"Spot", "Refuge"}, {})])
     (none,) = batches([CreateNode("b", set(), {})])
 
-    assert several.text == CREATE_TRACK.replace("SET n:Track", "SET n:Refuge:Site")
+    assert several.text == CREATE_TRACK.replace("SET n:Track", "SET n:Refuge:Spot")
     assert none.text == CREATE_TRACK.replace("SET n:Track\n", "")
 
 
@@ -230,7 +222,7 @@ def test_ops_with_one_text_are_one_batch_with_its_rows_in_the_order_of_their_key
         CreateEdge("a", "NEAR", "b"),
         SetEdgeProps("d", "NEAR", "e", {"miles": 2}),
         CreateNode("a", {"Refuge"}, {}),
-        AddLabel("d", "Site"),
+        AddLabel("d", "Spot"),
         SetProps("d", {"n": 1}),
         DeleteEdge("old", "NEAR", "d"),
         SetProps("Z", {"n": 1}),

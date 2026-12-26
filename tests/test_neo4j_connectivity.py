@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.support import neo4j_env
+from tests.support import database
 
 
 @pytest.mark.neo4j
@@ -22,15 +22,35 @@ def test_round_trip(neo4j_driver):
 def test_no_database_is_wiped_unless_one_is_named(monkeypatch, tmp_path):
     """The settings default to the local port 7687, so a server that happens
     to listen there would lose its data to `just test`."""
-    neo4j = MagicMock()
-    monkeypatch.setattr(neo4j_env, "REPO_ROOT", tmp_path)
+    connect = MagicMock()
+    monkeypatch.setattr(database, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(database.settings, "connect", connect)
     monkeypatch.delenv("LOCAL_NEO4J_URI", raising=False)
+    monkeypatch.delenv("GRAPHSTAGE_NEEDS_NEO4J", raising=False)
 
     with pytest.raises(pytest.skip.Exception, match="LOCAL_NEO4J_URI names no database"):
-        next(neo4j_env.driver_to_wipe(neo4j))
+        next(database.driver_to_wipe())
 
-    neo4j.GraphDatabase.driver.assert_not_called()
+    connect.assert_not_called()
     monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://127.0.0.1:1")
-    next(neo4j_env.driver_to_wipe(neo4j))
+    next(database.driver_to_wipe())
 
-    neo4j.GraphDatabase.driver.assert_called_once()
+    connect.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "needed, outcome",
+    [("", pytest.skip.Exception), ("1", pytest.fail.Exception)],
+)
+def test_a_database_that_does_not_answer_is_a_failure_where_one_is_needed(
+    monkeypatch,
+    needed,
+    outcome,
+):
+    """Otherwise a workflow whose database did not start would pass."""
+    pytest.importorskip("neo4j")
+    monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://127.0.0.1:1")
+    monkeypatch.setenv("GRAPHSTAGE_NEEDS_NEO4J", needed)
+
+    with pytest.raises(outcome, match="Neo4j is not reachable at bolt://127.0.0.1:1"):
+        next(database.driver_to_wipe())

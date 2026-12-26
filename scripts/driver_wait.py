@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import neo4j  # noqa: E402
 
-from tests.support.neo4j_env import resolve_settings  # noqa: E402
+from tests.support.database import resolve_settings  # noqa: E402
 
 THREADS, POOL, LIMIT = 32, 8, 30
 REFUSED = "RETURN 1 / 0"
