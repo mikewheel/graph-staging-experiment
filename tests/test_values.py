@@ -336,7 +336,7 @@ def test_a_value_that_graphstage_never_writes_equals_no_property_value(
     noon = driver_time.DateTime(2026, 11, 2, 12, 0, 0, 0, tzinfo=pytz.utc)
     foreign = {
         "2026-11-02T09:00:00.000000001": driver_time.DateTime(2026, 11, 2, 9, 0, 0, 1),
-        "2026-11-02T13:00:00.000000000+01:00[Europe/Oslo]": noon.as_timezone(pytz.timezone("Europe/Oslo")),
+        "2026-11-02T13:00:00.000000000[Europe/Oslo]": noon.as_timezone(pytz.timezone("Europe/Oslo")),
         "09:30:00.000000001": driver_time.Time(9, 30, 0, 1),
         "09:30:00.000000000+01:00": driver_time.Time(9, 30, 0, 0, tzinfo=pytz.FixedOffset(60)),
         "09:30:00.000000000+00:00": driver_time.Time(9, 30, 0, 0, tzinfo=pytz.FixedOffset(0)),
@@ -356,6 +356,36 @@ def test_a_value_that_graphstage_never_writes_equals_no_property_value(
             same_value(read, stored)
             for stored in VALUES
         )
+
+
+def test_a_value_in_a_named_zone_is_not_asked_for_its_offset():
+    """For a zone of `zoneinfo`, the driver's class ends the Python process
+    when it is asked. A stand-in takes its place here."""
+
+    class DateTime:
+        nanosecond = 0
+
+        def __init__(self, tzinfo):
+            self.tzinfo = tzinfo
+
+        def replace(self, *, tzinfo):
+            return DateTime(tzinfo)
+
+        def iso_format(self):
+            assert self.tzinfo is None
+
+            return "2026-11-02T09:00:00.000000000"
+
+        def to_native(self):
+            raise AssertionError("a value in a named zone has no form in Python")
+
+    DateTime.__module__ = "neo4j.time"
+
+    for zone in ("Europe/Oslo", "UTC"):
+        read = value_from_driver(DateTime(ZoneInfo(zone)))
+
+        assert isinstance(read, Unreadable)
+        assert repr(read) == f"2026-11-02T09:00:00.000000000[{zone}]"
 
 
 def test_a_duration_and_a_point_are_unreadable(driver_time):

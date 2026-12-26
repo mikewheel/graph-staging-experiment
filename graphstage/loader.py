@@ -3,8 +3,8 @@
 The rules are part of the commit, so the loader reads `manifests/**/*.py` from
 its tree and ignores the working directory. It runs each file in a module of
 its own, in the order of the paths, and collects the `GraphRules` class and the
-`NodeManifest` classes that the files declare. Then it checks what the classes
-declare. `load_rules` reports every problem of every module in one run.
+`NodeManifest` classes that the files declare. `rules.py` checks what the
+classes declare. `load_rules` reports every problem of every module in one run.
 
 A manifest may import the standard library, graphstage and installed packages.
 An `import` statement that is relative, or that reads a module from the
@@ -23,9 +23,6 @@ from __future__ import annotations
 
 import ast
 import builtins
-import hashlib
-import importlib.util
-import json
 import os
 import re
 import site
@@ -33,7 +30,7 @@ import sys
 import sysconfig
 import types
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import cache, cached_property, lru_cache
 from itertools import count
@@ -41,40 +38,24 @@ from operator import attrgetter
 from pathlib import Path
 from threading import get_ident, local
 
-import yaml
-
 from .errors import RulesError
+from .fingerprint import held_packages, imported_packages, namespace_of, rules_id
 from .gitio import MANIFESTS, TreeView, is_data_name, join
-from .manifest import (
-    PLAIN_NAME,
-    AnyOf,
-    EdgeRule,
-    FieldIdentity,
-    File,
-    Folder,
-    GraphRules,
-    Label,
-    NodeManifest,
-    ParentEdge,
-    PathIdentity,
-    call_problem,
-    choice_problem,
-    gate_problem,
-    is_abstract,
-    is_plain_name,
-    names_problem,
+from .manifest import GraphRules, NodeManifest, is_abstract
+from .rules import (
+    RAISED_BY_RULES,
+    Declared,
+    Rules,
+    dataset_of,
+    declared_by,
+    declared_rules,
+    path_of_code,
+    raised_at,
 )
-from .ops import CompileError
-from .text import failure, is_unicode, near, shown
+from .text import failure, is_unicode
 
 # How messages name what a tree holds at a path.
 _ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
-
-"""
-What a rule can raise that is reported as an error of the commit. `sys.exit()`
-in a manifest would otherwise end the program that compiles.
-"""
-RAISED_BY_RULES = (Exception, SystemExit, GeneratorExit)
 
 """
 The attribute with which the loader marks a class that a `class` statement of a
@@ -93,92 +74,6 @@ _BASES = (NodeManifest, GraphRules)
 _RUNNING = local()
 
 
-# --- what a load gives --------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Gate:
-    """The nodes that a `target` or a `parent` takes. `any` holds the
-    alternatives, and a node passes when it carries every label of one of
-    them. `text` names the gate in messages, such as "Refuge or Campground"."""
-
-    text: str
-    any: tuple[frozenset[str], ...]
-
-    def passes(self, labels: Iterable[str]) -> bool:
-        carried = frozenset(labels)
-
-        return any(
-            alternative <= carried
-            for alternative in self.any
-        )
-
-
-@dataclass(frozen=True)
-class Loaded:
-    """One manifest and what it declares.
-
-    `dataset` is the path of its module below `manifests/` without `.py`, and
-    the name that a `target` uses: `parks/refuges` for
-    `manifests/parks/refuges.py`. `qualname` names the manifest in messages:
-    the dataset, a dot, and the module's name for the class.
-
-    The compiler reads the declarations here, and from `manifest` only the
-    methods. An attribute of the instance can be a property that answers
-    differently each time."""
-
-    dataset: str
-    qualname: str
-    manifest: NodeManifest
-    labels: frozenset[str]
-    identity: FieldIdentity | PathIdentity | None
-    file: bool  # its layout takes a data file
-    folder: Folder | None  # its layout takes a folder
-    edges: tuple[EdgeRule, ...]
-    parent_edges: tuple[ParentEdge, ...]
-    parent_required: bool | Callable[[object], object]  # a method takes the context
-    on_delete: str
-    flatten: Mapping[str, str]  # from a field to the prefix of its properties
-    ignore_fields: tuple[str, ...]
-    projects: bool  # it defines `project`
-
-
-@dataclass(frozen=True)
-class Rules:
-    """The rules of one commit: its manifests, in the order of the paths and
-    then of their definitions, and what its `GraphRules` class declares.
-
-    `id` is a digest of the manifests and of what they run on. Two commits
-    with one id give equal records equal nodes. `gates` holds each `target`
-    and each `parent` of the declared rules, as written, with its gate."""
-
-    manifests: tuple[Loaded, ...]
-    ignore_paths: tuple[str, ...]
-    nesting: ParentEdge | str
-    relationship_types: frozenset[str] | None
-    node_labels: frozenset[str] | None
-    foreign_relationships: str
-    id: str
-    gates: dict[object, Gate]
-
-    def gate(self, written: object) -> Gate | None:
-        """The gate of a `target` as a rule writes it, and None for a target
-        that takes any node. Raises ValueError for one that cannot work, which
-        `node.refer` can be given while a rule runs."""
-        problem = gate_problem(written)
-
-        if problem is not None:
-            raise ValueError(f"target {problem}")
-
-        if written is not None and written not in self.gates:
-            try:
-                self.gates[written] = _gate(written, self.manifests, self.node_labels)
-            except _Refused as exc:
-                raise ValueError(f"target {exc}") from None
-
-        return self.gates.get(written)
-
-
 def load_rules(tree: TreeView) -> Rules | None:
     """The rules of a commit, and None for a commit that has neither data
     files nor manifest modules.
@@ -186,10 +81,10 @@ def load_rules(tree: TreeView) -> Rules | None:
     Raises RulesError with every problem that the manifests have. A second
     name that a module gave itself in `sys.modules` is gone when the call
     returns or raises, so a later call finds no code of this commit."""
+    loading = _Loading(tree=tree)
     root = tree.kind(MANIFESTS)
 
     if root not in (None, "folder"):
-        loading = _Loading(tree)
         loading.refuse(
             MANIFESTS,
             f"is {_ENTRY[root]} in this commit; rules are read from a folder of regular "
@@ -201,21 +96,31 @@ def load_rules(tree: TreeView) -> Rules | None:
     if not _holds_a_graph(tree):
         return None
 
-    loading = _Loading(tree)
     outer = getattr(_RUNNING, "load", None)
     _RUNNING.load = loading.number
 
     try:
         _run_modules(loading)
-        rules = _checked_rules(loading)
+        declared = declared_rules(loading)
+
+        if not loading.errors:
+            return Rules(**declared, id=_id_of(loading))
     finally:
         _RUNNING.load = outer
         loading.forgotten.update(_forget_second_names(loading.started))
 
-    if rules is None:
-        raise RulesError(tuple(sorted(loading.errors, key=attrgetter("file"))))
+    raise RulesError(tuple(sorted(loading.errors, key=attrgetter("file"))))
 
-    return rules
+
+def _id_of(loading: _Loading) -> str:
+    """The id of the rules, from the packages that the modules name in an
+    `import` statement and those that they got in another way."""
+    packages: set[str] = set()
+
+    for run in loading.runs.values():
+        packages.update(run.packages, held_packages(run.namespace))
+
+    return rules_id(loading.tree.entry(MANIFESTS).oid, packages)
 
 
 def _holds_a_graph(tree: TreeView) -> bool:
@@ -244,35 +149,6 @@ def _files(tree: TreeView, folder: str) -> Iterator[str]:
                 yield path
 
 
-def raised_at(exc: BaseException) -> str | None:
-    """The line of a manifest module at which an exception was raised, such as
-    `manifests/refuges.py:12`, or None for one that passed through none. When
-    several lines called one another, it is the last."""
-    place = None
-    trace = exc.__traceback__
-
-    while trace is not None:
-        path = _path_of_code(trace.tb_frame.f_code.co_filename)
-        place = place if path is None else f"{path}:{trace.tb_lineno}"
-        trace = trace.tb_next
-
-    if place is None and isinstance(exc, SyntaxError):
-        path = _path_of_code(exc.filename)
-        place = path and f"{path}:{exc.lineno}"
-
-    return place
-
-
-def _path_of_code(filename: str | None) -> str | None:
-    """The path of the manifest module that code was compiled from. Python
-    looks for no source file under a name in angle brackets, so a traceback
-    shows no line of the working directory."""
-    if filename is None or not filename.startswith(f"<{MANIFESTS}/"):
-        return None
-
-    return filename[1:-1]
-
-
 # --- one load -----------------------------------------------------------------
 
 
@@ -288,11 +164,6 @@ class _RunName(str):
         return str, (str(self),)
 
 
-def _dataset_of(path: str) -> str:
-    """The path of a manifest module below `manifests/`, without `.py`."""
-    return path.removeprefix(f"{MANIFESTS}/").removesuffix(".py")
-
-
 def _path_of(name: str) -> str:
     """The path of the manifest module that runs under a name."""
     return f"{MANIFESTS}/{name.removeprefix(_PACKAGE)}.py"
@@ -300,11 +171,8 @@ def _path_of(name: str) -> str:
 
 def _run_name_of(module: object) -> _RunName | None:
     """The name under which the loader ran a manifest module, and None for
-    any other value. A lazy object can fail when it is asked what it is."""
-    try:
-        name = vars(module).get("__name__") if isinstance(module, types.ModuleType) else None
-    except RAISED_BY_RULES:
-        return None
+    any other value."""
+    name = namespace_of(module).get("__name__")
 
     return name if type(name) is _RunName else None
 
@@ -368,45 +236,27 @@ class _ModuleRun:
         found = set(map(id, imported))
 
         for value in imported:
-            found.update(map(id, _top_level(value)))
+            found.update(map(id, list(namespace_of(value).values())))
 
         return found
 
 
 @dataclass
-class _Loading:
-    """One call of `load_rules`.
+class _Loading(Declared):
+    """One call of `load_rules`: what the modules have declared so far, and
+    what it takes to run them.
 
-    `paths` holds the paths of the commit's manifest modules, and `modules`
-    the modules that have run, by their paths, each with the classes that it
-    declares by name. `started` holds the run of every module that the call
-    started, also of one that raised. `failed` holds the source of each module
-    that did not run to its end, and `incomplete` the path of each module that
-    may declare something the call does not have. `forgotten` holds the second
-    names that the call removed from `sys.modules` when it ended, each with
-    the path of its module."""
+    `paths` holds the paths of the commit's manifest modules, and `runs` those
+    that ran to their end. `started` holds every run, also one that raised.
+    `forgotten` holds the second names that the call removed from
+    `sys.modules` when it ended, each with the path of its module."""
 
-    tree: TreeView
+    tree: TreeView = field(kw_only=True)
     paths: list[str] = field(default_factory=list)
-    modules: dict[str, tuple[_ModuleRun, dict[str, type]]] = field(default_factory=dict)
+    runs: dict[str, _ModuleRun] = field(default_factory=dict)
     started: list[_ModuleRun] = field(default_factory=list)
-    failed: dict[str, str] = field(default_factory=dict)
-    incomplete: set[str] = field(default_factory=set)
-    errors: list[CompileError] = field(default_factory=list)
     forgotten: dict[str, str] = field(default_factory=dict)
     number: int = field(default_factory=count().__next__)
-
-    def refuse(
-        self,
-        path: str,
-        detail: str,
-        rule: str | None = None,
-    ) -> None:
-        """Note a problem of a module, once."""
-        error = CompileError("MANIFEST_LOAD_ERROR", path, detail, file=path, rule=rule)
-
-        if error not in self.errors:
-            self.errors.append(error)
 
     @cached_property
     def checkout(self) -> Path | None:
@@ -420,7 +270,7 @@ class _Loading:
         """Whether a run of a module, by its number, is one of this load."""
         return any(
             run.number == number
-            for run, _ in self.modules.values()
+            for run in self.runs.values()
         )
 
     def home_of(self, cls: type) -> str | None:
@@ -428,20 +278,11 @@ class _Loading:
         carries the name of that run as its `__module__`."""
         made_in = getattr(cls, "__module__", None)
 
-        for path, (run, _) in self.modules.items():
+        for path, run in self.runs.items():
             if made_in is run.name:
                 return path
 
         return None
-
-    def classes(self) -> list[tuple[str, str, type]]:
-        """The path, the name and the class of everything that the modules
-        have declared so far."""
-        return [
-            (path, name, cls)
-            for path, (_, classes) in self.modules.items()
-            for name, cls in classes.items()
-        ]
 
 
 # --- running the modules ------------------------------------------------------
@@ -479,7 +320,8 @@ def _run_modules(loading: _Loading) -> None:
 
         before = len(loading.errors)
         classes = _declared_classes(path, run, loading)
-        loading.modules[path] = run, classes
+        loading.runs[path] = run
+        loading.classes.extend(classes)
 
         if len(loading.errors) > before:
             loading.incomplete.add(path)
@@ -509,7 +351,7 @@ def _source(path: str, loading: _Loading) -> str | None:
 def _failure(exc: BaseException) -> str:
     """The text for an exception that ended a module. Python shortens the file
     name of a syntax error to what follows the last slash."""
-    if isinstance(exc, SyntaxError) and _path_of_code(exc.filename):
+    if isinstance(exc, SyntaxError) and path_of_code(exc.filename):
         return f"{type(exc).__name__}: {exc.msg}, line {exc.lineno}"
 
     return failure(exc)
@@ -561,12 +403,12 @@ def _run_module(
     annotations in a manifest are evaluated unless the manifest opts out
     itself. The module sits in `sys.modules` while it runs, because
     `dataclasses` looks a class's module up there."""
-    name = _RunName(f"{_PACKAGE}{_dataset_of(path)}")
+    name = _RunName(f"{_PACKAGE}{dataset_of(path)}")
     name.load = loading.number
     module = types.ModuleType(name)
     parsed = ast.parse(source, f"<{path}>")
     code = compile(parsed, f"<{path}>", "exec", dont_inherit=True)
-    run = _ModuleRun(module, name, module.__dict__, frozenset(_imports(parsed)))
+    run = _ModuleRun(module, name, module.__dict__, frozenset(imported_packages(parsed)))
     module.__dict__["__builtins__"] = _module_builtins(run, loading)
     loading.started.append(run)
 
@@ -627,189 +469,196 @@ def _forget_second_names(runs: list[_ModuleRun]) -> dict[str, str]:
             continue
 
         sys.modules.pop(key, None)
-
-        if isinstance(key, str):
-            forgotten[str(key)] = _path_of(name)
+        forgotten[str(key)] = _path_of(name)
 
     return forgotten
 
 
 def _module_builtins(run: _ModuleRun, loading: _Loading) -> dict:
-    """The builtins a manifest module runs with.
+    """The builtins a manifest module runs with. Two of them are the loader's
+    own: the function that every `class` statement calls, and the one that
+    every `import` statement calls."""
+    return {
+        **vars(builtins),
+        "__build_class__": _recorded_build_class(run),
+        "__import__": _checked_import(run, loading),
+    }
 
-    Their `__build_class__`, which every `class` statement calls, adds the
-    new class to `run.built`, and marks a class of rules with the run. The
-    loader holds the classes there, so what it finds does not depend on when
-    the garbage collector runs. It refuses to build a class of rules while
-    the thread runs another load than the module's: a package, a builtin or
-    an object in `sys.modules` has kept a function of the module, which would
-    give the commit being compiled the rules of another.
 
-    Their `import` notes each import in `run.imports`, and refuses a relative
-    import and a module that Python found in the repository's working
-    directory. Python resolves an import through `sys.path`, which holds the
-    current directory when the compiler runs inside the data repository. A
-    helper module found there holds whatever is checked out, so the same
-    commit would compile to different graphs on different days.
+def _recorded_build_class(run: _ModuleRun) -> Callable:
+    """A `__build_class__` that adds each new class to `run.built`, and marks a
+    class of rules with the run. What the loader finds there does not depend on
+    when the garbage collector runs.
 
-    It also refuses the manifest module of another load, which a thread that
-    compiles another commit has under a second name. The module's methods
-    import through it too, after the load, when the second names of the
-    commit are gone: an `import` of one inside `matches` fails in every
-    process, and the error says where the statement belongs."""
-    forgotten = loading.forgotten
-    checkout = loading.checkout
-    paths = loading.paths
+    It refuses to build a class of rules while the thread runs another load
+    than the module's: a package, a builtin or an object in `sys.modules` has
+    kept a function of the module, which would give the commit being compiled
+    the rules of another."""
 
-    def in_its_place(name: str, fromlist) -> str:
-        """What to write in place of an import of another manifest module, as
-        the end of a message, and nothing for any other import."""
-        for each in _names_in(name, fromlist):
-            dataset = each.removeprefix(f"{MANIFESTS}.").strip(".").replace(".", "/")
-            path = f"{MANIFESTS}/{dataset}.py"
-
-            if path in paths:
-                return (
-                    f'; to name the classes of {path} in a target or a parent, write "{dataset}" '
-                    'or a label, such as Label("Refuge")'
-                )
-
-        return ""
-
-    def gone(name: str) -> ImportError:
-        return ImportError(
-            f"{name!r} is a second name of {forgotten[name]}, and it lasts until the "
-            "manifests of the commit have loaded; import it at the top of the manifest module"
-        )
-
-    def recording_build_class(*args, **kwargs):
+    def build_class(*args, **kwargs):
         cls = builtins.__build_class__(*args, **kwargs)
-        running = getattr(_RUNNING, "load", None)
+        gives_rules = _is_rules_class(cls)
 
-        if _is_rules_class(cls) and running not in (None, run.name.load):
+        if gives_rules and getattr(_RUNNING, "load", None) not in (None, run.name.load):
             raise RuntimeError(
                 f"a function of {_path_of(run.name)} from another compile built the class "
                 f"{cls.__qualname__} in this one, with the rules of that commit; manifest "
                 "modules share code under a second name, which an `import` statement reads"
             )
 
-        run.built.append(cls)
+        run.built.append(cls)  # A refused class stays out: the other load can still be reading the list.
 
-        if _is_rules_class(cls):
+        if gives_rules:
             type.__setattr__(cls, _BUILT_IN, (run.name, run.number))
 
         return cls
 
-    def checked_import(name, globals=None, locals=None, fromlist=(), level=0):
+    return build_class
+
+
+def _checked_import(run: _ModuleRun, loading: _Loading) -> Callable:
+    """An `__import__` that notes each import in `run.imports`, and refuses:
+
+    - a relative import;
+    - a module that Python found in the repository's working directory. Python
+      looks in `sys.path`, which holds the current directory when the compiler
+      runs inside the data repository. A module found there is whatever is
+      checked out, so one commit would give different graphs on different days;
+    - the manifest module of another load, which a thread that compiles another
+      commit has under a second name;
+    - a second name after the load, when it is gone. The methods of a module
+      import through this function too, and an `import` of a second name inside
+      `matches` fails in every process, with a message that says where the
+      statement belongs."""
+
+    def import_(name, globals=None, locals=None, fromlist=(), level=0):
+        advice = _advice_on_import(name, fromlist, loading)
+
         if level:
             raise ImportError(
                 "a manifest cannot use a relative import: each module under manifests/ "
-                "is run on its own, so shared code belongs in an installed package"
-                f"{in_its_place(name, fromlist)}"
+                f"is run on its own, so shared code belongs in an installed package{advice}"
             )
 
-        if name in forgotten:
+        if name in loading.forgotten:
             # Python would fail on the package of a dotted name, or import another module.
-            raise gone(name)
+            raise ImportError(
+                f"{name!r} is a second name of {loading.forgotten[name]}, and it lasts until the "
+                "manifests of the commit have loaded; import it at the top of the manifest module"
+            )
 
         try:
             module = builtins.__import__(name, globals, locals, fromlist, level)
         except ModuleNotFoundError as exc:
-            exc.msg = f"{exc}{in_its_place(name, fromlist)}"
+            exc.msg = f"{exc}{advice}"
 
             raise
 
-        run.imports[name, tuple(fromlist or ())] = module
+        fromlist = tuple(fromlist or ())
+        run.imports[name, fromlist] = module
+        _refuse_other_loads(module, name, fromlist, run.name.load)
 
-        for other in map(_run_name_of, _modules_named(module, name, fromlist)):
-            if other is not None and other.load != run.name.load:
-                raise ImportError(
-                    f"{name!r} leads to {_path_of(other)} as another compile ran it, with "
-                    "the rules of that commit; a second name serves one compile, so "
-                    "compile commits whose manifests share code one at a time"
-                )
-
-        if checkout is None:
-            return module
-
-        for reached in _modules_reached(module, name, fromlist):
-            place = _place_in_the_checkout(reached, checkout)
-
-            if place is not None:
-                imported = getattr(reached, "__name__", name)
-
-                raise ImportError(
-                    f"{imported!r} would be read from the working directory ({place}), "
-                    "which is not the commit being compiled; a manifest may import the "
-                    "standard library, graphstage and installed packages"
-                    f"{in_its_place(name, fromlist)}"
-                )
+        if loading.checkout is not None:
+            _refuse_the_checkout(module, name, fromlist, loading.checkout, advice)
 
         return module
 
-    return {
-        **vars(builtins),
-        "__build_class__": recording_build_class,
-        "__import__": checked_import,
-    }
+    return import_
 
 
 def _names_in(name: str, fromlist) -> list[str]:
     """The names that one import statement can lead to a module by: `a.b` of
     `import a.b`, and `a`, `a.b` and `a.c` of `from a import b, c`."""
-    names = [name]
-    names.extend(
+    return [name] + [
         f"{name}.{item}"
         for item in fromlist or ()
-    )
-
-    return names
+    ]
 
 
-def _modules_named(
+def _advice_on_import(
+    name: str,
+    fromlist,
+    loading: _Loading,
+) -> str:
+    """What to write in place of an import of another manifest module, as the
+    end of a message, and nothing for any other import."""
+    for each in _names_in(name, fromlist):
+        dataset = each.removeprefix(f"{MANIFESTS}.").strip(".").replace(".", "/")
+        path = f"{MANIFESTS}/{dataset}.py"
+
+        if path in loading.paths:
+            return (
+                f'; to name the classes of {path} in a target or a parent, write "{dataset}" '
+                'or a label, such as Label("Refuge")'
+            )
+
+    return ""
+
+
+def _refuse_other_loads(
     module: object,
     name: str,
-    fromlist,
-) -> list[object]:
-    """What `__import__` returned for one import statement, and what
-    `sys.modules` holds under the names in the statement. A package is asked
-    for no attribute here, since it can make a value when it is asked."""
-    return [module, *map(sys.modules.get, _names_in(name, fromlist))]
+    fromlist: tuple[str, ...],
+    load: int | None,
+) -> None:
+    """Raise when an import leads to the manifest module of another load: by
+    what `__import__` returned, or by what `sys.modules` holds under a name of
+    the statement. A package is asked for no attribute here, since it can make
+    a value when it is asked."""
+    for found in (module, *map(sys.modules.get, _names_in(name, fromlist))):
+        other = _run_name_of(found)
+
+        if other is not None and other.load != load:
+            raise ImportError(
+                f"{name!r} leads to {_path_of(other)} as another compile ran it, with "
+                "the rules of that commit; a second name serves one compile, so "
+                "compile commits whose manifests share code one at a time"
+            )
 
 
-def _modules_reached(
-    module: types.ModuleType,
+def _refuse_the_checkout(
+    module: object,
     name: str,
-    fromlist,
-) -> list[types.ModuleType]:
-    """The modules one import statement passes through or binds: every
-    package of `import a.b.c`, and `a` plus each submodule named in
-    `from a import b, c`."""
-    reached = [module]
+    fromlist: tuple[str, ...],
+    checkout: Path,
+    advice: str,
+) -> None:
+    """Raise when an import passes through or binds a module that was read
+    from the working directory."""
+    for reached in _read_by_import(module, name, fromlist):
+        is_a_module = issubclass(type(reached), types.ModuleType)
+        place = _place_in_the_checkout(reached, checkout) if is_a_module else None
+
+        if place is not None:
+            raise ImportError(
+                f"{getattr(reached, '__name__', name)!r} would be read from the working directory "
+                f"({place}), which is not the commit being compiled; a manifest may import the "
+                f"standard library, graphstage and installed packages{advice}"
+            )
+
+
+def _read_by_import(
+    module: object,
+    name: str,
+    fromlist: tuple[str, ...],
+) -> Iterator[object]:
+    """What an import statement reads, beginning with what `__import__`
+    returned: every package of `import a.b.c`, and `a`, `b` and `c` of
+    `from a import b, c`. For `from a import *` the names are in `__all__`."""
+    yield module
 
     if fromlist:
-        named = (
-            getattr(module, item, None)
-            for item in fromlist
-            if item != "*"
-        )
-        reached.extend(
-            item
-            for item in named
-            if isinstance(item, types.ModuleType)
-        )
+        names = getattr(module, "__all__", ()) if "*" in fromlist else fromlist
 
-        return reached
+        for item in names:
+            yield getattr(module, item, None)
+
+        return
 
     for part in name.split(".")[1:]:
         module = getattr(module, part, None)
 
-        if not isinstance(module, types.ModuleType):
-            break
-
-        reached.append(module)
-
-    return reached
+        yield module
 
 
 def _place_in_the_checkout(
@@ -865,39 +714,6 @@ def _installed_folders() -> tuple[Path, ...]:
 
 
 # --- the classes that a module declares ---------------------------------------
-
-
-def _read_by_import(
-    module: object,
-    name: str,
-    fromlist: tuple,
-) -> Iterator[object]:
-    """What an import statement reads, beginning with what `__import__`
-    returned: every package of `import a.b.c`, and `a`, `b` and `c` of
-    `from a import b, c`. For `from a import *` the names are in `__all__`."""
-    yield module
-
-    if fromlist:
-        names = getattr(module, "__all__", ()) if "*" in fromlist else fromlist
-
-        for item in names:
-            yield getattr(module, item, None)
-
-        return
-
-    for part in name.split(".")[1:]:
-        module = getattr(module, part, None)
-
-        yield module
-
-
-def _top_level(value: object) -> list[object]:
-    """What a module has at its top level, and nothing for any other value. A
-    lazy object can fail when it is asked what it is."""
-    try:
-        return list(vars(value).values()) if isinstance(value, types.ModuleType) else []
-    except RAISED_BY_RULES:
-        return []
 
 
 def _is_rules_class(value: object) -> bool:
@@ -963,20 +779,16 @@ def _is_own(run: _ModuleRun, cls: type) -> bool:
     package's.
 
     The module's are the classes that its `class` statements built, and the
-    copies and subclasses of these that a decorator returns.
-
-    The package's are the classes that the module imports by name, those at
-    the top level of a module it imports, and those that are found where
-    their `__module__` and `__qualname__` say. Any other is the manifest
-    module's, such as one that a function of the package made. The time when
-    it was made does not tell the two apart: a process imports a package
-    once, and the function can return the same class each time.
+    copies and subclasses of these that a decorator returns. The package's are
+    those that the module imports, those at the top level of a module that it
+    imports, and those that stand where their `__module__` and `__qualname__`
+    say. Any other is the manifest module's, such as one that a function of
+    the package made.
 
     A class that a call in a manifest module made carries the name of that
     module. It is this module's when the name is the same and none of its
-    functions is code of another compile. A package can keep a class from a
-    call of another compile, and hand it to another manifest module or back
-    to this one."""
+    functions is code of another compile, since a package can keep a class and
+    hand it back in a later one."""
     for base in cls.__mro__:
         module, number = vars(base).get(_BUILT_IN, (None, None))
 
@@ -1000,39 +812,30 @@ def _is_own(run: _ModuleRun, cls: type) -> bool:
 def _code_of_another_load(cls: type, run: _ModuleRun) -> bool:
     """Whether a class, or a base of it, holds a function that a manifest
     module of another load defined."""
-    for base in cls.__mro__:
-        for value in list(vars(base).values()):
-            for function in _functions_of(value):
-                made_in = function.__globals__.get("__name__")
+    made_in = (
+        function.__globals__.get("__name__")
+        for base in cls.__mro__
+        for value in list(vars(base).values())
+        for function in _held_functions(value)
+        if type(function) is types.FunctionType
+    )
 
-                if type(made_in) is _RunName and made_in.load != run.name.load:
-                    return True
+    return any(
+        type(name) is _RunName and name.load != run.name.load
+        for name in made_in
+    )
 
-    return False
 
-
-def _functions_of(value: object) -> list[types.FunctionType]:
-    """The functions that a value in the body of a class holds: the value
-    itself, the function of a static or class method, or those of a
-    property. The value is known by its type, since a lazy object can run
+def _held_functions(value: object) -> tuple:
+    """The functions of a property, that of a static or class method, or the
+    value itself. The value is known by its type, since a lazy object can run
     code when it is asked what it is."""
     kind = type(value)
 
-    try:
-        if issubclass(kind, (staticmethod, classmethod)):
-            held = [value.__func__]
-        elif issubclass(kind, property):
-            held = [value.fget, value.fset, value.fdel]
-        else:
-            held = [value]
-    except RAISED_BY_RULES:
-        return []
+    if issubclass(kind, property):
+        return value.fget, value.fset, value.fdel
 
-    return [
-        function
-        for function in held
-        if type(function) is types.FunctionType
-    ]
+    return (value.__func__ if issubclass(kind, (staticmethod, classmethod)) else value,)
 
 
 def _gives_rules(cls: type) -> bool:
@@ -1050,16 +853,6 @@ def _gives_rules(cls: type) -> bool:
         return True
 
 
-def _declared_by(cls: type, name: str) -> object:
-    """What the nearest class in the bases of `cls` holds under a name, as it
-    stands in the body of that class."""
-    for base in cls.__mro__:
-        if name in vars(base):
-            return vars(base)[name]
-
-    return None
-
-
 def _labels_and_layout(cls: type) -> tuple[frozenset[str], object]:
     """The labels and the layout of a manifest class, read from an instance.
     For a class that fails when it is made, such as a base that refuses to be
@@ -1074,7 +867,7 @@ def _labels_and_layout(cls: type) -> tuple[frozenset[str], object]:
         ]
     except RAISED_BY_RULES:
         label, labels, layout = [
-            _declared_by(cls, name)
+            declared_by(cls, name)
             for name in names
         ]
 
@@ -1098,7 +891,7 @@ def _stands_for(declared: type, cls: type) -> bool:
     if issubclass(cls, GraphRules):
         return True
 
-    if _declared_by(declared, "matches") is not _declared_by(cls, "matches"):
+    if declared_by(declared, "matches") is not declared_by(cls, "matches"):
         return False
 
     try:
@@ -1117,9 +910,10 @@ def _declared_classes(
     path: str,
     run: _ModuleRun,
     loading: _Loading,
-) -> dict[str, type]:
-    """The classes of rules that a module declares, by the module-level name
-    each is bound to, in the order of their definitions.
+) -> list[tuple[str, str, type]]:
+    """The classes of rules that a module declares, in the order of their
+    definitions, each with the path of the module and the module-level name
+    that it is bound to.
 
     They are the subclasses of NodeManifest and of GraphRules that are bound
     to a module-level name and belong to no package. A class bound to two
@@ -1174,10 +968,10 @@ def _declared_classes(
         _check_the_borrowed(path, named, made_elsewhere, loading)
         _check_the_unnamed(path, run, named, loading)
 
-    return {
-        name: cls
+    return [
+        (path, name, cls)
         for cls, name in named.items()
-    }
+    ]
 
 
 def _check_the_borrowed(
@@ -1190,7 +984,7 @@ def _check_the_borrowed(
     of the commit made, unless a class declared here or before stands for it.
     The class belongs to the module that made it, where no name leads to it,
     and its rules would be missing."""
-    declared = [*named, *(cls for _, _, cls in loading.classes())]
+    declared = [*named, *(cls for _, _, cls in loading.classes)]
 
     for name, (cls, home) in made_elsewhere.items():
         stood_for = any(
@@ -1246,874 +1040,3 @@ def _check_the_unnamed(
             f"leaves {', '.join(unnamed)} without a module-level name, as when a later class "
             "takes the name of an earlier one; bind each class to a top-level name of its own",
         )
-
-
-# --- what the classes declare -------------------------------------------------
-
-
-class _Refused(Exception):
-    """What is wrong with a declaration, as the rest of a sentence that starts
-    with its name."""
-
-
-def _refuse(problem: str | None) -> None:
-    if problem is not None:
-        raise _Refused(problem)
-
-
-"""
-One function for each kind of declaration. Each takes the value as written and
-returns it in the one form that the compiler reads, or raises `_Refused`.
-"""
-
-
-def _one_of(*choices: str) -> Callable[[object], str]:
-    def check(value: object) -> str:
-        _refuse(choice_problem(value, *choices))
-
-        return value
-
-    return check
-
-
-def _names(value: object) -> tuple[str, ...]:
-    _refuse(names_problem(value))
-
-    return tuple(value)
-
-
-def _patterns(value: object) -> tuple[str, ...]:
-    """A pattern has to be able to cover a data file by its path from the root
-    of the repository. One in the style of a `.gitignore` covers none."""
-    for pattern in _names(value):
-        last = pattern.rpartition("/")[2]
-
-        if pattern.startswith(("/", "./")) or not ("*" in last or is_data_name(last)):
-            raise _Refused(
-                f"holds {shown(pattern)}, which covers no data file; a pattern is a path from the "
-                'root of the repository, such as "lookups/**" or "lookups/regions.yaml"'
-            )
-
-    return tuple(value)
-
-
-def _plain_names(value: object) -> frozenset[str] | None:
-    if value is None:
-        return None
-
-    for name in _names(value):
-        if not is_plain_name(name):
-            raise _Refused(f"holds {shown(name)}, and each has to be {PLAIN_NAME}")
-
-    return frozenset(map(str.__str__, value))
-
-
-def _label(value: object) -> str | None:
-    if value is None:
-        return None
-
-    if isinstance(value, (tuple, list)):
-        raise _Refused(f"holds one label, got {shown(value)}; `labels` takes several")
-
-    if not is_plain_name(value):
-        raise _Refused(f"must be {PLAIN_NAME}, got {shown(value)}")
-
-    return str.__str__(value)
-
-
-def _identity(value: object) -> FieldIdentity | PathIdentity | None:
-    if value is None or type(value) in (FieldIdentity, PathIdentity):
-        return value
-
-    raise _Refused(f'must be FieldIdentity("id"), PathIdentity() or None, got {shown(value)}')
-
-
-def _layout(value: object) -> tuple[bool, Folder | None]:
-    """Whether a layout takes a data file, and the folder that it takes."""
-    forms = value.alternatives if isinstance(value, AnyOf) else (value,)
-    folders = [
-        form
-        for form in forms
-        if isinstance(form, Folder)
-    ]
-    takes_a_file = any(
-        isinstance(form, File)
-        for form in forms
-    )
-
-    if not folders and not takes_a_file:
-        raise _Refused(
-            'must be File(), Folder("refuge.yaml", ...) or any_of(File(), Folder(...)), got '
-            f"{shown(value)}"
-        )
-
-    return takes_a_file, folders[0] if folders else None
-
-
-def _list_of(kind: type) -> Callable[[object], tuple]:
-    def check(value: object) -> tuple:
-        name = kind.__name__
-
-        if isinstance(value, kind):
-            raise _Refused(f"is one {name}; write a list, as in [{name}(...)]")
-
-        if not isinstance(value, (list, tuple)):
-            raise _Refused(f"must be a list of {name}, got {shown(value)}")
-
-        for rule in value:
-            if not isinstance(rule, kind):
-                raise _Refused(f"must be a list of {name}, and holds {shown(rule)}")
-
-        return tuple(value)
-
-    return check
-
-
-def _prefixes(value: object) -> Mapping[str, str]:
-    if not isinstance(value, Mapping):
-        return types.MappingProxyType({
-            name: f"{name}_"
-            for name in _names(value)
-        })
-
-    _refuse(names_problem(list(value)))
-
-    for name, prefix in value.items():
-        if not isinstance(prefix, str):
-            raise _Refused(f"must give each field a prefix that is text, got {shown(value)}")
-
-    return types.MappingProxyType(dict(value))
-
-
-def _nesting(value: object) -> ParentEdge | str:
-    if value in ("fail", "ignore"):
-        return value
-
-    if not isinstance(value, ParentEdge):
-        raise _Refused(
-            'must be a rule such as ParentEdge("PARENT_OF", start="parent"), "fail" or "ignore", got '
-            f"{shown(value)}"
-        )
-
-    if value.parent is not None:
-        raise _Refused(
-            "has a parent, and it speaks for every pair that no manifest names; a rule for one "
-            "kind of parent belongs in the parent_edges of the child's manifest"
-        )
-
-    return value
-
-
-def _method(name: str, *arguments: str) -> Callable[[object], object]:
-    def check(value: object) -> object:
-        problem = call_problem(value, *arguments)
-
-        if problem is not None:
-            raise _Refused(f"{problem}; write `def {name}({', '.join(('self', *arguments))})`")
-
-        return value
-
-    return check
-
-
-def _yes_no_or_method(value: object) -> object:
-    if isinstance(value, bool):
-        return value
-
-    if not callable(value):
-        raise _Refused(f"must be True, False or a method (self, ctx), got {shown(value)}")
-
-    return _method("parent_required", "ctx")(value)
-
-
-_METHODS = ("matches", "project", "parent_required")
-_ATTRIBUTES = (
-    "label",
-    "labels",
-    "identity",
-    "layout",
-    "edges",
-    "parent_edges",
-    "parent_required",
-    "on_delete",
-    "flatten",
-    "ignore_fields",
-)
-_SETTINGS = {
-    "ignore_paths": _patterns,
-    "nesting": _nesting,
-    "relationship_types": _plain_names,
-    "node_labels": _plain_names,
-    "foreign_relationships": _one_of("fail", "detach"),
-}
-
-
-class _Declaration:
-    """A class of rules, made once, whose attributes are each read once: one
-    can be a property that answers differently each time."""
-
-    def __init__(
-        self,
-        path: str,
-        name: str,
-        cls: type,
-        loading: _Loading,
-    ):
-        self.path = path
-        self.name = name
-        self.cls = cls
-        self.loading = loading
-        self.sound = True
-        self.instance = None
-
-        try:
-            self.instance = cls()
-        except RAISED_BY_RULES as exc:
-            self.sound = False
-            loading.refuse(path, f"{name} could not be instantiated: {failure(exc)}", self.qualname)
-
-    @property
-    def qualname(self) -> str:
-        return f"{_dataset_of(self.path)}.{self.name}"
-
-    def read(
-        self,
-        attribute: str,
-        check: Callable[[object], object],
-    ) -> object:
-        """The value of an attribute in the form that `check` gives it, or
-        None after noting what is wrong with it."""
-        try:
-            return check(getattr(self.instance, attribute))
-        except _Refused as exc:
-            self.refuse(attribute, str(exc))
-        except RAISED_BY_RULES as exc:
-            self.refuse(attribute, f"raised {failure(exc)}")
-
-        return None
-
-    def refuse(self, attribute: str, problem: str) -> None:
-        """Note a problem at the class that holds the attribute, so that a
-        mistake in a base class is one problem and not one for each class that
-        extends it."""
-        path, name = self._holder(attribute)
-        rule = f"{_dataset_of(path)}.{name}"
-        self.loading.refuse(path, f"{name}.{attribute} {problem}", rule)
-        self.sound = False
-
-    def lacks(self, problem: str, *attributes: str) -> None:
-        """Note that the class sets none of these attributes. When it has one
-        of them under a misspelled name, that is noted already."""
-        misspelled = {
-            meant
-            for base in self.cls.__mro__
-            for meant in _misspelled(base).values()
-        }
-        self.sound = False
-
-        if misspelled.isdisjoint(attributes):
-            self.refuse(attributes[0], problem)
-
-    def _holder(self, attribute: str) -> tuple[str, str]:
-        if attribute not in getattr(self.instance, "__dict__", {}):
-            for base in self.cls.__mro__:
-                for path, name, cls in self.loading.classes():
-                    if cls is base and attribute in vars(base):
-                        return path, name
-
-        return self.path, self.name
-
-
-def _checked_rules(loading: _Loading) -> Rules | None:
-    """The rules that the modules declare, or None when the load has errors.
-    The checks all run, so that one run reports every problem."""
-    for path, name, cls in loading.classes():
-        _check_the_names(path, name, cls, loading)
-
-    settings = _settings(loading)
-    manifests = tuple(
-        loaded
-        for path, name, cls in loading.classes()
-        if issubclass(cls, NodeManifest)
-        and (loaded := _loaded(path, name, cls, loading)) is not None
-    )
-    _check_the_layouts(manifests, loading)
-    _check_the_types(manifests, settings, loading)
-    gates = _checked_gates(manifests, settings, loading)
-
-    if loading.errors:
-        return None
-
-    return Rules(**settings, manifests=manifests, gates=gates, id=_rules_id(loading))
-
-
-def _check_the_names(
-    path: str,
-    name: str,
-    cls: type,
-    loading: _Loading,
-) -> None:
-    """Refuse an attribute that states a rule under a name which graphstage
-    does not read. It would be the author's own, and the rule would be missing
-    without a message."""
-    problems_of = _unknown_settings if issubclass(cls, GraphRules) else _lost_attributes
-    declared = {
-        other
-        for _, _, other in loading.classes()
-        if other is not cls
-    }
-
-    for owner in cls.__mro__:
-        if owner in declared:
-            continue
-
-        for attribute, problem in problems_of(owner):
-            loading.refuse(path, f"{name}.{attribute} {problem}", f"{_dataset_of(path)}.{name}")
-
-
-def _unknown_settings(owner: type) -> Iterator[tuple[str, str]]:
-    """Every name in the body of a GraphRules class that is none of its
-    settings, apart from those that start with an underscore."""
-    for attribute in vars(owner):
-        if attribute.startswith("_") or attribute in _SETTINGS:
-            continue
-
-        close = near(attribute, _SETTINGS)
-        known = f"{close} is one" if close else f"the settings are {', '.join(_SETTINGS)}"
-
-        yield attribute, f"is no setting of GraphRules; {known}"
-
-
-def _lost_attributes(owner: type) -> Iterator[tuple[str, str]]:
-    """The names in the body of a manifest class that are misspelled, and
-    those that belong to GraphRules."""
-    for attribute, close in _misspelled(owner).items():
-        yield attribute, (
-            f"is no attribute of a manifest, and {close} is; a helper of your own needs another "
-            "name"
-        )
-
-    for attribute, value in vars(owner).items():
-        if attribute in _SETTINGS and not _is_a_method(value):
-            yield attribute, "is a setting of the class that extends GraphRules, and of no manifest"
-
-
-def _misspelled(owner: type) -> dict[str, str]:
-    """The names in the body of a manifest class that are close to one that
-    graphstage reads, each with that one. A method is compared with the
-    methods of a manifest, and any other value with its attributes."""
-    found = {}
-
-    for attribute, value in vars(owner).items():
-        if attribute.startswith("_") or attribute in _ATTRIBUTES:
-            continue
-
-        close = near(attribute, _METHODS if _is_a_method(value) else _ATTRIBUTES)
-
-        if close is not None:
-            found[attribute] = close
-
-    return found
-
-
-def _is_a_method(value: object) -> bool:
-    return isinstance(value, (types.FunctionType, staticmethod, classmethod))
-
-
-def _settings(loading: _Loading) -> dict[str, object]:
-    """What the one GraphRules class of the commit declares, by the names of
-    its attributes. Empty when there is none, and when there are several.
-
-    A class that another class of the commit extends is a base and declares
-    nothing itself."""
-    classes = [
-        (path, name, cls)
-        for path, name, cls in loading.classes()
-        if issubclass(cls, GraphRules)
-    ]
-    extended = {
-        base
-        for _, _, cls in classes
-        for base in cls.__mro__[1:]
-    }
-    declared = [
-        each
-        for each in classes
-        if each[2] not in extended
-    ]
-
-    if len(declared) == 1:
-        declaration = _Declaration(*declared[0], loading)
-
-        if declaration.instance is not None:
-            return _read_settings(declaration)
-
-        loading.incomplete.add(declaration.path)
-    elif declared:
-        listed = " and ".join(
-            f"{name} in {path}"
-            for path, name, _ in declared
-        )
-        loading.refuse(
-            declared[1][0],
-            f"declares GraphRules a second time: {listed}; a repository has one such class, so "
-            "move the settings of both into it",
-        )
-        loading.incomplete.add(declared[1][0])
-    elif not _may_declare_the_graph(loading):
-        loading.refuse(
-            MANIFESTS,
-            "no module declares the rules of the graph as a whole; write `from graphstage import "
-            "GraphRules` and `class Graph(GraphRules): pass` in one, such as manifests/graph.py",
-        )
-
-    return {}
-
-
-def _may_declare_the_graph(loading: _Loading) -> bool:
-    """Whether a module with an error can be the one that declares the
-    GraphRules: its text names them, or was not read."""
-    return any(
-        "GraphRules" in loading.failed.get(path, "GraphRules")
-        for path in loading.incomplete
-    )
-
-
-def _read_settings(declaration: _Declaration) -> dict[str, object]:
-    settings = {"node_labels": declaration.read("node_labels", _plain_names)}
-
-    if not declaration.sound:  # A target can name a label that the list was to hold.
-        declaration.loading.incomplete.add(declaration.path)
-
-    for name, check in _SETTINGS.items():
-        if name not in settings:
-            settings[name] = declaration.read(name, check)
-
-    nesting, allowed = settings["nesting"], settings["relationship_types"]
-
-    if isinstance(nesting, ParentEdge) and allowed is not None and nesting.type not in allowed:
-        declaration.refuse(
-            "nesting",
-            f"gives relationships {_unlisted(nesting.type, allowed)}; list it, or set nesting to a "
-            'ParentEdge with a listed type, to "fail" or to "ignore"',
-        )
-
-    return settings
-
-
-def _loaded(
-    path: str,
-    name: str,
-    cls: type[NodeManifest],
-    loading: _Loading,
-) -> Loaded | None:
-    """A manifest with its declarations checked. None for a class with
-    `abstract=True`, which is no manifest, and for one without labels. Where
-    another declaration has a problem, None or nothing stands in its place,
-    so that the checks of what manifests declare together still run."""
-    if is_abstract(cls):
-        for attribute in ("label", "labels"):
-            if _declared_by(cls, attribute) is not None:
-                loading.refuse(
-                    path,
-                    f"{name}.{attribute} is set, and a class with abstract=True puts no label on "
-                    "a node; set it on the classes that extend this one",
-                    f"{_dataset_of(path)}.{name}",
-                )
-
-        return None
-
-    declaration = _Declaration(path, name, cls, loading)
-
-    if declaration.instance is None:
-        loading.incomplete.add(path)
-
-        return None
-
-    labels = _labels(declaration)
-
-    if labels is None:
-        loading.incomplete.add(path)
-
-    read = declaration.read
-    matches = read("matches", _method("matches", "ctx"))
-    project = read("project", _method("project", "ctx", "node"))
-    takes_a_file, folder = read("layout", _layout) or (False, None)
-    found = Loaded(
-        dataset=_dataset_of(path),
-        qualname=declaration.qualname,
-        manifest=declaration.instance,
-        labels=labels,
-        identity=read("identity", _identity),
-        file=takes_a_file,
-        folder=folder,
-        edges=read("edges", _list_of(EdgeRule)) or (),
-        parent_edges=read("parent_edges", _list_of(ParentEdge)) or (),
-        parent_required=read("parent_required", _yes_no_or_method),
-        on_delete=read("on_delete", _one_of("block", "cascade")),
-        flatten=read("flatten", _prefixes),
-        ignore_fields=read("ignore_fields", _names),
-        projects=getattr(project, "__func__", None) is not NodeManifest.project,
-    )
-
-    if takes_a_file and getattr(matches, "__func__", None) is NodeManifest.matches:
-        declaration.lacks(
-            "is missing, and a manifest whose layout takes a data file says which files are "
-            "its records, such as `def matches(self, ctx)` with "
-            '`return ctx.path.startswith("refuges/")`',
-            "matches",
-        )
-
-    return found if labels else None
-
-
-def _labels(declaration: _Declaration) -> frozenset[str] | None:
-    """The labels of a manifest, from the one of `label` and `labels` that it
-    sets, or None after noting what is wrong with them. They are the first
-    attributes to be read."""
-    label = declaration.read("label", _label)
-    labels = declaration.read("labels", _plain_names)
-
-    if label is not None and labels is not None:
-        declaration.refuse(
-            "labels",
-            "is set, and so is label; set one of the two (`label = None` takes back one that a "
-            "base class sets)",
-        )
-    elif label is None and not labels and declaration.sound:
-        declaration.lacks(
-            'is missing; write label = "Refuge", or labels = ("Place", "Refuge"). A base class '
-            f"that is no manifest is a `class {declaration.name}(NodeManifest, abstract=True)`",
-            "label",
-            "labels",
-        )
-
-    return (labels or frozenset([label])) if declaration.sound else None
-
-
-# --- what the manifests declare together --------------------------------------
-
-
-def _each_rule(
-    manifests: tuple[Loaded, ...],
-) -> Iterator[tuple[Loaded, str, EdgeRule | ParentEdge]]:
-    """Every EdgeRule and ParentEdge once, with its manifest and the name by
-    which messages call it. Classes that extend one base share its rules."""
-    seen = set()
-
-    for loaded in manifests:
-        for attribute, shown_as in (("edges", ("field", "type")), ("parent_edges", ("type",))):
-            for rule in getattr(loaded, attribute):
-                if id(rule) in seen:
-                    continue
-
-                seen.add(id(rule))
-                name = loaded.qualname.removeprefix(f"{loaded.dataset}.")
-                arguments = ", ".join(
-                    f'"{getattr(rule, each)}"'
-                    for each in shown_as
-                    if getattr(rule, each) is not None
-                )
-                called = f"{type(rule).__name__}({arguments})"
-
-                yield loaded, f"{name}.{attribute}: {called}", rule
-
-
-def _path_of_module(loaded: Loaded) -> str:
-    return f"{MANIFESTS}/{loaded.dataset}.py"
-
-
-def _check_the_layouts(
-    manifests: tuple[Loaded, ...],
-    loading: _Loading,
-) -> None:
-    """Refuse two manifests that name one marker and give one file of its
-    folder two meanings."""
-    named: dict[tuple[str, str], tuple[str, Loaded]] = {}
-
-    for loaded in manifests:
-        if loaded.folder is None:
-            continue
-
-        marker = loaded.folder.marker
-        meanings = {
-            name: f'Ignored("{name}")'
-            for name in loaded.folder.ignored
-        }
-
-        for part in loaded.folder.parts:
-            into = f', into="{part.into}"' if part.into else ""
-            meanings[part.name] = f'Part("{part.name}"{into})'
-
-        for name, meaning in meanings.items():
-            first, other = named.setdefault((marker, name), (meaning, loaded))
-
-            if meaning != first:
-                loading.refuse(
-                    _path_of_module(loaded),
-                    f"{loaded.qualname} has {meaning} in the layout of {marker}, and "
-                    f"{other.qualname} has {first}; manifests with one marker name a file the "
-                    "same way",
-                    loaded.qualname,
-                )
-
-
-def _check_the_types(
-    manifests: tuple[Loaded, ...],
-    settings: dict[str, object],
-    loading: _Loading,
-) -> None:
-    """Refuse a rule whose relationship type `relationship_types` leaves
-    out."""
-    allowed = settings.get("relationship_types")
-
-    if allowed is None:
-        return
-
-    for loaded, called, rule in _each_rule(manifests):
-        if rule.type is not None and rule.type not in allowed:
-            loading.refuse(
-                _path_of_module(loaded),
-                f"{called} gives relationships {_unlisted(rule.type, allowed)}",
-                loaded.qualname,
-            )
-
-
-def _unlisted(type_: str, allowed: frozenset[str]) -> str:
-    return f"of the type {type_}, which relationship_types leaves out{_close(type_, allowed)}"
-
-
-def _checked_gates(
-    manifests: tuple[Loaded, ...],
-    settings: dict[str, object],
-    loading: _Loading,
-) -> dict[object, Gate]:
-    """The gate of each `target` and `parent`. A name that a module with a
-    problem of its own may declare is not reported as missing."""
-    gates: dict[object, Gate] = {}
-    incomplete = set(map(_dataset_of, loading.incomplete))
-
-    for loaded, called, rule in _each_rule(manifests):
-        argument = "target" if isinstance(rule, EdgeRule) else "parent"
-        written = getattr(rule, argument)
-
-        if written is None:
-            continue
-
-        try:
-            gates[written] = _gate(written, manifests, settings.get("node_labels"), incomplete)
-        except _Refused as exc:
-            loading.refuse(_path_of_module(loaded), f"{called}: {argument} {exc}", loaded.qualname)
-
-    return gates
-
-
-def _gate(
-    written: object,
-    manifests: tuple[Loaded, ...],
-    node_labels: frozenset[str] | None,
-    incomplete: Iterable[str] = (),
-) -> Gate:
-    """The gate that a target stands for. `incomplete` names the modules whose
-    manifests are not all at hand."""
-    each = written.alternatives if isinstance(written, AnyOf) else (written,)
-    found, problems = [], []
-
-    for one in each:
-        try:
-            found.extend(_alternatives(one, manifests, node_labels, incomplete))
-        except _Refused as exc:
-            problems.append(str(exc))
-
-    _refuse("; ".join(problems) or None)
-    found = list(dict.fromkeys(found))
-    text = " or ".join(
-        ":".join(sorted(labels))
-        for labels in found
-    )
-
-    return Gate(text, tuple(found))
-
-
-def _alternatives(
-    one: object,
-    manifests: tuple[Loaded, ...],
-    node_labels: frozenset[str] | None,
-    incomplete: Iterable[str],
-) -> list[frozenset[str]]:
-    """The sets of labels that a manifest class, a `Label` or the name of a
-    module stands for."""
-    labels = {
-        label
-        for loaded in manifests
-        for label in loaded.labels
-    }
-
-    if isinstance(one, Label):
-        known = labels | (node_labels or set())
-
-        if one.name not in known and not incomplete:
-            raise _Refused(
-                f'Label("{one.name}") names a label that no manifest gives and that node_labels '
-                f"does not list{_close(one.name, known)}"
-            )
-
-        return [frozenset([one.name])]
-
-    if isinstance(one, str):
-        found = [
-            loaded.labels
-            for loaded in manifests
-            if loaded.dataset == one
-        ]
-
-        if not found and one not in incomplete:
-            is_a_label = f'; {one} is a label, which is Label("{one}")' if one in labels else ""
-
-            raise _Refused(
-                f'"{one}" names no module under {MANIFESTS}/ that has a manifest'
-                f"{is_a_label or _close_module(one, manifests)}"
-            )
-
-        return found
-
-    found = [
-        loaded.labels
-        for loaded in manifests
-        if type(loaded.manifest) is one
-    ]
-
-    if not found and not incomplete:
-        raise _Refused(f"{one.__name__} is a class that is no manifest of this commit")
-
-    return found
-
-
-def _close(name: str, known: Iterable[str]) -> str:
-    """The end of a message about an unknown name."""
-    close = near(name, sorted(known))
-
-    return f"; {close} is close" if close else ""
-
-
-def _close_module(name: str, manifests: tuple[Loaded, ...]) -> str:
-    """The end of a message about a name that leads to no module. The name can
-    leave out a module's folder, or be the path of its file or the name of a
-    class in it."""
-    modules = sorted({
-        loaded.dataset
-        for loaded in manifests
-    })
-    parts = re.split(r"[/.]", name)
-    meant = [
-        module
-        for module in modules
-        if module.rpartition("/")[2] in parts
-    ]
-
-    return _close(name, modules) or (f'; "{meant[0]}" is one' if meant else "")
-
-
-# --- the rules id -------------------------------------------------------------
-
-
-def _rules_id(loading: _Loading) -> str:
-    """A digest of everything under `manifests/` and of what the manifests run
-    on, by which a load knows that the rules of a graph are still the same."""
-    libyaml = yaml._yaml.get_version_string() if yaml.__with_libyaml__ else None
-    parts = {
-        "manifests": loading.tree.entry(MANIFESTS).oid,
-        "packages": _packages(loading),
-        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-        "pyyaml": yaml.__version__,
-        "libyaml": libyaml,
-    }
-
-    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
-
-
-def _packages(loading: _Loading) -> dict[str, str]:
-    """The digest of each installed package that the manifests import, apart
-    from the standard library and graphstage.
-
-    Only the manifests say which packages count. The packages that these
-    import in turn depend on what else the process has loaded, and one commit
-    has to have one id in every process."""
-    names = {
-        name
-        for run, _ in loading.modules.values()
-        for name in (*run.packages, *_modules_in(run))
-    }
-
-    return {
-        name: _digest(_places(name))
-        for name in names - sys.stdlib_module_names - {"graphstage"}
-    }
-
-
-def _imports(source: ast.AST) -> Iterator[str]:
-    """The first part of each name that the import statements of a module
-    read, also of those inside its functions."""
-    for node in ast.walk(source):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                yield alias.name.partition(".")[0]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            yield node.module.partition(".")[0]
-
-
-def _modules_in(run: _ModuleRun) -> Iterator[str]:
-    """The first part of the name of each module that a manifest module holds,
-    such as one that `importlib` gave."""
-    for value in run.namespace.values():
-        name = _namespace_of(value).get("__name__")
-
-        if isinstance(name, str):
-            yield name.partition(".")[0]
-
-
-def _namespace_of(value: object) -> dict:
-    """What a module holds, and nothing for any other value. It is read past
-    the module's own `__getattribute__`: a module that
-    `importlib.util.LazyLoader` made would run its import."""
-    if not issubclass(type(value), types.ModuleType):
-        return {}
-
-    return object.__getattribute__(value, "__dict__")
-
-
-def _places(name: str) -> tuple[str, ...]:
-    """The folders of a package, or the file of a module that is one file.
-    Empty for a module that a program made, and for one that is not
-    installed."""
-    try:
-        spec = importlib.util.find_spec(name)
-    except (ImportError, ValueError):  # A module that a program made has no spec.
-        return ()
-
-    if spec is None:
-        return ()
-
-    if spec.submodule_search_locations:
-        return tuple(spec.submodule_search_locations)
-
-    return (spec.origin,) if spec.has_location else ()
-
-
-@cache
-def _digest(places: tuple[str, ...]) -> str:
-    """The digest of a package's files, read once in a process. It runs the
-    code that it has loaded, whatever changes on disk later."""
-    digest = hashlib.sha256()
-
-    for place in map(Path, places):
-        files = sorted(place.rglob("*")) if place.is_dir() else [place]
-
-        for file in files:
-            if "__pycache__" in file.parts or not file.is_file():
-                continue
-
-            content = hashlib.sha256(file.read_bytes()).hexdigest()
-            digest.update(f"{file.relative_to(place.parent).as_posix()} {content}\n".encode())
-
-    return digest.hexdigest()

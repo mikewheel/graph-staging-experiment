@@ -26,6 +26,13 @@ Value = Scalar | list[Scalar]
 LARGEST_OFFSET = timedelta(hours=18)  # of a datetime in Neo4j, in either direction
 _NANOSECONDS = 1000  # in a microsecond, the smallest step of a Python time
 
+"""
+The classes of a zone that is a fixed offset, by module and name. The driver
+takes its zones from pytz, which has one object for the zone UTC and for an
+offset of zero.
+"""
+_FIXED_OFFSETS = {("datetime", "timezone"), ("pytz", "_FixedOffset"), ("pytz", "UTC")}
+
 
 def type_name(value: object) -> str | None:
     """How messages name the type of a value, and None for a value that no
@@ -102,7 +109,7 @@ def _scalar_problem(value: object) -> str | None:
     kind = type_name(value)
 
     if kind is None:
-        return f"is {shown(value)}, a value of the type {type(value).__name__} that no property holds"
+        return f"is a value of the type {type(value).__name__} that no property holds"
 
     if kind == "text" and not is_unicode(value):
         return "holds half of a surrogate pair, which is no valid text"
@@ -285,7 +292,10 @@ class Unreadable:
 
 def value_from_driver(value: object) -> object:
     """A property value as the driver returns it, in the types of this module.
-    The driver has classes of its own for dates and times."""
+    The driver has classes of its own for dates and times.
+
+    A value in a named zone is not asked for its offset. For a zone of
+    `zoneinfo`, the driver's answer ends the Python process."""
     if isinstance(value, list):
         return [
             value_from_driver(element)
@@ -298,11 +308,10 @@ def value_from_driver(value: object) -> object:
     if type(value).__module__ != "neo4j.time" or not hasattr(value, "to_native"):
         return Unreadable(shown(value))
 
-    zone = getattr(getattr(value, "tzinfo", None), "zone", None)
+    zone = getattr(value, "tzinfo", None)
 
-    # The driver gives an offset of zero and the zone named UTC as one object.
-    if zone not in (None, "UTC"):
-        return Unreadable(f"{value.iso_format()}[{zone}]")
+    if zone is not None and (type(zone).__module__, type(zone).__name__) not in _FIXED_OFFSETS:
+        return Unreadable(f"{value.replace(tzinfo=None).iso_format()}[{zone}]")
 
     native = None if getattr(value, "nanosecond", 0) % _NANOSECONDS else _native(value)
 

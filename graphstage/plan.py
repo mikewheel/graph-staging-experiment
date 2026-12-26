@@ -554,26 +554,26 @@ def _describe_name(name: tuple[str, str, int]) -> str:
 
 def _describe_pending(edge: PendingEdge) -> str:
     end = visible(edge.src if edge.missing == "src" else edge.dst)
-    why = (
-        f"no source has the key {end}"
-        if edge.reason == "no_source"
-        else f"{end} lacks the labels that the rule asks for"
-    )
+    why = f"{end} is no {visible(edge.gate)}" if edge.gate else f"no source has the key {end}"
 
     return f"? {_arrow(edge)}  [{why}]"
 
 
 def describe_entry(entry: CompileWarning | CompileError) -> str:
     """A warning or an error as a printed plan shows it. A detail of several
-    lines keeps them, indented under the first, and so does the list of the
-    first places of a mistake that was found several times."""
+    lines keeps them, indented under the first. The rule that found it and,
+    for a mistake that was found several times, the first places follow on
+    lines of their own."""
     mark = "x" if isinstance(entry, CompileError) else "!"
-    text = f"{mark} {visible(entry.code)} {visible(entry.subject)}: {visible_block(entry.detail, '      ')}"
+    lines = [f"{mark} {visible(entry.code)} {visible(entry.subject)}: {visible_block(entry.detail, '      ')}"]
 
-    if entry.count == 1:
-        return text
+    if entry.rule is not None:
+        lines.append(f"rule: {visible(entry.rule)}")
 
-    return f"{text}\n      {_describe_places(entry)}"
+    if entry.count > 1:
+        lines.append(_describe_places(entry))
+
+    return "\n      ".join(lines)
 
 
 def _describe_places(entry: CompileWarning | CompileError) -> str:

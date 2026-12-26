@@ -17,7 +17,17 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from .errors import OpError, PlanFormatError
-from .model import Edge, Key, NodeRecord, Snapshot, frozen_props, several_names
+from .model import (
+    KEY_PROP,
+    RESERVED_LABELS,
+    STAGED_MARK,
+    Edge,
+    Key,
+    NodeRecord,
+    Snapshot,
+    frozen_props,
+    several_names,
+)
 from .text import is_name, is_quotable, is_unicode, printable, shown, visible
 from .values import (
     Value,
@@ -27,10 +37,6 @@ from .values import (
     value_problem,
     value_to_json,
 )
-
-RESERVED_LABELS = ("_Staged", "_StagingMeta")  # of every staged node, and of the ledger
-KEY_PROP = "_key"  # holds the key of a staged node
-STAGED_MARK = "_staged"  # is true on every relationship that graphstage writes
 
 # --- state ops ----------------------------------------------------------------
 
@@ -159,8 +165,9 @@ class PendingEdge(_WithProps):
 
     `missing` says which end waits, "src" or "dst". `reason` is "no_source"
     when no source has that key, and "gate" when the node lacks the labels
-    that the rule asks for. `places` holds the path and the place of each
-    statement that gives the relationship."""
+    that the rule asks for, which `gate` then names, such as "Refuge or
+    Campground". `places` holds the path and the place of each statement that
+    gives the relationship."""
 
     src: Key
     type: str
@@ -169,6 +176,7 @@ class PendingEdge(_WithProps):
     reason: str
     props: Mapping[str, Value] = field(default_factory=dict)
     places: tuple[tuple[str, str], ...] = ()
+    gate: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "props", frozen_props(self.props))
@@ -376,6 +384,7 @@ _FIELDS: dict[type, dict[str, Check]] = {
         "reason": _one_of("no_source", "gate"),
         "props": _props(STAGED_MARK),
         "places": _places,
+        "gate": _text,
     },
     CompileWarning: _ENTRY,
     CompileError: _ENTRY,
@@ -409,6 +418,12 @@ def _problem(kind: type, fields: Mapping[str, object]) -> str | None:
 
     if both:
         return f"{kind.__name__} both sets and unsets {shown(both[0])}{_whose('set', fields)}"
+
+    if kind is PendingEdge and (fields["reason"] == "gate") != (fields["gate"] != ""):
+        return (
+            "PendingEdge.gate names the labels that a node lacks, so it goes with the reason 'gate' "
+            f"and with no other{_whose('gate', fields)}"
+        )
 
     return None
 

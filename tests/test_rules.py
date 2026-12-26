@@ -17,10 +17,10 @@ from pathlib import Path
 
 import pytest
 
-from graphstage import loader
+from graphstage import fingerprint
 from graphstage.errors import RulesError
 from graphstage.gitio import TreeView
-from graphstage.loader import Rules, load_rules
+from graphstage.loader import load_rules
 from graphstage.manifest import (
     EdgeRule,
     FieldIdentity,
@@ -34,7 +34,9 @@ from graphstage.manifest import (
     PathIdentity,
     any_of,
     canon,
+    property_problem,
 )
+from graphstage.rules import Rules
 from tests.support.repos import graph_repo
 
 pytestmark = pytest.mark.compiler
@@ -111,6 +113,10 @@ def test_a_mapping_gives_a_property_another_name_than_its_field():
         (
             lambda: EdgeRule("links", "NEAR", key_from="to", props_from={"_staged": "miles"}),
             "props_from names the property _staged, which graphstage writes for itself",
+        ),
+        (
+            lambda: EdgeRule("links", "NEAR", key_from="to", props_from={"_key": "miles"}),
+            "props_from names the property _key, which graphstage writes for itself",
         ),
         (
             lambda: EdgeRule("links", "NEAR", key_from="to", props_from=("mi`les",)),
@@ -264,7 +270,7 @@ def test_a_folder_keeps_its_parts_and_its_ignored_files_apart():
         (lambda: any_of(), "any_of: needs at least one alternative"),
         (lambda: any_of(File(), File()), 'any_of(File(), Folder("track.yaml")), one of each'),
         (
-            lambda: any_of(File(), Folder("track.yaml"), Folder("trail.yaml")),
+            lambda: any_of(File(), Folder("track.yaml"), Folder("walk.yaml")),
             'any_of(File(), Folder("track.yaml")), one of each',
         ),
         (lambda: any_of(File(), "tracks"), 'any_of(File(), Folder("track.yaml")), one of each'),
@@ -293,6 +299,28 @@ def test_alternatives_inside_alternatives_are_one_list():
 def test_an_identity_describes_itself_as_it_is_written():
     assert FieldIdentity("id").describe() == 'FieldIdentity("id")'
     assert PathIdentity().describe() == "PathIdentity()"
+
+
+@pytest.mark.parametrize(
+    "name, problem",
+    [
+        ("miles", None),
+        ("length in miles", None),
+        ("größe", None),
+        ("_key", "names the property _key, which graphstage writes for itself"),
+        ("_staged", "names the property _staged, which graphstage writes for itself"),
+        ("", "names the property '', and a name is text that is not empty"),
+        (5, "names the property 5, and a name is text that is not empty"),
+        ("mi`les", "and a name cannot hold a backtick, a backslash or a character that does not print"),
+        ("mi\\les", "and a name cannot hold a backtick, a backslash or a character that does not print"),
+        ("mi\nles", "and a name cannot hold a backtick, a backslash or a character that does not print"),
+        ("\ud800", "and a name cannot hold a backtick, a backslash or a character that does not print"),
+    ],
+)
+def test_a_property_name_from_a_data_file_follows_one_rule(name, problem):
+    found = property_problem(name)
+
+    assert found is None if problem is None else found.endswith(problem)
 
 
 # --- what the loader makes of a repository --------------------------------------
@@ -337,13 +365,13 @@ def test_the_rules_hold_what_the_manifests_declare(tmp_path):
     rules = rules_of(
         tmp_path,
         {
-            "parks/agencies.py": AGENCIES,
-            "parks/refuges.py": REFUGES.replace("agencies", "parks/agencies"),
+            "reserves/agencies.py": AGENCIES,
+            "reserves/refuges.py": REFUGES.replace("agencies", "reserves/agencies"),
         },
     )
     agencies, refuges = rules.manifests
 
-    assert (agencies.dataset, agencies.qualname) == ("parks/agencies", "parks/agencies.Agencies")
+    assert (agencies.dataset, agencies.qualname) == ("reserves/agencies", "reserves/agencies.Agencies")
     assert (agencies.file, agencies.folder, agencies.identity) == (True, None, None)
     assert (agencies.on_delete, agencies.parent_required) == ("block", False)
     assert not agencies.projects
@@ -458,15 +486,15 @@ class Graph(GraphRules):
 
 
 def test_a_second_graph_rules_class_is_refused(tmp_path):
-    second = "class Parks(GraphRules):\n    pass\n"
+    second = "class Reserves(GraphRules):\n    pass\n"
     (error,) = refusals(
         tmp_path,
-        {"graph.py": "class Graph(GraphRules):\n    pass\n", "parks.py": second},
+        {"graph.py": "class Graph(GraphRules):\n    pass\n", "reserves.py": second},
     )
 
     assert error == (
-        "manifests/parks.py: declares GraphRules a second time: Graph in manifests/graph.py and "
-        "Parks in manifests/parks.py; a repository has one such class, so move the settings of "
+        "manifests/reserves.py: declares GraphRules a second time: Graph in manifests/graph.py and "
+        "Reserves in manifests/reserves.py; a repository has one such class, so move the settings of "
         "both into it"
     )
 
@@ -731,7 +759,7 @@ class Closures(NodeManifest):
     return {
         "agencies.py": AGENCIES,
         "closures.py": more + alerts,
-        "places.py": EXTENDS_RECORD.replace("Agencies", "Parks").replace('"Agency"', '"Park"'),
+        "places.py": EXTENDS_RECORD.replace("Agencies", "Reserves").replace('"Agency"', '"Reserve"'),
         "refuges.py": REFUGES,
         "tracks.py": TRACKS,
     }
@@ -752,11 +780,11 @@ class Camps(NodeManifest):
         ("Camps", "Camp:Place", [{"Camp", "Place"}]),
         ('Label("Track")', "Track", [{"Track"}]),
         ('"tracks"', "Place:Track", [{"Place", "Track"}]),
-        ('"places"', "Park or Region", [{"Park"}, {"Region"}]),
+        ('"places"', "Reserve or Region", [{"Reserve"}, {"Region"}]),
         (
-            'any_of("places", Label("Track"), Label("Park"))',
-            "Park or Region or Track",
-            [{"Park"}, {"Region"}, {"Track"}],
+            'any_of("places", Label("Track"), Label("Reserve"))',
+            "Reserve or Region or Track",
+            [{"Reserve"}, {"Region"}, {"Track"}],
         ),
         ('Label("Seasonal")', "Seasonal", [{"Seasonal"}]),
     ],
@@ -799,7 +827,7 @@ NO_MODULE = "names no module under manifests/ that has a manifest"
         ('"agency"', f'"agency" {NO_MODULE}'),
         ('"graph"', f'"graph" {NO_MODULE}'),
         ('"track"', f'"track" {NO_MODULE}; tracks is close'),
-        ('"camps"', f'"camps" {NO_MODULE}; "parks/camps" is one'),
+        ('"camps"', f'"camps" {NO_MODULE}; "reserves/camps" is one'),
         ('"manifests/tracks.py"', f'"manifests/tracks.py" {NO_MODULE}; "tracks" is one'),
         ('"tracks.Tracks"', f'"tracks.Tracks" {NO_MODULE}; "tracks" is one'),
         ('"Refuge"', f'"Refuge" {NO_MODULE}; Refuge is a label, which is Label("Refuge")'),
@@ -823,7 +851,7 @@ def test_a_target_that_leads_to_no_manifest_is_refused(
 ):
     untold = 'Untold = type("Untold", (NodeManifest,), {"label": "Untold"})\nKEPT = [Untold]\n'
     keeps = f"{untold}del Untold\n\n\n"
-    modules = with_target(target.replace("Untold", "KEPT[0]"), keeps) | {"parks/camps.py": CAMPS}
+    modules = with_target(target.replace("Untold", "KEPT[0]"), keeps) | {"reserves/camps.py": CAMPS}
     (error,) = refusals(tmp_path, modules)
 
     assert error == (
@@ -853,10 +881,10 @@ def test_a_manifest_with_a_wrong_label_is_not_reported_as_missing_too(
     tmp_path,
     target,
 ):
-    camps = CAMPS.replace('("Place", "Camp")', '("Camp", "Camp Site")')
+    camps = CAMPS.replace('("Place", "Camp")', '("Camp", "Camp Spot")')
     (error,) = refusals(tmp_path, with_target(target, camps))
 
-    assert error.startswith("manifests/closures.py: Camps.labels holds 'Camp Site'")
+    assert error.startswith("manifests/closures.py: Camps.labels holds 'Camp Spot'")
 
 
 def test_a_wrong_target_is_reported_beside_other_problems(tmp_path):
@@ -890,7 +918,7 @@ def test_a_manifest_reports_its_other_problems_beside_a_wrong_label(tmp_path):
     [
         ('    node_labels = "Seasonal"\n', "Graph.node_labels must be a tuple of names"),
         (
-            '    node_labels = ("Seasonal",)\n\n\nclass Parks(GraphRules):\n    pass\n',
+            '    node_labels = ("Seasonal",)\n\n\nclass Reserves(GraphRules):\n    pass\n',
             "declares GraphRules a second time",
         ),
         (
@@ -1003,14 +1031,14 @@ def test_the_type_of_nesting_has_to_be_in_the_list_too(tmp_path):
 
 @pytest.fixture
 def installed(tmp_path, monkeypatch) -> Path:
-    """A folder of installed packages. `park_kit.trails` imports
-    `park_words`."""
+    """A folder of installed packages. `reserve_kit.walks` imports
+    `reserve_words`."""
     folder = tmp_path / "installed"
     texts = {
-        "park_kit/__init__.py": "",
-        "park_kit/trails.py": "import park_words\n\nSIZE = 3\n",
-        "park_kit/data/words.txt": "track\n",
-        "park_words.py": "",
+        "reserve_kit/__init__.py": "",
+        "reserve_kit/walks.py": "import reserve_words\n\nSIZE = 3\n",
+        "reserve_kit/data/words.txt": "track\n",
+        "reserve_words.py": "",
     }
 
     for path, text in texts.items():
@@ -1026,10 +1054,10 @@ def installed(tmp_path, monkeypatch) -> Path:
 
 def forget_packages() -> None:
     """Leave the packages of a test unloaded, as in a new process."""
-    loader._digest.cache_clear()
+    fingerprint._digest.cache_clear()
 
     for name in list(sys.modules):
-        if name.partition(".")[0] in ("park_kit", "park_words"):
+        if name.partition(".")[0] in ("reserve_kit", "reserve_words"):
             del sys.modules[name]
 
 
@@ -1055,13 +1083,13 @@ def test_the_id_follows_the_manifests_and_no_data_file(tmp_path):
 @pytest.mark.parametrize(
     "imports, path, follows",
     [
-        ("import park_kit", "park_kit/trails.py", True),
-        ("import park_kit", "park_kit/data/words.txt", True),
-        ("import park_kit", "park_kit/__pycache__/trails.cpython-312.pyc", False),
-        ("import park_kit.trails", "park_words.py", False),
-        ("import park_words", "park_words.py", True),
-        ("from park_kit.trails import SIZE", "park_kit/trails.py", True),
-        ("import importlib\n\nkit = importlib.import_module('park_kit')", "park_kit/trails.py", True),
+        ("import reserve_kit", "reserve_kit/walks.py", True),
+        ("import reserve_kit", "reserve_kit/data/words.txt", True),
+        ("import reserve_kit", "reserve_kit/__pycache__/walks.cpython-312.pyc", False),
+        ("import reserve_kit.walks", "reserve_words.py", False),
+        ("import reserve_words", "reserve_words.py", True),
+        ("from reserve_kit.walks import SIZE", "reserve_kit/walks.py", True),
+        ("import importlib\n\nkit = importlib.import_module('reserve_kit')", "reserve_kit/walks.py", True),
     ],
 )
 def test_the_id_follows_the_files_of_the_packages_that_a_manifest_imports(
@@ -1088,11 +1116,11 @@ def test_the_id_follows_a_package_that_only_a_method_imports(
     tmp_path,
     installed,
 ):
-    inside = AGENCIES.replace("return ctx", "import park_kit\n\n        return ctx")
+    inside = AGENCIES.replace("return ctx", "import reserve_kit\n\n        return ctx")
     tree = committed(tmp_path, {"agencies.py": inside})
     before = load_rules(tree).id
     forget_packages()
-    (installed / "park_kit" / "data" / "words.txt").write_text("trail\n")
+    (installed / "reserve_kit" / "data" / "words.txt").write_text("walk\n")
 
     assert load_rules(tree).id != before
 
@@ -1117,8 +1145,8 @@ def test_a_commit_has_one_id_whatever_the_process_loaded_before(
     second commit loads more of the package that the first one imports."""
     repo, first, second = graph_repo(
         tmp_path / "data",
-        {"manifests/agencies.py": f"import park_kit.trails\n{IMPORTS}{AGENCIES}"},
-        parent_files={"manifests/agencies.py": f"import park_kit\n{IMPORTS}{AGENCIES}"},
+        {"manifests/agencies.py": f"import reserve_kit.walks\n{IMPORTS}{AGENCIES}"},
+        parent_files={"manifests/agencies.py": f"import reserve_kit\n{IMPORTS}{AGENCIES}"},
     )
     orders = [(first, second), (second, first)]
     found = []

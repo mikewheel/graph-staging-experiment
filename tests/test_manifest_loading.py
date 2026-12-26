@@ -31,9 +31,10 @@ import graphstage
 from graphstage import loader
 from graphstage.errors import RulesError
 from graphstage.gitio import TreeView
-from graphstage.loader import Loaded, load_rules, raised_at
+from graphstage.loader import load_rules
 from graphstage.manifest import EdgeRule, FieldIdentity
 from graphstage.ops import CompileError
+from graphstage.rules import Loaded, raised_at
 from tests.support.repos import GRAPH, LINK, SUBMODULE, graph_repo, mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
@@ -2267,6 +2268,29 @@ def test_threads_that_share_code_under_one_name_get_their_own_commit_or_an_error
     assert "shared_rules" not in sys.modules
 
 
+def test_a_class_refused_in_one_compile_is_no_problem_of_the_other(
+    tmp_path,
+    monkeypatch,
+    shared_rules,
+):
+    """A second compile begins while `shared.py` of the first runs, and calls
+    its function. The class that it asks for is none that the first left
+    without a name."""
+    meeting = types.ModuleType("meeting")
+    monkeypatch.setitem(sys.modules, "meeting", meeting)
+    waits = "\nimport meeting\n\nmeeting.hook()\n"
+    repo, first, second = graph_repo(
+        tmp_path / "data",
+        {"manifests/things.py": READS_WITH_IMPORTLIB},
+        parent_files={"manifests/shared.py": shares(EACH_TIME) + waits},
+    )
+    refused = []
+    meeting.hook = lambda: refused.append(refusal(repo, second))
+
+    assert dict(labelled(repo, first)) == {"shared.Parts": "Part"}
+    assert refused == [f"manifests/things.py: {BUILT_FOR_ANOTHER_COMPILE}"]
+
+
 SHARES_A_PREFIX = '''\
 import sys
 
@@ -2856,7 +2880,7 @@ def test_a_module_that_declares_nothing_is_refused_unless_it_is_an_init_file(
 ):
     repo, _, head = graph_repo(
         tmp_path,
-        {"manifests/__init__.py": "", "manifests/parks/__init__.py": "", "manifests/tools.py": "SIZE = 3\n"},
+        {"manifests/__init__.py": "", "manifests/reserves/__init__.py": "", "manifests/tools.py": "SIZE = 3\n"},
     )
 
     assert refusal(repo, head) == (
@@ -2968,7 +2992,7 @@ def test_a_module_that_waits_for_a_failed_one_is_counted_at_its_error(
 
 
 def test_a_failed_module_is_not_reported_as_a_missing_target(tmp_path):
-    """`parks` and the label `Park` may be fine once parks.py runs."""
+    """`reserves` and the label `Reserve` may be fine once reserves.py runs."""
     uses = '''\
 from graphstage import EdgeRule, Label, NodeManifest
 
@@ -2976,8 +3000,8 @@ from graphstage import EdgeRule, Label, NodeManifest
 class Tracks(NodeManifest):
     label = "Track"
     edges = [
-        EdgeRule("park", "IN_PARK", target="parks"),
-        EdgeRule("near", "NEAR", target=Label("Park")),
+        EdgeRule("reserve", "IN_PARK", target="reserves"),
+        EdgeRule("near", "NEAR", target=Label("Reserve")),
         EdgeRule("agency", "MANAGED_BY", target="agencies"),
     ]
 
@@ -2986,11 +3010,11 @@ class Tracks(NodeManifest):
 '''
     repo, _, head = graph_repo(
         tmp_path,
-        {"manifests/parks.py": "import no_such_package\n", "manifests/tracks.py": uses},
+        {"manifests/reserves.py": "import no_such_package\n", "manifests/tracks.py": uses},
     )
-    parks, tracks = errors_of(repo, head)
+    reserves, tracks = errors_of(repo, head)
 
-    assert "no_such_package" in parks.detail
+    assert "no_such_package" in reserves.detail
     assert tracks.detail == (
         'Tracks.edges: EdgeRule("agency", "MANAGED_BY"): target "agencies" names no module under '
         "manifests/ that has a manifest"
@@ -3095,12 +3119,12 @@ def test_a_base_of_the_graph_rules_is_no_second_declaration(
 from shared_rules import Graph
 
 
-class Parks(Graph):
+class Reserves(Graph):
     ignore_paths = ("lookups/**",)
 '''
     repo, _, head = mini_repo(
         tmp_path,
-        {"manifests/graph.py": SHARES_THE_GRAPH, "manifests/parks.py": extends},
+        {"manifests/graph.py": SHARES_THE_GRAPH, "manifests/reserves.py": extends},
     )
     rules = load_rules(TreeView(repo, head))
 

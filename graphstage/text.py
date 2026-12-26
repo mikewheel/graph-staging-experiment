@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from datetime import date, time
 
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
@@ -21,11 +22,12 @@ def stable(text: str) -> str:
 
 
 def shown(value: object) -> str:
-    """A value as an error message quotes it: its `repr`, without memory
-    addresses, cut to a readable length. Python refuses to print an integer
-    of more than 4,300 digits, so such a number is given by its size."""
+    """A value as an error message quotes it: its `repr`, with sets in sorted
+    order and without memory addresses, cut to a readable length. A date or a
+    time is written as in a data file. Python refuses to print an integer of
+    more than 4,300 digits, so such a number is given by its size."""
     try:
-        text = stable(repr(value))
+        text = stable(_written(value))
     except Exception:
         text = f"<{type(value).__name__} object>"
 
@@ -33,6 +35,38 @@ def shown(value: object) -> str:
             text = f"<an integer of {value.bit_length()} bits>"
 
     return text if len(text) <= 80 else text[:77] + "..."
+
+
+def _written(value: object) -> str:
+    """The `repr` of a value, with the elements of each set in the order of
+    their texts. Python puts them in another order in each process."""
+    kind = type(value)
+
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+
+    if kind is dict:
+        items = ", ".join(
+            f"{_written(name)}: {_written(content)}"
+            for name, content in value.items()
+        )
+
+        return f"{{{items}}}"
+
+    if kind not in (list, tuple, set, frozenset) or not value:
+        return repr(value)
+
+    elements = list(map(_written, value))
+
+    if kind is list:
+        return f"[{', '.join(elements)}]"
+
+    if kind is tuple:
+        return f"({', '.join(elements)}{',' if len(elements) == 1 else ''})"
+
+    text = f"{{{', '.join(sorted(elements))}}}"
+
+    return text if kind is set else f"frozenset({text})"
 
 
 def failure(exc: BaseException) -> str:

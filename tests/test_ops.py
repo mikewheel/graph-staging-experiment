@@ -54,7 +54,7 @@ name of the op's field.
 UNFIT_PROPS = [
     ({"a": None}, "['a'] has no value; leave the field out"),
     ({"a": []}, "['a'] is an empty list"),
-    ({"a": b"x"}, "['a'] is b'x', a value of the type bytes that no property holds"),
+    ({"a": b"x"}, "['a'] is a value of the type bytes that no property holds"),
     ({"a": ["x", None]}, "['a'] is a list that holds an empty value"),
     ({"a": [1, 2.0]}, "['a'] is a list of several types (fraction, whole number)"),
     ({"a": [True, 1]}, "['a'] is a list of several types (truth value, whole number)"),
@@ -97,6 +97,13 @@ UNFIT_OPS = [
     (DeleteNode(5), "DeleteNode.key must be text, not 5"),
     (PendingEdge("a", "NEAR", "b", "end", "gate"), "PendingEdge.missing must be 'src' or 'dst', not 'end'"),
     (PendingEdge("a", "NEAR", "b", "dst", "late"), "PendingEdge.reason must be 'no_source' or 'gate', not 'late'"),
+    (PendingEdge("a", "NEAR", "b", "dst", "gate"), "PendingEdge.gate names the labels that a node lacks"),
+    (
+        PendingEdge("a", "NEAR", "b", "dst", "no_source", gate="Refuge"),
+        "PendingEdge.gate names the labels that a node lacks, so it goes with the reason 'gate' and with no "
+        "other (relationship ('a')-[NEAR]->('b'))",
+    ),
+    (PendingEdge("a", "NEAR", "b", "dst", "gate", gate=5), "PendingEdge.gate must be text, not 5"),
     (CompileWarning("CODE", "s", "d", rule=7), "CompileWarning.rule must be text, not 7"),
     (CompileError("CODE", "s", "d", count=0), "CompileError.count must be a whole number above 0, not 0"),
     (CompileError("CODE", "s", "d", count=True), "CompileError.count must be a whole number above 0, not True"),
@@ -148,7 +155,7 @@ VALUES = [
 ]
 FIT_OPS = [
     *(
-        CreateNode("k", frozenset({"Refuge", "Site"}), {"value": value})
+        CreateNode("k", frozenset({"Refuge", "Spot"}), {"value": value})
         for value in VALUES
     ),
     DeleteNode("k"),
@@ -160,6 +167,7 @@ FIT_OPS = [
     SetEdgeProps("a", "MANAGED_BY", "b", {"role": "owner"}, ("since",)),
     DeleteEdge("a", "MANAGED_BY", "b"),
     PendingEdge("a", "MANAGED_BY", "b", "dst", "no_source", {"since": time(9)}, (("refuge.yaml", "managers[0]"),)),
+    PendingEdge("a", "MANAGED_BY", "b", "src", "gate", gate="Refuge or Campground"),
     CompileWarning("UNCLAIMED_FILE", "drafts/", "1 file", count=2, places=(("drafts/a.yaml", ""),)),
     CompileError("DANGLING_REF", "refuges/q", "no source", file="f", place="p", key="k", side="to", rule="r"),
 ]
@@ -281,11 +289,11 @@ CLASHES = [
     (CreateNode("k", REFUGE, {}), CreateNode("k", REFUGE, {"a": 1}), "two CreateNode ops for the key 'k'"),
     (DeleteNode("k"), DeleteNode("k"), "two DeleteNode ops for the key 'k'"),
     (CreateNode("k", REFUGE, {}), SetProps("k", {"a": 1}), "CreateNode and SetProps for the key 'k'"),
-    (CreateNode("k", REFUGE, {}), AddLabel("k", "Site"), "AddLabel and CreateNode for the key 'k'"),
-    (DeleteNode("k"), RemoveLabel("k", "Site"), "DeleteNode and RemoveLabel for the key 'k'"),
+    (CreateNode("k", REFUGE, {}), AddLabel("k", "Spot"), "AddLabel and CreateNode for the key 'k'"),
+    (DeleteNode("k"), RemoveLabel("k", "Spot"), "DeleteNode and RemoveLabel for the key 'k'"),
     (SetProps("k", {"a": 1}), SetProps("k", {"b": 1}), "two SetProps ops for the key 'k'"),
-    (AddLabel("k", "Site"), RemoveLabel("k", "Site"), "AddLabel and RemoveLabel for the label 'Site' of the key 'k'"),
-    (AddLabel("k", "Site"), AddLabel("k", "Site"), "two AddLabel ops for the label 'Site' of the key 'k'"),
+    (AddLabel("k", "Spot"), RemoveLabel("k", "Spot"), "AddLabel and RemoveLabel for the label 'Spot' of the key 'k'"),
+    (AddLabel("k", "Spot"), AddLabel("k", "Spot"), "two AddLabel ops for the label 'Spot' of the key 'k'"),
     (CreateEdge("a", "NEAR", "b"), DeleteEdge("a", "NEAR", "b"), f"CreateEdge and DeleteEdge for {EDGE}"),
     (CreateEdge("a", "NEAR", "b"), CreateEdge("a", "NEAR", "b"), f"two CreateEdge ops for {EDGE}"),
     (
@@ -329,7 +337,7 @@ def test_two_ops_that_do_not_go_together_are_named(first, second, pair):
 FITTING = {
     "an update of the properties and of two labels": [
         SetProps("k", {"a": 1}, ("b",)),
-        AddLabel("k", "Site"),
+        AddLabel("k", "Spot"),
         RemoveLabel("k", "Old"),
     ],
     "nodes created with their relationships": [
@@ -442,7 +450,7 @@ def lookups(nodes: int) -> int:
             CreateNode(new, REFUGE, {"n": n}),
             CreateEdge(new, "NEAR", kept),
             SetProps(kept, {"n": n}),
-            AddLabel(kept, "Site"),
+            AddLabel(kept, "Spot"),
             DeleteEdge(old, "NEAR", kept),
             DeleteNode(old),
         ]
@@ -467,18 +475,18 @@ MIXED = [
     SetProps("mid", {"x": 1}, ("y",)),
     CreateNode("beta", REFUGE, {}),
     DeleteEdge("quux", "NEAR", "zeta"),
-    AddLabel("mid", "Site"),
+    AddLabel("mid", "Spot"),
     RemoveLabel("mid", "Old"),
-    AddLabel("early", "Site"),
+    AddLabel("early", "Spot"),
     CreateEdge("other", "NEAR", "alpha"),
     CreateNode("alpha", REFUGE, {}),
 ]
 IN_ORDER = (
     CreateNode("alpha", REFUGE, {}),
     CreateNode("beta", REFUGE, {}),
-    AddLabel("early", "Site"),
+    AddLabel("early", "Spot"),
     SetProps("mid", {"x": 1}, ("y",)),
-    AddLabel("mid", "Site"),
+    AddLabel("mid", "Spot"),
     RemoveLabel("mid", "Old"),
     CreateEdge("alpha", "NEAR", "beta"),
     SetEdgeProps("mid", "NEAR", "other", {"miles": 2}),
@@ -517,7 +525,7 @@ BEFORE = Snapshot(
 )
 AFTER = Snapshot(
     {
-        QUILLBROOK: NodeRecord({"Refuge", "Site"}, {"name": "Quillbrook", "opened": date(1987, 5, 2), "dogs": 1}),
+        QUILLBROOK: NodeRecord({"Refuge", "Spot"}, {"name": "Quillbrook", "opened": date(1987, 5, 2), "dogs": 1}),
         "agency-tamberly-lands": NodeRecord({"Agency"}, {}),
         TRACK: NodeRecord({"Track"}, {"miles": 2.5}),
     },
@@ -534,7 +542,7 @@ def test_the_ops_between_two_graphs():
     assert diff(BEFORE, AFTER) == (
         CreateNode(TRACK, {"Track"}, {"miles": 2.5}),
         SetProps(QUILLBROOK, {"dogs": 1, "opened": date(1987, 5, 2)}),
-        AddLabel(QUILLBROOK, "Site"),
+        AddLabel(QUILLBROOK, "Spot"),
         CreateEdge(QUILLBROOK, "HAS_TRACK", TRACK, {"order": 1}),
         SetEdgeProps(QUILLBROOK, "MANAGED_BY", "agency-tamberly-lands", {"role": "partner"}, ("since",)),
         DeleteEdge(QUILLBROOK, "NEAR", FERNHOLLOW),
@@ -558,7 +566,7 @@ def random_graph(rng: random.Random) -> Snapshot:
         }
 
     nodes = {
-        key: NodeRecord(rng.sample(["Refuge", "Site", "Old"], rng.randint(0, 3)), props())
+        key: NodeRecord(rng.sample(["Refuge", "Spot", "Old"], rng.randint(0, 3)), props())
         for key in keys
     }
     edges = {
@@ -605,8 +613,8 @@ def test_the_ops_between_two_graphs_turn_one_into_the_other():
             "the node has the label already",
         ),
         (
-            RemoveLabel(QUILLBROOK, "Site"),
-            "RemoveLabel for the label 'Site' of the key 'refuge-quillbrook' does not fit the graph: "
+            RemoveLabel(QUILLBROOK, "Spot"),
+            "RemoveLabel for the label 'Spot' of the key 'refuge-quillbrook' does not fit the graph: "
             "the node lacks the label",
         ),
         (

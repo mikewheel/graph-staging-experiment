@@ -23,8 +23,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, ClassVar
 
 from .gitio import is_data_name
-from .model import frozen_props
-from .ops import STAGED_MARK
+from .model import RESERVED_PROPS, frozen_props
 from .text import is_quotable, shown
 from .values import Value, value_problem
 
@@ -112,8 +111,13 @@ def choice_problem(value: object, *choices: str) -> str | None:
     return f"must be {' or '.join(f'"{choice}"' for choice in choices)}, got {shown(value)}"
 
 
-def _property_problem(name: str) -> str | None:
-    if name == STAGED_MARK:
+def property_problem(name: object) -> str | None:
+    """For the name of a property, also one that comes from a data file. The
+    sentence starts with what gives the name."""
+    if not isinstance(name, str) or not name:
+        return f"names the property {shown(name)}, and a name is text that is not empty"
+
+    if name in RESERVED_PROPS:
         return f"names the property {name}, which graphstage writes for itself"
 
     if not is_quotable(name) or not name.isprintable():
@@ -362,11 +366,11 @@ class EdgeRule:
         region: region-harbor             EdgeRule("region", "IN_REGION")
         near:                             EdgeRule("near", "NEAR")
           - refuge-fernhollow
-          - refuge-marlow-fen
+          - refuge-fernhollow
 
         (refuge-quillbrook)-[IN_REGION]->(region-harbor)
         (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
-        (refuge-quillbrook)-[NEAR]->(refuge-marlow-fen)
+        (refuge-quillbrook)-[NEAR]->(refuge-fernhollow)
 
     **The field holds a list of entries.** `key_from` names the field of an
     entry that holds the key, and `props_from` the fields that become
@@ -403,7 +407,7 @@ class EdgeRule:
     `target`
         Which nodes the key may lead to: a manifest class, ``Label("Agency")``,
         the name of a module under `manifests/` such as ``"agencies"`` or
-        ``"parks/agencies"``, or ``any_of(...)`` of these. Without one, any
+        ``"reserves/agencies"``, or ``any_of(...)`` of these. Without one, any
         node.
 
     `on_missing`
@@ -486,7 +490,7 @@ class EdgeRule:
             )
 
         for name, _ in pairs:
-            _require(owner, "props_from", _property_problem(name))
+            _require(owner, "props_from", property_problem(name))
 
         for name, given in (("type_from", self.type_from), ("props_from", pairs)):
             if given and self.key_from is None:
@@ -554,7 +558,7 @@ class ParentEdge:
         _require(owner, "props", names_problem(list(self.props)))
 
         for name, value in self.props.items():
-            _require(owner, "props", _property_problem(name))
+            _require(owner, "props", property_problem(name))
             _require(owner, f"props[{name!r}]", value_problem(value))
 
         object.__setattr__(self, "props", frozen_props(self.props))
@@ -695,12 +699,13 @@ class NodeManifest:
 
     `flatten`
         Fields that hold a mapping whose values become properties:
-        ``flatten = ("address",)`` gives `address_street` and `address_town`.
+        ``flatten = ("address",)`` gives `address_street` and `address_village`.
         ``flatten = {"address": ""}`` sets another prefix, here none.
 
     `ignore_fields`
         Fields that are left out of the graph on purpose. In
-        ``("notes", "sources[].url")`` the second is the field `url` of each
+        ``("notes", "address.floor", "sources[].url")`` the second is a field
+        of the mapping `address`, and the third is the field `url` of each
         entry of the list `sources`.
 
     A base class that is no kind of node says so, and sets no label::
@@ -758,9 +763,9 @@ class NodeManifest:
                     node.label("Seasonal")
 
         The rules in `edges` and `parent_edges` apply in either case."""
-        from .node import project_fields
+        from .node import take_the_fields
 
-        project_fields(self, ctx, node)
+        take_the_fields(node)
 
 
 _ABSTRACT = "_graphstage_abstract"

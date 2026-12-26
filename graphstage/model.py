@@ -16,6 +16,14 @@ from .values import Value, clean, same_props
 Key = str
 Edge = tuple[Key, str, Key]  # where it starts, its type, where it ends
 
+# The names that graphstage keeps for itself in the database.
+STAGED_LABEL = "_Staged"  # of every node that it writes
+LEDGER_LABEL = "_StagingMeta"  # of the ledger node
+KEY_PROP = "_key"  # holds the key of a node
+STAGED_MARK = "_staged"  # is true on every relationship that it writes
+RESERVED_LABELS = frozenset({STAGED_LABEL, LEDGER_LABEL})
+RESERVED_PROPS = frozenset({KEY_PROP, STAGED_MARK})
+
 
 def frozen_props(props: Mapping[str, Value]) -> Mapping[str, Value]:
     """A copy of a property map that nobody can change, in name order."""

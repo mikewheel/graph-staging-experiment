@@ -121,8 +121,8 @@ def test_the_lists_of_a_plan_do_not_depend_on_the_order_in_which_they_are_given(
         for value in ("c", "d")
     ]
     pending = [
-        PendingEdge("a", "NEAR", "b", "dst", reason, {"miles": miles}, places)
-        for reason in ("gate", "no_source")
+        PendingEdge("a", "NEAR", "b", "dst", reason, {"miles": miles}, places, gate)
+        for reason, gate in (("gate", "Refuge"), ("no_source", ""))
         for miles in (1, 2)
         for places in ((), (("refuge.yaml", "near"),))
     ]
@@ -145,7 +145,7 @@ def test_ops_that_cannot_be_one_plan_make_none():
         plan_of(AddLabel("k", "_Staged"))
 
     with pytest.raises(OpError, match="^PendingEdge.missing must be 'src' or 'dst', not 'both'"):
-        plan_of(pending=[PendingEdge("a", "NEAR", "b", "both", "gate")])
+        plan_of(pending=[PendingEdge("a", "NEAR", "b", "both", "gate", gate="Refuge")])
 
     with pytest.raises(TypeError, match="^not an op: {'op': 'DeleteNode', 'key': 'k'}$"):
         plan_of({"op": "DeleteNode", "key": "k"})
@@ -388,6 +388,7 @@ def test_the_errors_of_the_from_side_stand_under_a_heading_of_their_own():
         "  (no state changes)",
         "Errors of the from side (plan is UNAPPLIABLE):",
         "  x DANGLING_REF refuges/q: no source",
+        "      rule: manifests/r.py:3",
         "Errors (plan is UNAPPLIABLE):",
         "  x PARSE_ERROR drafts/a.yaml: is empty",
         "Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 2 error(s)",
@@ -419,9 +420,9 @@ def test_the_first_line_says_where_the_plan_leads(
             "  ? (refuge-x)-[NEAR]->(refuge-quillbrook)  [no source has the key refuge-x]",
         ),
         (
-            PendingEdge(QUILLBROOK, "MANAGED_BY", FERNHOLLOW, "dst", "gate"),
+            PendingEdge(QUILLBROOK, "MANAGED_BY", FERNHOLLOW, "dst", "gate", gate="Agency or Person"),
             "  ? (refuge-quillbrook)-[MANAGED_BY]->(refuge-fernhollow)  "
-            "[refuge-fernhollow lacks the labels that the rule asks for]",
+            "[refuge-fernhollow is no Agency or Person]",
         ),
     ],
 )
@@ -491,7 +492,8 @@ PLANS_WITH_ONE_VALUE = [
             DeleteEdge("a", "NEAR", EVIL),
         ]
     ),
-    {"pending": [PendingEdge(EVIL, "NEAR", "b", "dst", "gate")]},
+    {"pending": [PendingEdge(EVIL, "NEAR", "b", "dst", "gate", gate="Refuge")]},
+    {"pending": [PendingEdge("a", "NEAR", "b", "dst", "gate", gate=EVIL)]},
     {"pending": [PendingEdge("a", "NEAR", EVIL, "dst", "no_source")]},
     {"warnings": [CompileWarning("CODE", EVIL, "detail")]},
     {"errors": [CompileError(EVIL, "subject", "detail")]},
