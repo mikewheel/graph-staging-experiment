@@ -34,7 +34,7 @@ Each feature has the same parts:
 |---|---|---|
 | A plan for one changed record takes longer than somebody wants to wait, from about 100,000 records | [The move](scale.md#the-move) | L |
 | Several manifests repeat the same `project` method | [Declarations in place of code](data-model.md#declarations-in-place-of-code) | S to M |
-| Loads run in a job | [A workflow for a data repository](operations.md#a-workflow-for-a-data-repository), [plans that go back or delete much](operations.md#plans-that-go-back-or-delete-much), [a time limit for a transaction](operations.md#a-time-limit-for-a-transaction) | S each |
+| Loads run in a job | [A workflow for a data repository](operations.md#a-workflow-for-a-data-repository), [plans that go back or delete much](operations.md#plans-that-go-back-or-delete-much) | S each |
 | References wait for records that come later | [Pending references](data-model.md#pending-references) | S |
 | Somebody else writes manifests | [Manifest code](trust.md#manifest-code) | S to M |
 | Tags or other plain values become nodes | [Several nodes from one file](data-model.md#several-nodes-from-one-file) | M |

@@ -125,6 +125,7 @@ def load(
     foreign: str | None = None,
     transaction_rows: int = 5000,
     takeover_wait: float = 60,
+    timeout: float | None = None,
     stopped: Stopped = None,
     planned: Callable[[Plan, str, Sequence[str]], None] | None = None,
     progress: Callable[[Progress], None] | None = None,
@@ -176,6 +177,7 @@ def load(
         options={
             "foreign": foreign,
             "transaction_rows": transaction_rows,
+            "timeout": timeout,
             "stopped": stopped,
             "progress": progress,
         },

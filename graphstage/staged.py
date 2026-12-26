@@ -189,12 +189,13 @@ def clear_graph(
     driver,
     database: str | None = None,
     *,
+    timeout: float | None = None,
     stopped: Stopped = None,
 ) -> Cleared:
     """Remove the ledger, then the staged nodes with all their relationships,
     in several transactions. Other nodes stay, and so do the constraints. A
     transaction that the server lacks the memory for is tried with half as many
-    nodes.
+    nodes, and one that runs for longer than `timeout` seconds is ended.
 
     A call that ends early leaves a graph without a ledger, and another call
     removes the rest."""
@@ -220,13 +221,19 @@ def clear_graph(
         return row["nodes"], row["others"]
 
     try:
-        write_transaction(driver, database, delete_ledger, stopped=stopped)
+        write_transaction(driver, database, delete_ledger, stopped=stopped, timeout=timeout)
 
         while True:
             stop_if_asked(stopped)
 
             try:
-                deleted, detached = write_transaction(driver, database, delete_nodes, stopped=stopped)
+                deleted, detached = write_transaction(
+                    driver,
+                    database,
+                    delete_nodes,
+                    stopped=stopped,
+                    timeout=timeout,
+                )
             except ApplyError as exc:
                 if rows == 1 or not is_out_of_memory(exc.code):
                     raise

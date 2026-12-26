@@ -649,6 +649,19 @@ The digest in `rules` covers everything under `manifests/`, the files of each in
 - Between the transactions of one load, other programs see a graph between the two commits.
 - A deadlock or another temporary refusal is tried again for up to 30 seconds.
 
+### A time limit
+
+A transaction that needs a lock of another program waits for as long as the server allows, by default without an end. `gse load --timeout 30` gives up:
+
+```
+error: the database refused the lock on the ledger: the transaction ran longer than the 30 s of `--timeout`; another program may hold a lock that it waits for; the graph and the ledger are unchanged; this can pass by itself, so run the same command again
+```
+
+- The limit holds for each transaction with which `gse apply`, `gse load` and `gse clear` write. It also ends one that is still at work: 5,000 rows take under a second on a laptop, and more on a busy server.
+- Neo4j looks for such transactions every two seconds, so one can run that much longer. A commit that has begun is carried out.
+- A load in several transactions can wait twice, because it also has to note on the ledger that it stopped.
+- The first load of a new database creates two constraints without a limit, because Neo4j lets a change of the schema run on.
+
 ### Interrupted loads
 
 A load that stops between two of its transactions leaves the graph between two commits, with a mark on the ledger. `gse ledger` then ends with status 3, and `gse check` and other plans are refused. `gse apply` with the same plan file finishes the load, and `gse load` goes on to that commit or to another one.
@@ -656,13 +669,14 @@ A load that stops between two of its transactions leaves the graph between two c
 | The load stopped | The next call |
 |---|---|
 | With an `ApplyError`, with Ctrl-C, or with an `IncompleteCommit` from a database that can be reached again | Goes on at once |
-| Because its process or its connection ended | Waits until nothing was stored for 60 seconds, or for `--takeover-wait` seconds, since the first call could still be at work |
+| Because its process or its connection ended, or while another program held the ledger | Waits until nothing was stored for 60 seconds, or for `--takeover-wait` seconds, since the first call could still be at work |
 
 ### Failures
 
 | What happens | Raised in Python | Afterwards |
 |---|---|---|
 | The database refuses a statement or a commit | `ApplyError` with the status code in `code`, and `retryable` | The transaction is rolled back |
+| A transaction runs for longer than `--timeout` | `ApplyError`, with `retryable` true | The transaction is rolled back |
 | A statement finds less than the plan says is there | `ApplyError` without a `code` | Rolled back. `gse load` goes on with a plan from the graph |
 | The connection is lost during a commit | The driver's `IncompleteCommit` | The transaction may be stored. `gse load` reads the ledger and goes on from there. Run `gse apply` again: a plan that was applied is refused |
 | No connection, or a wrong password | The driver's error | Nothing was written |
@@ -773,6 +787,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
 | `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
 | `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
+| `--timeout <seconds>` | `apply`, `load`, `clear`: [a time limit](#a-time-limit) for each transaction, by default the server's own |
 | `--no-cache` | `plan`, `load`, `check`, `show`: evaluate every record, without [the cache](#the-cache) |
 | `--fresh` | `check`: compare with a new process as well, to find [rules that give two answers](#rules-that-give-two-answers) |
 | `--limit N` | `check`: how many differences to print, by default 50 |

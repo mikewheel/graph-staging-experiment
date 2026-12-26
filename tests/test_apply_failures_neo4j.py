@@ -388,6 +388,21 @@ def test_a_transaction_that_was_ended_before_its_commit_is_refused(db):
     assert contents(db) == ([], [])
 
 
+def test_a_transaction_whose_time_runs_out_before_its_commit_is_not_stored(db):
+    """The server looks for such transactions every two seconds."""
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(
+            db,
+            first_plan(ONE_BATCH),
+            timeout=0.5,
+            stopped=at_question(2, lambda: time.sleep(3)),
+        )
+
+    assert str(refused.value).startswith("the database refused the commit: the transaction ran longer than the 0.5 s")
+    assert str(refused.value).endswith(UNCHANGED)
+    assert contents(db) == ([], [])
+
+
 @pytest.mark.parametrize("first_load", [False, True], ids=["later", "first"])
 def test_an_apply_that_returns_after_its_connection_was_killed_is_stored(
     db,

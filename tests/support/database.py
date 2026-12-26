@@ -298,7 +298,7 @@ class ScriptedServer:
         session.run.side_effect = self._run
         committed = []
 
-        def begin():
+        def begin(timeout: float | None = None):
             self._raise_for("BEGIN")
             tx = MagicMock()
             tx.closed.return_value = False

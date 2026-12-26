@@ -683,6 +683,7 @@ An `error:` message says what to do. Some of them leave a decision to you or the
 |---|---|
 | `gse load` ends with 3 | The load would empty the graph, delete more than 100 nodes and half of the graph, or go back to an older commit. When that is meant, pass the option that the message names |
 | `the plan deletes nodes that have relationships which it does not delete` | Another program linked to a node that goes. Delete those relationships, or pass `--foreign detach` to delete them with the node |
+| `gse load` waits without an end, or stops with `another program may hold a lock that it waits for` | The Cypher statement `SHOW TRANSACTIONS` lists what is open. Run the command again when the other program is done, or ask the operator to end it. `gse load --timeout 30` gives up in place of waiting |
 | `gse ledger` ends with 3 | A load did not end. `gse load` finishes it, and first waits a minute when the process of that load was killed |
 | `this clone lacks ..., which the graph is at`, or `does not name a commit in this repository` from `gse plan` | Run `git fetch`. When the database holds the graph of another repository, use another database, or replace that graph with `gse load --allow-rewind` |
 

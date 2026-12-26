@@ -44,6 +44,7 @@ from .transactions import (
     CONSTRAINT_FAILED,
     Stopped,
     add_to_message,
+    check_timeout,
     read_transaction,
     refusals,
     stop_if_asked,
@@ -105,6 +106,7 @@ def apply_plan(
     foreign: str | None = None,
     transaction_rows: int = 5000,
     takeover_wait: float = 60,
+    timeout: float | None = None,
     stopped: Stopped = None,
     progress: Callable[[Progress], None] | None = None,
 ) -> Applied:
@@ -115,6 +117,11 @@ def apply_plan(
     the same plan. After a refusal or an interruption the next call goes on at
     once. When the process or the connection of a load ended, the next call
     waits until the load has stored nothing for `takeover_wait` seconds.
+
+    The database ends a transaction that runs for longer than `timeout`
+    seconds, such as one that waits for a lock of another program. Without a
+    number the server's own limit holds. Neo4j lets a change of the schema run
+    on, so the constraints of a first load have no limit.
 
     `foreign` is "fail" or "detach", in place of the plan's own
     `foreign_relationships`. `stopped` is asked between statements, and a true
@@ -142,6 +149,7 @@ def apply_plan(
     if transaction_rows < 1:
         raise ValueError(f"'transaction_rows' must be above 0, not {transaction_rows}")
 
+    check_timeout(timeout)
     _refuse_unfit(plan)
     detach = (foreign or plan.foreign_relationships) == "detach"
     load = _Load(
@@ -154,6 +162,7 @@ def apply_plan(
             transaction_rows,
         ),
         takeover_wait=takeover_wait,
+        timeout=timeout,
         stopped=stopped,
         progress=progress,
     )
@@ -222,6 +231,7 @@ class _Load:
         detach: bool,
         parts: list[list[Batch]],
         takeover_wait: float,
+        timeout: float | None,
         stopped: Stopped,
         progress: Callable[[Progress], None] | None,
     ):
@@ -235,6 +245,7 @@ class _Load:
             for part in parts
         ))
         self.takeover_wait = takeover_wait
+        self.timeout = timeout
         self.stopped = stopped
         self.progress = progress
         self.id = uuid.uuid4().hex
@@ -345,6 +356,7 @@ class _Load:
             self.database,
             lambda tx: self.work(tx, step),
             stopped=self.stopped,
+            timeout=self.timeout,
         )
 
     def look_closer(
@@ -533,7 +545,7 @@ class _Load:
                 tx.run(ledgers.RELEASE, {"id": self.id}).consume()
 
         with suppress(ApplyError, DriverError):
-            write_transaction(self.driver, self.database, release)
+            write_transaction(self.driver, self.database, release, timeout=self.timeout)
 
     # --- inside a transaction ---
 

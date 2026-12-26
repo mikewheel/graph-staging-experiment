@@ -180,6 +180,7 @@ apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 | Large plans | More than 5,000 rows are split into several transactions. A mark on the ledger says how far the load got, and the same plan or `gse load` finishes it |
 | Deletes | Before the first write, and again in each transaction, `foreign.py` looks for relationships of other programs on the nodes that go |
 | Failures | A refused statement or commit rolls back and raises `ApplyError`. A temporary one is tried again for 30 seconds. A connection lost during a commit raises the driver's `IncompleteCommit`, since the commit may be stored, and the ledger tells |
+| Time limit | `--timeout` goes to the server with each transaction that writes. The server ends one that runs for longer, also while it waits for a lock, and `write_transaction` raises an `ApplyError` that names the limit |
 
 ### Which plan a load applies
 
@@ -232,6 +233,7 @@ New:
 - A cache in the git directory, so that a command evaluates only the records that an earlier one has not seen
 - The error `TWO_ANSWERS` for a rule that reads a clock or counts its calls, and `gse check --fresh`
 - Loads in batches and in several transactions, which a later call finishes after an interruption
+- `--timeout`, a limit for each transaction that writes
 - The mark `_staged: true` on relationships, so that other programs can write their own between staged nodes
 - `Compiler`, in place of `materialize`, `compile_delta` and `build_plan`
 
