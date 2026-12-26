@@ -24,9 +24,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def resolve_settings() -> settings.Neo4jSettings:
-    """The settings of the repository's `.env`, whatever folder the tests run
-    in."""
-    return settings.resolve_settings(env_file=REPO_ROOT / ".env")
+    """The settings of the environment and of the repository's `.env`, whatever
+    folder the tests run in."""
+    env_file = REPO_ROOT / ".env"
+
+    return settings.resolve_settings(env_file if env_file.exists() else None)
 
 
 def driver_to_wipe() -> Iterator:
@@ -246,6 +248,12 @@ class _Rows(list):
 
     def single(self) -> dict | None:
         return self[0] if self else None
+
+    def value(self, name: str) -> list:
+        return [
+            row[name]
+            for row in self
+        ]
 
     def consume(self) -> None:
         return None

@@ -2895,9 +2895,19 @@ def test_a_module_that_declares_nothing_is_refused_unless_it_is_an_init_file(
         ((SUBMODULE, b"\1" * 20), "manifests: is a submodule in this commit"),
         (b"rules\n", "manifests: is a file in this commit"),
         ({b"things.py": (LINK, b"../rules/things.py")}, "manifests/things.py: is a symbolic link"),
+        ({b"common": (LINK, b"../rules")}, "manifests/common: is a symbolic link"),
+        ({b"common": (SUBMODULE, b"\1" * 20)}, "manifests/common: is a submodule"),
         ({b"caf\xe9.py": PLAIN.encode()}, "manifests/caf\\udce9.py: the file's name is not valid"),
     ],
-    ids=["a link", "a submodule", "a file", "a linked module", "a name that is no text"],
+    ids=[
+        "a link",
+        "a submodule",
+        "a file",
+        "a linked module",
+        "a linked folder in it",
+        "a submodule in it",
+        "a name that is no text",
+    ],
 )
 def test_rules_are_read_from_regular_files_in_a_folder(
     tmp_path,
@@ -2909,6 +2919,16 @@ def test_rules_are_read_from_regular_files_in_a_folder(
     repo, _, head = raw_repo(tmp_path, {b"manifests": manifests, b"a.yaml": b"id: a\n"})
 
     assert refusal(repo, head).startswith(named)
+
+
+def test_a_folder_of_rules_in_another_letter_case_is_named(tmp_path):
+    """A disk that ignores letter case shows the folder as `manifests`."""
+    repo, _, head = mini_repo(tmp_path, {"Manifests/things.py": PLAIN, "things/a.yaml": "id: a\n"})
+
+    assert refusal(repo, head) == (
+        "Manifests: holds Python files, and rules are read from manifests/ in lower case; rename the folder "
+        "with `git mv Manifests manifests-` and `git mv manifests- manifests`"
+    )
 
 
 def test_a_folder_with_the_name_of_a_module_is_a_folder(tmp_path):
@@ -2930,6 +2950,8 @@ def test_a_folder_with_the_name_of_a_module_is_a_folder(tmp_path):
             "argument 'optional'; EdgeRule takes field, type, target, on_missing, type_from, key_from, props_from, "
             "incoming",
         ),
+        ('key = FieldIdentity("isbn", "no")', "3 were given; FieldIdentity takes field"),
+        ("key = FieldIdentity()", "argument: 'field'; FieldIdentity takes field"),
     ],
 )
 def test_a_wrong_name_of_graphstage_comes_with_what_to_write(
@@ -2937,10 +2959,24 @@ def test_a_wrong_name_of_graphstage_comes_with_what_to_write(
     line,
     advice,
 ):
-    source = f"from graphstage import EdgeRule, NodeManifest\n\n{line}\n"
+    source = f"from graphstage import EdgeRule, FieldIdentity, NodeManifest\n\n{line}\n"
     repo, _, head = graph_repo(tmp_path, {"manifests/things.py": source})
 
     assert refusal(repo, head).endswith(advice)
+
+
+def test_a_module_with_the_marks_of_an_unfinished_merge_names_them(tmp_path):
+    source = PLAIN.replace(
+        "    label =",
+        "<<<<<<< HEAD\n    on_delete = 'block'\n=======\n    on_delete = 'cascade'\n>>>>>>> cascade\n    label =",
+    )
+    error = load_error(tmp_path, source)
+    line = source.split("\n").index("<<<<<<< HEAD") + 1
+
+    assert error.detail == (
+        f"a merge that git could not finish left its marks here; resolve the conflict and commit, line {line}"
+    )
+    assert error.rule == f"manifests/things.py:{line}"
 
 
 # --- every problem of every module ----------------------------------------------
@@ -3709,3 +3745,32 @@ def test_a_copy_of_the_loaded_modules_keeps_those_of_every_thread():
 
     assert len({here, there}) == 2
     assert len({there, here}) == 2
+
+
+WITH_A_CLASS_FOR_EACH_RECORD = '''
+import weakref
+
+from graphstage import NodeManifest
+
+
+class Things(NodeManifest):
+    label = "Thing"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("things/")
+
+    def row(self):
+        class Row:
+            """Its fields."""
+
+        return weakref.ref(Row)
+'''
+
+
+def test_a_class_that_a_method_builds_is_not_kept(tmp_path):
+    repo, _, head = graph_repo(tmp_path, {"manifests/things.py": WITH_A_CLASS_FOR_EACH_RECORD})
+    (things,) = manifests_of(repo, head)
+    row = things.manifest.row()
+    gc.collect()
+
+    assert row() is None

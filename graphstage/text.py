@@ -13,6 +13,7 @@ from collections.abc import Iterable
 from datetime import date, time
 
 LONGEST = 80  # characters of a value in a message
+MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
 
@@ -20,6 +21,17 @@ def stable(text: str) -> str:
     """`text` without the memory addresses a default `repr` carries, so one
     commit gives the same message on every run."""
     return _ADDRESS.sub("", text)
+
+
+def conflict_line(text: str) -> int | None:
+    """The line at which git marked a merge conflict in a file, or None."""
+    marks = [
+        number
+        for number, line in enumerate(text.split("\n"), 1)
+        if line.startswith("<<<<<<< ")
+    ]
+
+    return marks[0] if marks else None
 
 
 def cut(text: str, longest: int = LONGEST) -> str:

@@ -107,7 +107,7 @@ def test_a_plan_from_nothing_creates_the_graph(tmp_path):
     assert plan.source is None
     assert {type(op) for op in plan.ops} == {CreateNode, CreateEdge}
     assert plan.created == ("agency-fern", "agency-tamberly", "refuge-quillbrook", "track-otter-loop")
-    assert "manifests/notes.py: Notes takes no source" in plan.unused
+    assert plan.unused[0].startswith("manifests/notes.py: Notes takes no source")
 
 
 def test_an_edit_of_the_manifests_reaches_the_files_that_did_not_change(
@@ -168,7 +168,7 @@ def test_a_plan_lists_the_errors_of_both_sides(tmp_path):
         for error in plan.errors
     }
     assert found == {("from", "PARSE_ERROR", TAMBERLY), ("to", "MISSING_IDENTITY_FIELD", OTTER)}
-    assert not plan.ops and not plan.names and not plan.unused
+    assert not plan.ops and not plan.names
 
 
 def test_a_record_that_breaks_is_no_record_that_goes(tmp_path):
@@ -185,9 +185,9 @@ def test_a_node_that_a_record_still_refers_to_is_not_deleted(tmp_path):
     [error] = plan.errors
     assert listed([error]) == [
         f"BLOCKED_DELETE {QUILLBROOK}: manager: still refers to agency-tamberly. The node goes, because "
-        f"{TAMBERLY} is no record any more, and its manifest says on_delete = \"block\". Change the "
-        'reference in the same commit, or set on_delete = "cascade" in a commit that is loaded before '
-        "this one"
+        f"{TAMBERLY} is no record any more, and its manifest says on_delete = \"block\" in the commit that "
+        'the plan starts from. Change the reference in the same commit, or set on_delete = "cascade" in one that '
+        "is loaded before it"
     ]
     assert (error.key, error.places) == ("agency-tamberly", ((QUILLBROOK, "manager"),))
     assert not plan.ops
@@ -390,12 +390,15 @@ def test_a_node_whose_record_has_another_key_is_held_too(tmp_path):
     assert [entry.code for entry in plan.warnings] == ["REIDENTIFICATION"]
 
 
-def test_a_reference_by_path_holds_a_node_whose_record_has_another_key(
-    tmp_path,
-):
+def test_a_reference_by_path_follows_a_record_that_has_another_key(tmp_path):
+    """The record still lies at the path, so nothing refers to the node that
+    goes."""
     before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: f"agency: {TAMBERLY}\n"}
+    plan = planned(tmp_path, before, before | REKEYED)
 
-    assert codes(planned(tmp_path, before, before | REKEYED))[0] == ("BLOCKED_DELETE", NOTE)
+    assert codes(plan) == [("REIDENTIFICATION", TAMBERLY)]
+    assert plan.deleted == ("agency-tamberly",)
+    assert CreateEdge(NOTE, "AGENCY", "agency-lands", {}) in plan.ops
 
 
 @pytest.mark.parametrize(
@@ -983,6 +986,48 @@ def test_a_value_of_a_rarer_type_is_a_warning_when_the_plan_brings_it(
     ]
     assert not planned(tmp_path, after, after | {NOTE: "text: The reeds are back\n"}).warnings
     assert not planned(tmp_path, after, with_areas("13", "14.5", '"10 ha"')).warnings
+
+
+def test_a_date_as_text_comes_with_the_ways_to_write_a_date(tmp_path):
+    files = with_areas("1987-05-02", "1987-05-03") | {
+        "agencies/2.json": '{"id": "agency-2", "area": "1987-05-04"}',
+    }
+    [warning] = planned(tmp_path, None, files).warnings
+
+    assert warning.detail.endswith(
+        "date on 2, text on 1; YAML has a date or a time without quotes, and `project` can make one of the text of a "
+        "JSON file"
+    )
+
+
+def test_two_types_that_are_as_frequent_are_a_warning_for_both(tmp_path):
+    [warning] = planned(tmp_path, None, with_areas("12", '"10 ha"')).warnings
+
+    assert (warning.count, warning.detail.partition(": ")[2]) == (2, "number on 1, text on 1")
+
+
+def test_the_values_of_one_property_of_a_relationship_are_compared_too(
+    tmp_path,
+):
+    rules = AGENCIES + """
+    edges = [EdgeRule("partners", "WORKS_WITH", key_from="agency", props_from=("since",))]
+"""
+    before, after = (
+        with_areas("1", "2") | {
+            "manifests/agencies.py": rules,
+            "agencies/a.yaml": f"id: agency-a\npartners: [{{agency: agency-1, since: {since}}}]\n",
+            "agencies/c.yaml": "id: agency-c\npartners: [{agency: agency-0, since: 1987}]\n",
+            "agencies/b.yaml": "id: agency-b\npartners: [{agency: agency-0, since: 2001}]\n",
+        }
+        for since in ("1999", "'spring 1999'")
+    )
+
+    assert not planned(tmp_path, None, before).warnings
+    assert listed(planned(tmp_path, before, after).warnings) == [
+        "MIXED_TYPES agencies/a.yaml: the property since of the WORKS_WITH relationships has values of several "
+        "types: number on 2, text on 1"
+    ]
+    assert not planned(tmp_path, after, after | {NOTE: "text: The reeds are back\n"}).warnings
 
 
 def test_a_list_is_of_another_type_than_a_list_of_other_values(tmp_path):

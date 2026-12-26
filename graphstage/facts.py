@@ -17,13 +17,12 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
-from .errors import MissingObjectError
 from .gitio import TreeView
 from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
 from .model import frozen_props
@@ -33,6 +32,7 @@ from .references import (
     PathReference,
     Statement,
     fields_of_an_entry,
+    has_in_an_entry,
     key_problem,
     key_text,
     kind_of,
@@ -103,17 +103,17 @@ def manifests_for(rules: Rules, candidate: Candidate) -> list[Loaded]:
 
 
 def files_of(
-    rules: Rules,
     candidate: Candidate,
+    manifests: Iterable[Loaded],
 ) -> tuple[tuple[str, str], ...]:
-    """The files that the rules of a candidate can read, as pairs of a name
-    and a blob id, in name order."""
+    """The files of a candidate that these manifests can read, as pairs of a
+    name and a blob id, in name order."""
     names = {candidate.main}
 
     if candidate.marker is not None:
         names.update(
             part.name
-            for loaded in manifests_for(rules, candidate)
+            for loaded in manifests
             for part in loaded.folder.parts
         )
 
@@ -134,12 +134,12 @@ def signature(
     inputs = [
         rules.id,
         candidate.marker,
-        files_of(rules, candidate),
+        files_of(candidate, manifests_for(rules, candidate)),
         sorted(
             (name, entry.kind)
             for name, entry in candidate.entries.items()
         ),
-        parent and (parent.key, parent.labels),
+        parent and (parent.key, parent.labels, parent.is_sound),
     ]
 
     return hashlib.blake2b(json.dumps(inputs).encode(), digest_size=16).hexdigest()
@@ -155,14 +155,35 @@ def _name(loaded: Loaded, what: str = "") -> str:
     return sys.intern(f"{loaded.path}: {loaded.name}{what and f'.{what}'}")
 
 
+def _declared_name(
+    loaded: Loaded,
+    attribute: str,
+    what: str,
+) -> str:
+    """The name of something in an attribute of a manifest, such as
+    `manifests/refuges.py: Refuges.edges[0] (steward STEWARDED_BY)`. It has
+    the class whose body holds the attribute, so what a base class declares
+    has one name for all classes that extend it."""
+    return sys.intern(f"{loaded.holders[attribute]}.{attribute}{what}")
+
+
 def _edge_name(loaded: Loaded, number: int) -> str:
     rule = loaded.edges[number]
 
-    return _name(loaded, f"edges[{number}] ({' '.join(filter(None, (rule.field, rule.type)))})")
+    return _declared_name(loaded, "edges", f"[{number}] ({' '.join(filter(None, (rule.field, rule.type)))})")
+
+
+def _props_from_names(loaded: Loaded, number: int) -> dict[str, str]:
+    """The names of the fields that an EdgeRule makes properties of, by
+    field."""
+    return {
+        field: sys.intern(f'{_edge_name(loaded, number)}: props_from "{field}"')
+        for _, field in loaded.edges[number].props_from
+    }
 
 
 def _parent_edge_name(loaded: Loaded, number: int) -> str:
-    return _name(loaded, f"parent_edges[{number}] ({loaded.parent_edges[number].type})")
+    return _declared_name(loaded, "parent_edges", f"[{number}] ({loaded.parent_edges[number].type})")
 
 
 def _piece_names(loaded: Loaded) -> dict[str, str]:
@@ -184,7 +205,7 @@ def _piece_names(loaded: Loaded) -> dict[str, str]:
     ]
 
     return {
-        file: _name(loaded, f'layout: {kind}("{file}")')
+        file: _declared_name(loaded, "layout", f': {kind}("{file}")')
         for kind, file in pieces
     }
 
@@ -194,18 +215,22 @@ def _field_name(
     attribute: str,
     field: str,
 ) -> str:
-    return _name(loaded, f'{attribute}: "{field}"')
+    return _declared_name(loaded, attribute, f': "{field}"')
 
 
-def declared_names(loaded: Loaded) -> tuple[str, ...]:
+def declared_names(loaded: Loaded) -> dict[str, str | None]:
     """The names of all that a manifest declares and that can turn out to
-    apply to no source: its rules, the files of its layout, and the fields
-    that it flattens or ignores."""
-    return (
-        *(
-            _edge_name(loaded, number)
-            for number in range(len(loaded.edges))
-        ),
+    apply to no source: its rules, the fields that they make properties of,
+    the files of its layout, and the fields that it flattens or ignores. Each
+    has the name of the rule that it is a part of, or None."""
+    names = {}
+
+    for number in range(len(loaded.edges)):
+        rule = _edge_name(loaded, number)
+        names[rule] = None
+        names.update(dict.fromkeys(_props_from_names(loaded, number).values(), rule))
+
+    return names | dict.fromkeys([
         *(
             _parent_edge_name(loaded, number)
             for number in range(len(loaded.parent_edges))
@@ -219,7 +244,7 @@ def declared_names(loaded: Loaded) -> tuple[str, ...]:
             _field_name(loaded, "ignore_fields", field)
             for field in loaded.ignore_fields
         ),
-    )
+    ])
 
 
 # --- the evaluation -----------------------------------------------------------
@@ -374,20 +399,23 @@ class _Evaluation:
         """What a function of a manifest returns, or `_NO_ANSWER` after noting
         what it raised. `name` takes the place of the line of the manifest
         when the exception has none."""
-        start = len(self.reading.reads.log)
+        reading = self.reading
+        start = len(reading.reads.log)
+        returned = _NO_ANSWER
 
         try:
-            return function(asked.ctx, *more)
-        except MissingObjectError:
-            raise
+            returned = function(asked.ctx, *more)
         except UnreadableFile:
             pass
         except RAISED_BY_RULES as exc:
-            if not self.reading.needed:
+            if not reading.needed and reading.missing is None:
                 self.findings.stopped = True
                 self._report(exc, raised_at(exc) or name, asked, start)
 
-        return _NO_ANSWER
+        if reading.missing is not None:  # The rule can have caught it.
+            raise reading.missing
+
+        return returned
 
     def _report(
         self,
@@ -731,6 +759,11 @@ class _Evaluation:
 
                 name = _edge_name(taker.loaded, number)
                 self.used.add(name)
+                self.used.update(
+                    part
+                    for field, part in _props_from_names(taker.loaded, number).items()
+                    if has_in_an_entry(value, field)
+                )
 
                 if rule in done:
                     continue
@@ -753,7 +786,7 @@ class _Evaluation:
             return
 
         is_named = self.parent.key in self.findings.referred
-        done = set()
+        done = []
 
         for taker in takers:
             for number, rule in enumerate(taker.loaded.parent_edges):
@@ -766,8 +799,8 @@ class _Evaluation:
                 name = _parent_edge_name(taker.loaded, number)
                 self.used.add(name)
 
-                if rule not in done:
-                    done.add(rule)
+                if not any(rule is other for other in done):  # Rules with the values 1 and True are equal.
+                    done.append(rule)
                     self._nest(rule, name, taker)
 
                 break
@@ -779,7 +812,11 @@ class _Evaluation:
 
         if isinstance(nesting, ParentEdge):
             self._nest(nesting, "GraphRules.nesting", takers[0])
-        elif not self.findings.stopped:  # the rule that stopped can be the one that names the parent
+        elif self.parent.is_sound and not self.findings.stopped:
+            """
+            A parent with a mistake can lack the label that a rule looks for,
+            and a rule that stopped can be the one that names the parent.
+            """
             self._refuse_the_parent(takers)
 
     def _nest(
@@ -947,12 +984,17 @@ def _field_rules(takers: list[_Asked]) -> FieldRules:
     rules = []
 
     for taker in takers:
-        flatten = {**taker.loaded.flatten, **flatten}
+        for name, prefix in taker.loaded.flatten.items():
+            flatten.setdefault(name, []).append(prefix)
+
         ignored.update(taker.loaded.ignore_fields)
         rules += taker.loaded.edges
 
     return FieldRules(
-        flatten=flatten,
+        flatten={
+            name: tuple(dict.fromkeys(prefixes))
+            for name, prefixes in flatten.items()
+        },
         ignored=frozenset(ignored),
         entries=frozenset(
             rule.field

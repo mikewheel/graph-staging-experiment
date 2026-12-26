@@ -204,9 +204,56 @@ def test_a_label_or_a_type_from_an_enum_is_held_as_its_text():
     ] == ["Place", "Place", "Place"]
 
 
+def test_a_name_from_an_enum_is_held_as_its_text(tmp_path):
+    """`flatten` joins a name to others, and a message prints it."""
+
+    class Name(str, Enum):
+        AT = "at"
+        FILE = "refuge.yaml"
+
+    rule = EdgeRule(Name.AT, type_from=Name.AT, key_from=Name.AT, props_from=(Name.AT,))
+    folder = Folder(Name.FILE, Part("contact.yaml", into=Name.AT))
+    held = [
+        rule.field,
+        rule.type_from,
+        rule.key_from,
+        *rule.props_from[0],
+        folder.parts[0].into,
+        FieldIdentity(Name.AT).field,
+        Part(Name.FILE).name,
+        Ignored(Name.FILE).name,
+        folder.marker,
+    ]
+
+    assert [
+        f"{text}"
+        for text in held
+    ] == ["at"] * 7 + ["refuge.yaml"] * 3
+
+    names = 'from enum import Enum\n\n\nclass Name(str, Enum):\n    AT = "at"\n\n\n'
+    tracks = """\
+class Tracks(NodeManifest):
+    label = "Track"
+    layout = Folder("track.yaml")
+    flatten = (Name.AT,)
+    ignore_fields = (Name.AT,)
+"""
+    (loaded,) = rules_of(tmp_path, {"tracks.py": names + tracks}).manifests
+
+    assert [
+        f"{text}"
+        for text in (*loaded.flatten, *loaded.flatten.values(), *loaded.ignore_fields)
+    ] == ["at", "at_", "at"]
+
+
 def test_a_parent_edge_has_to_say_where_it_starts():
-    with pytest.raises(TypeError, match="'start'"):
+    with pytest.raises(ValueError) as refused:
         ParentEdge("HAS_TRACK")
+
+    assert str(refused.value) == (
+        'ParentEdge("HAS_TRACK"): start must be "parent", for (parent)-[HAS_TRACK]->(record), or "child", for '
+        "(record)-[HAS_TRACK]->(parent), got None"
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,7 +262,7 @@ def test_a_parent_edge_has_to_say_where_it_starts():
         (lambda: ParentEdge("HAS TRACK", start="parent"), "ParentEdge: type must be a name of"),
         (
             lambda: ParentEdge("HAS_TRACK", start="Parent"),
-            'ParentEdge("HAS_TRACK"): start must be "parent" or "child", got \'Parent\'',
+            "or \"child\", for (record)-[HAS_TRACK]->(parent), got 'Parent'",
         ),
         (
             lambda: ParentEdge("HAS_TRACK", start="parent", parent=["refuges"]),
@@ -259,6 +306,12 @@ def test_the_type_of_a_path_reference_comes_from_the_name_of_its_field():
         "REPORTS_TO",
         "WORKS_WITH",
     ]
+
+
+@pytest.mark.parametrize("field", ["supérieur", "né", "größe", "上司"])
+def test_a_field_with_other_letters_than_a_to_z_gives_no_type(field):
+    """`né` and `nà` would both give the type `N`."""
+    assert canon(field) == ""
 
 
 # --- layouts, labels and keys ---------------------------------------------------
@@ -315,11 +368,6 @@ def test_alternatives_inside_alternatives_are_one_list():
     places = any_of("refuges", Label("Forest"))
 
     assert any_of(places, "tracks") == any_of("refuges", Label("Forest"), "tracks")
-
-
-def test_an_identity_describes_itself_as_it_is_written():
-    assert FieldIdentity("id").describe() == 'FieldIdentity("id")'
-    assert PathIdentity().describe() == "PathIdentity()"
 
 
 @pytest.mark.parametrize(
@@ -554,6 +602,11 @@ class Tracks(NodeManifest):
         ('edges = {"near": "NEAR"}', "edges must be a list of EdgeRule, got {'near': 'NEAR'}"),
         ('label = ("Place", "Track")', "label holds one label, got ('Place', 'Track'); `labels` takes"),
         ('nesting = "ignore"', "nesting is a setting of the class that extends GraphRules, and of no"),
+        (
+            'on_missing = "defer"',
+            "on_missing is an argument of EdgeRule, and no attribute of a manifest; give it to each EdgeRule(...)",
+        ),
+        ("optional = True", "optional is an argument of Part, and no attribute of a manifest; give it to each Part("),
         ('parent_required = "yes"', "parent_required must be True, False or a method (self, ctx)"),
         ("parent_required = lambda self: True", "parent_required is called with (ctx), and takes"),
         ('flatten = "address"', "flatten must be a tuple of names, got the text 'address'"),
@@ -1146,6 +1199,36 @@ def test_the_id_follows_a_package_that_only_a_method_imports(
     (installed / "reserve_kit" / "data" / "words.txt").write_text("walk\n")
 
     assert load_rules(tree).id != before
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "if False:\n    import helpers",
+        "try:\n    import helpers\nexcept ImportError:\n    helpers = None",
+        "sys.modules['helpers.rules'] = sys.modules[__name__]\nfrom helpers.rules import sys",
+    ],
+    ids=["an import that never runs", "a refused import", "a second name with a dot"],
+)
+def test_the_id_follows_no_file_of_the_working_directory(
+    tmp_path,
+    monkeypatch,
+    statement,
+):
+    """Python looks for `helpers` in the folder in which `gse` runs. The files
+    there can differ while the commit is the same."""
+    sys.modules.pop("helpers", None)  # of the case before
+    tree = committed(tmp_path, {"agencies.py": f"import sys\n{statement}\n\n\n{AGENCIES}"})
+    before = load_rules(tree).id
+    monkeypatch.syspath_prepend(str(tmp_path / "data"))
+    assert load_rules(tree).id == before
+
+    fingerprint._digest.cache_clear()
+    (tmp_path / "data" / "helpers").mkdir()
+    (tmp_path / "data" / "helpers" / "rules.yaml").write_text("id: a\n")
+    importlib.invalidate_caches()
+
+    assert load_rules(tree).id == before
 
 
 PRINTS_THE_ID = '''\

@@ -287,10 +287,6 @@ sources:
             },
         ),
         (
-            "sources: [{url: a, by: warden}, {url: b}]\n",
-            {"sources_url": ["a", "b"], "sources_by": ["warden"]},
-        ),
-        (
             "contact: {phone: 555 0142, address: {street: 4 Pennywhistle Lane, at: {lat: 1.5}}}\n",
             {
                 "contact_phone": "555 0142",
@@ -325,12 +321,125 @@ def test_the_lines_in_the_message_for_a_nested_value_take_it(
     assert problems(track(tmp_path, "contact: {fax: 1}\n", f"{flatten}\n{lines}")) == []
 
 
+def test_the_lines_for_a_list_leave_out_a_name_that_an_entry_lacks(tmp_path):
+    """The list of that name would be shorter, and its values would stand
+    beside those of other entries."""
+    [problem] = track(tmp_path, "sources: [{url: a, by: warden}, {url: b}]\n").problems
+
+    assert [
+        line.strip()
+        for line in problem.message.splitlines()
+        if "node.set" in line
+    ] == ['node.set("sources_url", [entry["url"] for entry in record["sources"]], at="sources")']
+
+
+@pytest.mark.parametrize(
+    ("value", "ways"),
+    [
+        ("[{url: a}, {by: warden}]", 'EdgeRule("sources", ..., key_from=...) makes a relationship of each entry, '),
+        ("[[1, 2], [3]]", ""),
+    ],
+)
+def test_a_list_whose_entries_share_no_name_gets_no_lines(
+    tmp_path,
+    value,
+    ways,
+):
+    [problem] = track(tmp_path, f"sources: {value}\n").problems
+
+    assert problem.message.endswith(
+        f"a property holds one value or a list of values. {ways}`project` can make properties of it, and "
+        'ignore_fields = ("sources",) leaves it out'
+    )
+
+
 def test_a_group_inside_a_flattened_group_is_said_to_be_out_of_reach(tmp_path):
-    fields = "contact: {office: {phone: 555 0142}}\n"
+    """The lines name no field of the group, because a group of another record
+    can have others."""
+    fields = "contact: {'the {office}': {phone: 555 0142, fax: 555 0143}}\n"
     [problem] = track(tmp_path, fields, 'flatten = ("contact",)\n').problems
 
-    assert problem.place == "contact.office"
-    assert "flatten goes one level deep, ignore_fields = " in problem.message
+    assert problem.place == "contact.the {office}"
+    assert problem.message == (
+        "is a mapping, and a property holds one value or a list of values. flatten goes one level deep, "
+        'ignore_fields = ("contact.the {office}",) leaves it out, and these lines give properties, in '
+        "`def project(self, ctx, node):` after `super().project(ctx, node)`:\n"
+        "    record = ctx.data()\n\n"
+        '    if "the {office}" in record.get("contact", {}):\n'
+        '        for name, value in record["contact"]["the {office}"].items():\n'
+        '            node.set(f"contact_the {{office}}_{name}", value, at=f"contact.the {{office}}.{name}")'
+    )
+
+
+def test_a_field_with_a_dot_in_its_name_gets_no_advice_that_cannot_work(
+    tmp_path,
+):
+    """`flatten` and an EdgeRule take no such name."""
+    [mapping] = track(tmp_path, "tamberly.example/walks: {open: true}\n").problems
+    [entries] = track(tmp_path, "tamberly.example/walks: [{open: true}]\n").problems
+
+    for problem in (mapping, entries):
+        assert "flatten" not in problem.message
+        assert "EdgeRule" not in problem.message
+        assert "node.set" in problem.message
+
+
+@pytest.mark.parametrize(
+    ("fields", "body", "close"),
+    [
+        ("adress: {street: 4 Pennywhistle Lane}\n", 'flatten = ("address",)', "address"),
+        (
+            "manager: [{agency: agency-fernhollow}]\n",
+            'edges = [EdgeRule("managers", "MANAGED_BY", key_from="agency")]',
+            "managers",
+        ),
+    ],
+)
+def test_a_misspelled_field_with_a_nested_value_names_the_one_that_a_rule_reads(
+    tmp_path,
+    fields,
+    body,
+    close,
+):
+    [problem] = track(tmp_path, fields, body).problems
+
+    assert problem.message.endswith(f", and no rule reads this field; one reads {close}, which the record lacks")
+
+
+@pytest.mark.parametrize("is_first", [True, False])
+def test_a_manifest_replaces_no_value_that_another_one_gave_too(
+    tmp_path,
+    is_first,
+):
+    """The order of the two makes no difference."""
+    one = '''
+    def project(self, ctx, node):
+        node.set("title", "Otter", at="id")
+'''
+    two = f'{one}        node.set("title", "Loop", at="id")\n'
+    places = TRACKS.replace("Track", "Place")
+    both = f"{TRACKS}{one}\n{places}{two}" if is_first else f"{TRACKS}{two}\n{places}{one}"
+
+    assert [
+        problem.split(" ")[0]
+        for problem in problems(track(tmp_path, "", "", both))
+    ] == ["PROPERTY_CONFLICT"]
+
+
+def test_each_manifest_flattens_a_field_with_its_own_prefix(tmp_path):
+    places = """
+class Places(NodeManifest):
+    label = "Place"
+    flatten = {"address": "place_"}
+
+    def matches(self, ctx):
+        return True
+"""
+    manifest = TRACKS + textwrap.indent('flatten = {"address": ""}\n', "    ")
+    facts = track(tmp_path, "address: {village: Tamberly}\n", "", f"{manifest}\n\n{places}")
+
+    assert problems(facts) == []
+    assert props(facts) == {"village": "Tamberly", "place_village": "Tamberly"}
 
 
 def test_a_nested_value_that_super_leaves_gets_the_same_help(tmp_path):

@@ -136,7 +136,7 @@ A folder with a marker is one record, and records in folders below it are relate
 `plan_between` in `step.py`:
 
 1. `diff` gives the ops between the two graphs.
-2. The checks look at what each commit alone cannot show: a node that is deleted while others refer to it, a key that changed, another parent, a value of another type than on most nodes of its kind.
+2. The checks look at what each commit alone cannot show: a node that is deleted while others refer to it, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
 3. `Plan` sorts the ops into the phases of `order.py`: create nodes, set properties and labels, create relationships, delete relationships, delete nodes.
 
 A plan with an error holds no ops. For every other pair of commits the plan leads from one graph to the other:
@@ -163,10 +163,10 @@ apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 
 ### Which plan a load applies
 
-`_Load.steps_from` in `load.py` reads the ledger and chooses, by the table of [gse load](../SPEC.md#gse-load) in the reference:
+A load applies one plan. `_Load.step_from` in `load.py` chooses it from what the ledger says, by the table of [gse load](../SPEC.md#gse-load) in the reference:
 
 - `Compiler.plan` gives the plan from another commit, when the graph is what that commit gives.
-- `plan_from_graph` gives the plan when the graph can be something else, as after a change of the rules or a load that did not end. It reads the staged nodes and relationships into a `Snapshot` and compares that with the compiled commit.
+- `plan_from_graph` gives the plan when the graph can be something else, as after a change of the rules or a load that did not end. It reads the staged nodes and relationships into a `Snapshot` and compares that with the compiled commit. The plan between the commits is still made where it can be, for its errors and warnings.
 
 ### Other programs in the same database
 
@@ -180,7 +180,7 @@ A label or a property that another program changes on a staged node is drift: `g
 - Values are frozen dataclasses. A module that builds one up in steps has a private class for it, such as `_Together`, `_Step` and `_Load`.
 - Output is sorted before it is written, so the same two commits give the same plan file, byte for byte.
 - A mistake in a data repository is an entry in a list. An exception is for a call that is refused, and derives from `GraphStageError`. The errors of the driver pass through.
-- Keys, property names and values reach Cypher as parameters. Labels and relationship types are part of the statement text, and `statements.py` checks each before it writes it.
+- Keys, property names and values reach Cypher as parameters. Labels and relationship types are part of the statement text, and `statements.py` puts each that is no plain name between backticks.
 - `ops.op_problem` says whether an op is sound and `ops.ops_problem` whether ops go together. `Plan` asks both when it is made, also from a file.
 - `COMPILE_VERSION` in `compiler.py` goes up when the same commit gives another graph than before. `gse load` then plans from the graph.
 - A message says what is wrong, where, and what to write in its place.

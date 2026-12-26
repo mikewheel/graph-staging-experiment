@@ -131,6 +131,36 @@ def test_the_warning_about_a_marker_is_short_when_no_rule_read_a_field(
     assert warning.detail.endswith("(the marker of Tracks, whose `matches` turned the folder down)")
 
 
+def test_a_record_reads_no_part_of_a_manifest_that_turned_it_down(tmp_path):
+    """Its files decide what a path refers to and whether a record moved."""
+    rules = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml", Part("contact.yaml", optional=True))
+
+
+class Closed(NodeManifest):
+    label = "Closed"
+    layout = Folder("refuge.yaml", Part("closed.yaml", optional=True))
+
+    def matches(self, ctx):
+        return False
+"""
+    files = {
+        "quillbrook/refuge.yaml": REFUGE,
+        "quillbrook/contact.yaml": "phone: x\n",
+        "quillbrook/closed.yaml": "since: x\n",
+        "fernhollow/refuge.yaml": "id: refuge-fernhollow\nnote: quillbrook/closed.yaml\n",
+    }
+    found = commit(tmp_path, files, rules)
+
+    assert dict(found.sources["quillbrook"].files).keys() == {"contact.yaml", "refuge.yaml"}
+    assert not found.graph.edges
+    [warning] = found.warnings
+    assert warning.places == (("quillbrook/closed.yaml", ""),)
+
+
 def test_a_folder_that_two_markers_claim_is_one_error(tmp_path):
     """What lies below it is not reported as well."""
     found = commit(
@@ -145,7 +175,7 @@ def test_a_folder_that_two_markers_claim_is_one_error(tmp_path):
     assert listed(found.errors) == [
         "MARKER_CONFLICT quillbrook: holds the markers refuge.yaml (reserves.Refuges) and track.yaml "
         "(reserves.Tracks), and a folder is one record; move one of the files to a folder of its own. "
-        "1 record below it cannot be compiled until this is corrected"
+        "1 data file below it is not compiled until this is corrected"
     ]
     assert not found.graph.nodes
     assert [
@@ -170,7 +200,7 @@ def test_a_record_without_a_key_speaks_for_the_records_below_it(tmp_path):
 
     [error] = found.errors
     assert (error.code, error.subject) == ("MISSING_IDENTITY_FIELD", "quillbrook/refuge.yaml")
-    assert error.detail.endswith(". 3 records below it cannot be compiled until this is corrected")
+    assert error.detail.endswith(". 4 data files below it are not compiled until this is corrected")
     assert list(found.sources) == ["coast.yaml", "quillbrook"]
     assert list(found.graph.nodes) == ["track-coast"]
 
@@ -199,7 +229,7 @@ class Closed(Refuges):
     counting = [
         error
         for error in found.errors
-        if "1 record below it cannot be compiled" in error.detail
+        if "1 data file below it is not compiled" in error.detail
     ]
     assert len(found.errors) == 2
     assert len(counting) == 1
@@ -305,6 +335,18 @@ def test_a_marker_that_ignore_paths_covers_makes_no_record(tmp_path):
             "in the layout of Refuges, for a folder that holds refuge.yaml",
         ),
         (
+            "refuges/fernhollow/refuge.json",
+            "{}",
+            "refuges/fernhollow",
+            "close to refuge.yaml, the marker of Refuges",
+        ),
+        (
+            "refuges/quillbrook/contact.json",
+            "{}",
+            "refuges/quillbrook",
+            "close to contact.yaml, which the layout of Refuges names",
+        ),
+        (
             "refuges/quillbrook/contacts.yaml",
             "phone: '555'\n",
             "refuges/quillbrook",
@@ -352,7 +394,39 @@ def test_the_hint_names_the_ways_out_when_no_manifest_looks_into_a_file(
 ):
     found = commit(tmp_path, {"settings.yaml": "theme: dark\n"}, TRACKS_BY_PATH)
 
-    assert "(correct its path or a `matches`, or name it in ignore_paths)" in found.warnings[0].detail
+    assert "(correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)" in (
+        found.warnings[0].detail
+    )
+
+
+def test_a_file_beside_folders_that_are_records_is_told_their_layout(tmp_path):
+    files = {"refuges/quillbrook/refuge.yaml": REFUGE, "refuges/fernhollow.yaml": "id: refuge-fernhollow\n"}
+    refuges = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml")
+
+
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+"""
+    [warning] = commit(tmp_path, files, refuges).warnings
+
+    assert warning.detail == (
+        "fernhollow.yaml is not loaded, because no manifest takes it (beside folders with refuge.yaml, the marker "
+        "of Refuges; move it to fernhollow/refuge.yaml, or set layout = any_of(File(), Folder(\"refuge.yaml\")))"
+    )
+
+
+def test_a_file_of_a_kind_that_takes_files_too_is_told_what_was_read(tmp_path):
+    files = {"walks/otter/track.yaml": TRACK, "walks/heron.yaml": "id: track-heron\n"}
+    [warning] = commit(tmp_path, files).warnings
+
+    assert warning.detail.endswith("(`matches` read surface, which is missing)")
 
 
 def test_the_data_files_of_one_folder_are_one_warning(tmp_path):
@@ -384,15 +458,24 @@ def test_the_warnings_of_several_folders_are_in_the_order_of_their_paths(
     ] == ["the root folder", "a", "a/north", "b"]
 
 
-def test_links_and_submodules_are_not_followed(tmp_path):
-    """One that has the name of a data file is listed as such a file."""
+@pytest.mark.parametrize("is_ignored", [False, True])
+def test_links_and_submodules_are_not_followed(tmp_path, is_ignored):
+    """Those that lead to a folder are listed, because data files can lie
+    there, and so is one that has the name of a data file."""
+    graph = GRAPH + '    ignore_paths = ("copy/**", "vendored/*", "away/**", "maps/**")\n'
     repo, _, head = raw_repo(
         tmp_path / "data",
         {
-            b"manifests": {b"graph.py": GRAPH.encode(), b"reserves.py": (IMPORTS + TRACKS_BY_PATH).encode()},
+            b"manifests": {
+                b"graph.py": (graph if is_ignored else GRAPH).encode(),
+                b"reserves.py": (IMPORTS + TRACKS_BY_PATH).encode(),
+            },
             b"tracks": {b"otter.yaml": TRACK.encode()},
             b"copy": (LINK, b"tracks"),
             b"copy.yaml": (LINK, b"tracks/otter.yaml"),
+            b"README": (LINK, b"tracks/otter.yaml"),
+            b"lost": (LINK, b"nowhere"),
+            b"maps": {b"away": (LINK, b"../../maps"), b"all": (LINK, b"..")},
             b"vendored": (SUBMODULE, b"\1" * 20),
         },
     )
@@ -402,4 +485,22 @@ def test_links_and_submodules_are_not_followed(tmp_path):
     assert [
         warning.places
         for warning in found.warnings
-    ] == [(("copy.yaml", ""),)]
+    ] == ([(("copy.yaml", ""),)] if is_ignored else [
+        (("copy", ""), ("copy.yaml", ""), ("vendored", "")),
+        (("maps/all", ""), ("maps/away", "")),
+    ])
+    assert found.unused == (
+        ('GraphRules.ignore_paths: "away/**" covers no data file',) if is_ignored else ()
+    )
+
+
+def test_the_warning_about_a_submodule_says_how_to_leave_it_out(tmp_path):
+    repo, _, head = raw_repo(
+        tmp_path / "data",
+        {b"manifests": {b"graph.py": GRAPH.encode()}, b"shared": {b"vendored": (SUBMODULE, b"\1" * 20)}},
+    )
+
+    assert listed(Compiler(repo).compile(head).warnings) == [
+        "UNCLAIMED_FILE shared: vendored is not loaded, because no manifest takes it (a submodule, whose files are "
+        'not read; ignore_paths = ("shared/vendored/**",) leaves it out)'
+    ]

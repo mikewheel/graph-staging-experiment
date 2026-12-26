@@ -6,9 +6,11 @@ import json
 from collections.abc import Iterable, Iterator, Mapping
 from os.path import commonprefix
 
-from .compiler import Compiled
-from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name
+from .compiler import Compiled, mistakes_of
+from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name, join
+from .mistakes import entries
 from .model import Edge, Key
+from .ops import CompileError, CompileWarning
 from .plan import describe_entry
 from .sources import Source
 from .text import LONGEST, cut, near, visible
@@ -91,6 +93,9 @@ def describe(compiled: Compiled, source: Source) -> str:
             path in _paths(source)
             for path, _ in error.places
         )
+    ] or [  # An entry holds the first places of a mistake alone.
+        describe_entry(error)
+        for error in entries(CompileError, mistakes_of(source))
     ]
     head = {
         "key": "none" if key is None else visible(key),
@@ -202,18 +207,13 @@ def absence(compiled: Compiled, tree: TreeView, what: str) -> str:
         return f"{visible(path)} holds rules, and no data"
 
     for warning in compiled.warnings:
-        if (path, "") in warning.places or (kind == "folder" and path == warning.file):
+        if _is_about(warning, path) or (kind == "folder" and path == warning.file):
             return f"{visible(path)} is not in the graph\n  {describe_entry(warning)}"
 
-    if kind == "folder":
-        name = visible(path) or "the root folder"
-
-        return f"{name} has no marker, so it is no record{_records_below(compiled, path)}"
-
-    if not is_data_name(path):
+    if kind != "folder" and not is_data_name(path):
         return f"{visible(path)} is no data file, whose name ends in one of {', '.join(DATA_SUFFIXES)}"
 
-    folder = path.rpartition("/")[0]
+    folder = path if kind == "folder" else path.rpartition("/")[0]
     around = [
         source
         for source in compiled.sources.values()
@@ -228,6 +228,17 @@ def absence(compiled: Compiled, tree: TreeView, what: str) -> str:
     if waits_for is not None:
         return f"{visible(path)} is not compiled until the record around it has a key\n{describe(compiled, waits_for)}"
 
+    if kind == "folder":
+        name = visible(path) or "the root folder"
+        left_out = [
+            name
+            for name in tree.folder(path)
+            if is_data_name(name) and join(path, name) not in compiled.sources
+        ]
+        ignored = f"; GraphRules.ignore_paths leaves out {_first(left_out)}" if left_out else ""
+
+        return f"{name} has no marker, so it is no record{ignored}{_records_below(compiled, path)}"
+
     if any(
         source.path == folder
         for source in around
@@ -238,6 +249,19 @@ def absence(compiled: Compiled, tree: TreeView, what: str) -> str:
         )
 
     return f"{visible(path)} is left out by GraphRules.ignore_paths"
+
+
+def _is_about(warning: CompileWarning, path: str) -> bool:
+    """Whether a warning is about a file. It holds the first of its places,
+    in the order of their names, and counts them all."""
+    is_beyond = (
+        warning.count > len(warning.places)
+        and is_data_name(path)
+        and path.rpartition("/")[0] == warning.file
+        and path > warning.places[-1][0]
+    )
+
+    return is_beyond or (path, "") in warning.places
 
 
 def _suggestion(compiled: Compiled, what: str) -> str:

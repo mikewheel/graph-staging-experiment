@@ -174,6 +174,7 @@ def test_no_write_changes_the_document(write):
         (lambda record: json.dumps(record), []),
         (lambda record: str(record), []),
         (lambda record: record == {}, []),
+        (lambda record: record["contact"] == record["managers"][0], ["id", "tags"]),
         (lambda record: copy.deepcopy(record), []),
         (lambda record: [list(record), copy.deepcopy(record["managers"]), str(record["contact"])], []),
     ],

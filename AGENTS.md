@@ -57,6 +57,8 @@ The rules:
 
 ```python
 # manifests/graph.py
+from pathlib import PurePosixPath
+
 from graphstage import EdgeRule, FieldIdentity, Folder, GraphRules, NodeManifest, ParentEdge
 
 
@@ -65,13 +67,13 @@ class Graph(GraphRules):
 
 
 class Record(NodeManifest, abstract=True):
-    """A record with its key in the field `id`, in a folder named for its kind."""
+    """A record with its key in the field `id`, directly in a folder named for its kind."""
 
     identity = FieldIdentity("id")
     folder = ""
 
     def matches(self, ctx):
-        return self.folder in ctx.path.split("/")
+        return PurePosixPath(ctx.path).parent.name == self.folder
 
 
 class Regions(Record):
@@ -238,7 +240,8 @@ Correct the files, commit and plan again until this holds. One plan lists the mi
 ```
 target: bolt://127.0.0.1:7687, the default database, user neo4j
 Plan: ∅ -> 1a2b3c4
-  4 node(s) created, 0 changed, 0 deleted
+  nodes: 4 created, 0 changed, 0 deleted
+  relationships: 3 created, 0 changed, 0 deleted
 Summary: 7 op(s), 0 pending, 14 new name(s), 0 warning(s), 0 error(s)
 loaded: the graph is at 1a2b3c4
 the graph equals 1a2b3c4: 4 node(s), 3 relationship(s)
@@ -257,7 +260,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 |---|---|
 | Kinds | A class with a label, and a folder of records, for each kind of thing that has a name or facts of its own |
 | Form of a record | One data file. A folder with a marker file when the record has several files, or when other records belong to it |
-| Key | The field `id`. All kinds share one set of keys, so start with the kind: `agency-tamberly-lands`. Take the rest from a stable identifier of the source, so that a record that is written again keeps its key |
+| Key | The field `id`. All kinds share one set of keys, so start with the kind: `agency-tamberly-lands`. Take the rest from a stable identifier of the source, so that a record that is written again keeps its key. `FieldIdentity("name")` takes the key from another field |
 | Relationship | A field that holds the key of the other record. It stands in the record whose source names the other one |
 | Names | `Refuge` for a label, `HAS_TRACK` for a relationship type, `length_km` for a field |
 
@@ -272,16 +275,22 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 | A key that belongs to one of several kinds | `target=any_of(Agencies, Label("Person"))` | A relationship with the node that has the key |
 | A key of a record that a later commit adds | `on_missing="defer"` | A pending reference until then |
 | The key of the node at which the relationship starts: `supplier: agency-tamberly-lands` | `EdgeRule("supplier", "SUPPLIES", incoming=True)` | `(agency-tamberly-lands)-[SUPPLIES]->(refuge-quillbrook)` |
+| The path of the file of another record: `guide: people/ana.yaml` | An `EdgeRule`, and `identity = PathIdentity()` in the class of the other record | A relationship, and an error when no record lies at the path |
 | A record in the folder of another one | `ParentEdge("HAS_TRACK", parent=Refuges, start="parent")` | `(refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)` |
+| The same, with a relationship that starts at the inner record | `ParentEdge("LIES_IN", parent=Refuges, start="child")` | `(track-otter-loop)-[LIES_IN]->(refuge-quillbrook)` |
+| Records of a kind that always lie in the folder of another one | `parent_required = True` | An error for one that lies elsewhere |
 | A record in several files | `Folder("refuge.yaml", Part("contact.yaml", optional=True))` | One node with the fields of all |
+| Records of a kind of which some are a file and some a folder | `layout = any_of(File(), Folder("refuge.yaml"))` | One node for each |
 | A group of values: `address: {village: Otterbank}` | `flatten = ("address",)` | The property `address_village`. A group inside the group needs [`project`](#what-no-declaration-covers) |
 | A field that the graph does not need | `ignore_fields = ("notes",)` | No property |
 | Some records of a kind that need one more label | A manifest with a label and no identity | A node with both labels |
 
-- A relationship that other things refer to, or that two records have more than once, is a record of its own between the two.
+- A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same key and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-The classes in the examples below take the place of the class with the same name in `manifests/graph.py`, or stand beside the others. `Label`, `Part` and `any_of` come from `graphstage` too, so add them to its import line.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. It is gone without a message once no record lies at the path, so write the rule of the table for a relationship that has to be there.
+
+The classes in the examples below take the place of the class with the same name in `manifests/graph.py`, or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
 ### Several references, and types from the data
 
@@ -371,16 +380,17 @@ guide: Ana Brook
 ```python
 class GuidedTracks(NodeManifest):
     label = "Guided"
+    layout = Tracks.layout
 
     def matches(self, ctx):
-        return "tracks" in ctx.path.split("/") and "guide" in ctx.data()
+        return PurePosixPath(ctx.path).parent.name == "tracks" and "guide" in ctx.data()
 ```
 
 ```
 (track-heron-walk :Guided:Track {id: "track-heron-walk", guide: "Ana Brook"})
 ```
 
-A record that several manifests take is one node with all their labels. `matches` returns `True` or `False`, and tests the path before it reads the fields.
+A record that several manifests take is one node with all their labels. `matches` returns `True` or `False`, and tests the path before it reads the fields. `layout` is that of the kind, because a manifest is asked about records of its own layout alone.
 
 ### What no declaration covers
 
@@ -424,6 +434,7 @@ A base class such as `Record` goes into a module that runs first and gives itsel
 ```python
 # manifests/_shared.py
 import sys
+from pathlib import PurePosixPath
 
 from graphstage import FieldIdentity, NodeManifest
 
@@ -431,13 +442,13 @@ sys.modules["refuge_rules"] = sys.modules[__name__]
 
 
 class Record(NodeManifest, abstract=True):
-    """A record with its key in the field `id`, in a folder named for its kind."""
+    """A record with its key in the field `id`, directly in a folder named for its kind."""
 
     identity = FieldIdentity("id")
     folder = ""
 
     def matches(self, ctx):
-        return self.folder in ctx.path.split("/")
+        return PurePosixPath(ctx.path).parent.name == self.folder
 ```
 
 ```python
@@ -457,7 +468,8 @@ Modules run in the order of their paths, so `_shared.py` comes before `regions.p
 - A record is a `.yaml`, `.yml` or `.json` file anywhere outside `manifests/`, in UTF-8, with fields at the top. Every other file is ignored.
 - A field holds text, a number, a truth value, a date, a time, or a list of values of one of these types.
 - A field without a value is an error, and so is an empty list. Leave the field out.
-- A comment stands on a line of its own.
+- A comment stands on a line of its own. A text that starts with `#` needs quotes: `title: "#1 Fan"`.
+- A field has the same type in all records. When the source has some dates without a day or a month, give each record what all of them have, such as `born_year: 1874`.
 
 ### Text without quotes in YAML
 
@@ -472,7 +484,7 @@ Modules run in the order of their paths, so `_shared.py` comes before `regions.p
 
 - Dates and times become dates and times of the database, so Cypher can compare them and count days between them.
 - Text in quotes is always text. Quote what only looks like a number, a date or a time: a phone number, a postcode, a version such as `"1.10"`, the text `"09:30"`.
-- In a `.json` file every string is text, dates included.
+- In a `.json` file every string is text, dates included. `project` can make a date of one with `date.fromisoformat`, and a YAML file needs no such rule.
 
 ## Many files
 
@@ -543,7 +555,7 @@ git commit -q -m "Describe the change"
 grep -v '^  [-+~] (' plan.txt
 ```
 
-`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at the deletes with `grep '^  - (' plan.txt`. Then:
+`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at the deletes with `grep '^  - (' plan.txt` and at the labels that change with `grep '):' plan.txt`. Then:
 
 ```bash
 .venv/bin/gse load
@@ -554,8 +566,8 @@ grep -v '^  [-+~] (' plan.txt
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent |
-| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning. Change the references to the old key in the same commit |
+| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more |
+| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning when the file stays at its path. Change the references to the old key in the same commit |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
 | An edited rule | Applies to every record of the commit |
 | A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
@@ -604,7 +616,7 @@ Unused:
   manifests/graph.py: Refuges.edges[0] (regoin IN_REGION) applied to no source
 ```
 
-No record has a field `regoin`. The field `region` of the data is then a property and gives no relationship, and nothing but this line says so. A manifest that takes no record, and a pattern that covers no file, are listed here too.
+No record has a field `regoin`. The field `region` of the data is then a property and gives no relationship, and nothing but this line says so. A manifest that takes no record, a field of `props_from` that no entry has, and a pattern that covers no file are listed here too.
 
 ### Errors in a plan
 
@@ -631,6 +643,8 @@ A label or a property that somebody adds to, changes on or removes from a node o
 ```
 
 Read the plan before you apply it, and ask the operator when somebody else made the change, because it may be kept nowhere else.
+
+`gse load` removes drift as well when it plans from the graph: after a change of the rules, after a load that did not end, and when somebody deleted what the commit changes. It prints what it takes under `the plan removes or replaces`. Run `gse check` before the load to see that in time.
 
 `gse check` passes over a relationship that somebody adds, also one with a type of the graph. This finds them:
 

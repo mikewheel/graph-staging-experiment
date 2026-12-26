@@ -377,7 +377,7 @@ Plan: 3fe8208 -> 67deb47
 Pending references (each waits for a record):
   ? (alicia)-[MEMBER_OF]->(analytics)  [no source has the key analytics]
 Errors (plan is UNAPPLIABLE):
-  x BLOCKED_DELETE people/alice.yaml: team: still refers to analytics. The node goes, because teams/analytics.yaml is no record any more, and its manifest says on_delete = "block". Change the reference in the same commit, or set on_delete = "cascade" in a commit that is loaded before this one
+  x BLOCKED_DELETE people/alice.yaml: team: still refers to analytics. The node goes, because teams/analytics.yaml is no record any more, and its manifest says on_delete = "block" in the commit that the plan starts from. Change the reference in the same commit, or set on_delete = "cascade" in one that is loaded before it
 Summary: 0 op(s), 1 pending, 0 new name(s), 0 warning(s), 1 error(s)
 
 wrote plan.json
@@ -396,7 +396,8 @@ A plan with an error holds no changes and cannot be applied. On `main` the teams
 $ gse load f82fdbe
 target: neo4j://neo4j:7687, the default database, user neo4j
 Plan: ∅ -> f82fdbe
-  11 node(s) created, 0 changed, 0 deleted
+  nodes: 11 created, 0 changed, 0 deleted
+  relationships: 10 created, 0 changed, 0 deleted
   ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
 Summary: 21 op(s), 0 pending, 26 new name(s), 1 warning(s), 0 error(s)
 loaded: the graph is at f82fdbe
@@ -454,7 +455,8 @@ The next load starts from the commit that the database is at:
 $ gse load e93aab4
 target: neo4j://neo4j:7687, the default database, user neo4j
 Plan: f82fdbe -> e93aab4
-  1 node(s) created, 2 changed, 0 deleted
+  nodes: 1 created, 2 changed, 0 deleted
+  relationships: 0 created, 0 changed, 0 deleted
 Summary: 3 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
 loaded: the graph is at e93aab4
 ```

@@ -8,11 +8,12 @@ names.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from .document import Reads, SourceDocument, read_only
-from .errors import DocumentError
+from .errors import DocumentError, MissingObjectError
 from .gitio import Entry, TreeView, join, suffix_of
 from .manifest import Part
 from .reader import read_document
@@ -41,11 +42,15 @@ class Candidate:
 
 @dataclass(frozen=True)
 class Parent:
-    """The node of the nearest folder around a source that is a record."""
+    """The node of the nearest folder around a source that is a record.
+
+    `is_sound` is False for a record with a mistake, which can lack a label
+    that it is to have."""
 
     path: str
     key: str
     labels: tuple[str, ...]  # sorted
+    is_sound: bool = True
 
 
 def answer(
@@ -76,7 +81,9 @@ class Reading:
     """The files of one candidate and the questions about the tree.
 
     `refused` says why a file cannot be read, by its name, and `needed` is set
-    when a rule asked for such a file."""
+    when a rule asked for such a file. `missing` is the error for an object
+    that the repository lacks. A rule can catch it, and what the rule gives
+    then is no answer about the commit."""
 
     def __init__(
         self,
@@ -91,6 +98,7 @@ class Reading:
         self.reads = Reads()
         self.refused: dict[str, str] = {}
         self.needed = False
+        self.missing: MissingObjectError | None = None
         self._contents: dict[str, dict] = {}
         self._documents: dict[tuple, SourceDocument] = {}
 
@@ -98,7 +106,8 @@ class Reading:
         question = (asks, path)
 
         if question not in self.asked:
-            self.asked[question] = answer(question, self.candidate, self.parent, self.tree)
+            with self._noting_what_is_missing():
+                self.asked[question] = answer(question, self.candidate, self.parent, self.tree)
 
         return self.asked[question]
 
@@ -114,7 +123,17 @@ class Reading:
 
         path = join(self.candidate.path, name) if self.candidate.marker else self.candidate.path
 
-        return self.tree.blob(entry.oid, path)
+        with self._noting_what_is_missing():
+            return self.tree.blob(entry.oid, path)
+
+    @contextmanager
+    def _noting_what_is_missing(self) -> Iterator[None]:
+        try:
+            yield
+        except MissingObjectError as exc:
+            self.missing = exc
+
+            raise
 
     def document(self, parts: Iterable[Part]) -> SourceDocument:
         """The main file joined with these parts, apart from those that the
@@ -282,10 +301,13 @@ class SourceContext:
 
 
 def _checked_path(path: object) -> str:
-    if not isinstance(path, str) or path != path.strip("/"):
+    """A path that git can hold, or "" for the root. The commit has nothing at
+    any other, so a rule would get an answer that is wrong without a
+    message."""
+    if not isinstance(path, str) or (path and not {"", ".", ".."}.isdisjoint(path.split("/"))):
         raise ValueError(
-            'a path is text from the root of the repository, without a slash at either end, such as '
-            f'"maps/otter-loop.png", got {shown(path)}'
+            'a path is text from the root of the repository, such as "maps/otter-loop.png", without a slash at '
+            f"either end and without . and .., got {shown(path)}"
         )
 
     return path

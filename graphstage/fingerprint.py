@@ -3,6 +3,7 @@ graph are still the same.
 
 It covers everything under `manifests/`, the files of each installed package
 that a manifest imports, and the versions of Python and of the YAML reader.
+Nothing in the working directory of the repository is part of it.
 """
 
 from __future__ import annotations
@@ -13,17 +14,25 @@ import importlib.util
 import json
 import sys
 import types
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 from pathlib import Path
 
 import yaml
 
 
-def rules_id(manifests: str, packages: Iterable[str]) -> str:
+def rules_id(
+    manifests: str,
+    packages: Iterable[str],
+    is_in_the_checkout: Callable[[str], bool],
+) -> str:
     """The id for the git tree of `manifests/` and the names of the packages
     that its modules import, of which the standard library and graphstage are
     left out.
+
+    Python also finds a name in the working directory of the repository, such
+    as that of an import that never runs. What lies there can change while the
+    commit stays the same, so it has no part in the id.
 
     The packages that these import in turn have no part in it. Which ones they
     are depends on what else the process has loaded, and one commit has to
@@ -32,7 +41,11 @@ def rules_id(manifests: str, packages: Iterable[str]) -> str:
     parts = {
         "manifests": manifests,
         "packages": {
-            name: _digest(_places(name))
+            name: _digest(tuple(
+                place
+                for place in _places(name)
+                if not is_in_the_checkout(place)
+            ))
             for name in installed
         },
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",

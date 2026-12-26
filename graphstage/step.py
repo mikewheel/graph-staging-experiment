@@ -20,8 +20,10 @@ from .ops import (
     AddLabel,
     CompileError,
     CompileWarning,
+    CreateEdge,
     CreateNode,
     RemoveLabel,
+    SetEdgeProps,
     SetProps,
     StateOp,
     diff,
@@ -224,7 +226,8 @@ class _Step:
         """The references to a node that goes under `on_delete="block"`, by
         its key or by the path of its file, from the sources that had a
         relationship with it. The entry of a node stands at the first of them
-        and has the key of the node."""
+        and has the key of the node. A path at which a record still lies leads
+        to the node of that one."""
         refused = {
             was.facts.key
             for was, _ in self.refused
@@ -247,8 +250,8 @@ class _Step:
                     path,
                     place,
                     f"still refers to {key}. The node goes, because {self._why_it_goes(going[key])}, and its "
-                    'manifest says on_delete = "block". Change the reference in the same commit, or set '
-                    'on_delete = "cascade" in a commit that is loaded before this one',
+                    'manifest says on_delete = "block" in the commit that the plan starts from. Change the '
+                    'reference in the same commit, or set on_delete = "cascade" in one that is loaded before it',
                     key=key,
                     group=key,
                 )
@@ -287,6 +290,10 @@ class _Step:
             for key, source in going.items()
             for name, _ in source.files
         }
+
+        for source in self.new.sources.values():
+            for name, _ in source.files:
+                files.pop(source.path_of(name), None)
 
         for source in self.new.sources.values():
             for reference in source.facts.paths:
@@ -381,9 +388,86 @@ def _mixed_types(
     new: Compiled,
     ops: Iterable[StateOp],
 ) -> Iterator[Mistake]:
-    """Each node that the plan creates or changes and that holds a value of
-    another type than most nodes of its kind hold under that name. Nodes are of
-    one kind when their manifests declare the same labels."""
+    """What the plan creates or changes and what holds a value of another type
+    than as many nodes of its kind, or as many relationships of its type, hold
+    under that name."""
+    ops = tuple(ops)
+
+    yield from _mixed_on_nodes(new, ops)
+    yield from _mixed_on_relationships(new, ops)
+
+
+_MOMENTS = {"date", "datetime", "local datetime", "time"}
+
+
+def _types_beside(counts: Counter[str], value: Value) -> str | None:
+    """The types of a property with the number of values of each, when another
+    type than that of `value` is as frequent."""
+    own = _type_of(value)
+
+    if all(
+        count < counts[own]
+        for kind, count in counts.items()
+        if kind != own
+    ):
+        return None
+
+    listed = ", ".join(
+        f"{kind} on {count}"
+        for kind, count in sorted(counts.items(), key=lambda each: (-each[1], each[0]))
+    )
+    advice = (
+        "; YAML has a date or a time without quotes, and `project` can make one of the text of a JSON file"
+        if "text" in counts and not _MOMENTS.isdisjoint(counts)
+        else ""
+    )
+
+    return listed + advice
+
+
+def _mixed_on_relationships(
+    new: Compiled,
+    ops: Iterable[StateOp],
+) -> Iterator[Mistake]:
+    changed = [
+        (op.src, op.type, op.dst)
+        for op in ops
+        if isinstance(op, (CreateEdge, SetEdgeProps))
+    ]
+    types = {
+        rel: defaultdict(Counter)
+        for _, rel, _ in changed
+    }
+
+    for (_, rel, _), props in new.graph.edges.items():
+        if rel in types:
+            for name, value in props.items():
+                types[rel][name][_type_of(value)] += 1
+
+    paths = {
+        source.facts.key: source.path
+        for source in new.sources.values()
+    }
+
+    for edge in changed:
+        for name, value in new.graph.edges[edge].items():
+            listed = _types_beside(types[edge[1]][name], value)
+
+            if listed is not None:
+                yield Mistake(
+                    "MIXED_TYPES",
+                    paths[edge[0]],
+                    "",
+                    f"the property {name} of the {edge[1]} relationships has values of several types: {listed}",
+                    key=edge[0],
+                )
+
+
+def _mixed_on_nodes(
+    new: Compiled,
+    ops: Iterable[StateOp],
+) -> Iterator[Mistake]:
+    """Nodes are of one kind when their manifests declare the same labels."""
     changed = {
         op.key
         for op in ops
@@ -412,14 +496,9 @@ def _mixed_types(
 
     for key in changed:
         for name, value in new.graph.nodes[key].props.items():
-            counts = types[kinds[key]][name]
+            listed = _types_beside(types[kinds[key]][name], value)
 
-            if counts[_type_of(value)] < max(counts.values()):
-                listed = ", ".join(
-                    f"{kind} on {count}"
-                    for kind, count in counts.most_common()
-                )
-
+            if listed is not None:
                 yield Mistake(
                     "MIXED_TYPES",
                     sources[key].path,

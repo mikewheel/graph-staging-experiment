@@ -23,7 +23,7 @@ class Mistake:
     `message` reads on after the place. Mistakes with one code and one rule are
     the same when they have the same `group`, and without one when they have
     the same message at the same place, where `managers[0]` and `managers[3]`
-    count as one place. `waiting` is the number of sources that are not
+    count as one place. `waiting` is the number of data files that are not
     compiled because of it."""
 
     code: str
@@ -42,6 +42,16 @@ class Mistake:
 
         return (self.code, self.rule, self.message, re.sub(r"\[\d+\]", "[]", self.place))
 
+    @property
+    def position(self) -> tuple:
+        """Sorts by the place, with `managers[2]` before `managers[10]`."""
+        place = [
+            int(part) if number % 2 else part
+            for number, part in enumerate(re.split(r"\[(\d+)\]", self.place))
+        ]
+
+        return (self.path, place, self.code, self.message)
+
 
 def entries(
     kind: type[CompileError] | type[CompileWarning],
@@ -51,7 +61,7 @@ def entries(
     places."""
     alike: dict[tuple, list[Mistake]] = {}
 
-    for mistake in sorted(mistakes, key=lambda each: (each.path, each.place, each.code, each.message)):
+    for mistake in sorted(mistakes, key=lambda each: each.position):
         alike.setdefault(mistake.kind, []).append(mistake)
 
     return tuple(
@@ -72,8 +82,8 @@ def _entry(
     )
 
     if waiting:
-        records = "record" if waiting == 1 else "records"
-        detail += f". {waiting} {records} below it cannot be compiled until this is corrected"
+        files = "1 data file below it is" if waiting == 1 else f"{waiting} data files below it are"
+        detail += f". {files} not compiled until this is corrected"
 
     return kind(
         first.code,

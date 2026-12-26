@@ -24,7 +24,7 @@ import pytest
 import graphstage
 from graphstage import __main__ as cli
 from graphstage import db as writing
-from graphstage import settings
+from graphstage import mistakes, settings, sources
 from graphstage.compiler import Compiler
 from graphstage.errors import ApplyError
 from graphstage.plan import read_plan, render_plan, write_plan
@@ -301,6 +301,21 @@ def test_a_plan_with_errors_is_written_and_reported(gse, data):
     assert "DANGLING_REF refuges/quillbrook/refuge.yaml" in printed.out
 
 
+def test_a_plan_from_a_commit_with_errors_names_the_commands_that_start_from_the_graph(
+    gse,
+    data,
+):
+    """The commit that it leads to has none that could be corrected."""
+    printed = gse("plan", data.broken, data.second, "--repo", data.path)
+
+    assert printed.status == 2
+    assert printed.err == (
+        f"plan.json holds errors of {data.broken}, where the plan starts, so it cannot be applied; "
+        f"`gse load {data.second}` and `gse plan --from-graph {data.second}` start from the graph that the "
+        "database holds\n"
+    )
+
+
 def test_plan_names_the_error_of_rules_that_do_not_load(gse, data):
     printed = gse("plan", data.second, data.no_rules, "--repo", data.path)
 
@@ -358,6 +373,21 @@ def test_plan_says_when_a_repository_encloses_the_path(gse, tmp_path):
     assert printed.status == 0
     assert printed.err.startswith("note: 'data/refuges' is inside the repository at ")
     assert gse("plan", "--init", "--repo", "data/.git").err == ""
+
+
+def test_a_repository_is_told_by_its_folder_and_no_note_asks_for_the_same_spelling(
+    gse,
+    tmp_path,
+):
+    """A disk that ignores case has one folder under several names."""
+    mini_repo(tmp_path / "data", FIRST)
+
+    if not (tmp_path / "DATA").exists():
+        (tmp_path / "DATA").symlink_to("data")
+
+    printed = gse("plan", "--init", "--repo", "DATA")
+
+    assert (printed.status, printed.err) == (0, "")
 
 
 def test_plan_takes_a_bare_repository(gse, tmp_path, data):
@@ -652,6 +682,7 @@ def test_show_cuts_a_long_value_and_prints_a_loop_once(gse, tmp_path):
         ("track-heron-walk", " has the key or the path track-heron-walk"),
         ("notes/a.yaml", "notes/a.yaml is not in the graph\n  ! UNCLAIMED_FILE notes"),
         ("lookups/species.yaml", "lookups/species.yaml is left out by GraphRules.ignore_paths"),
+        ("lookups", "lookups has no marker, so it is no record; GraphRules.ignore_paths leaves out species.yaml"),
         ("refuges/quillbrook/history.yaml", "left out by the layout of the record refuges/quillbrook"),
         ("refuges", "refuges has no marker, so it is no record; below it lie refuges/otterbank"),
         ("", "the root folder has no marker, so it is no record; below it lie agencies/tamberly.yaml"),
@@ -666,12 +697,38 @@ def test_show_names_the_record_whose_key_is_missing(gse, tmp_path):
     mini_repo(tmp_path / "data", FIRST | {"refuges/quillbrook/refuge.yaml": "name: Quillbrook\n"})
 
     by_key = gse("show", "refuge-quillbrook", "--repo", "data").error()
-    below = gse("show", "refuges/quillbrook/tracks/otter-loop/track.yaml", "--repo", "data").error()
 
     assert by_key.startswith("no record of ")
     assert by_key.endswith("\n  without a key because of an error: refuges/quillbrook")
-    assert "is not compiled until the record around it has a key\nrefuges/quillbrook\n" in below
-    assert "MISSING_IDENTITY_FIELD" in below
+
+    for path in ("tracks/otter-loop/track.yaml", "tracks/otter-loop", "tracks"):
+        below = gse("show", f"refuges/quillbrook/{path}", "--repo", "data").error()
+
+        assert "is not compiled until the record around it has a key\nrefuges/quillbrook\n" in below
+        assert "MISSING_IDENTITY_FIELD" in below
+
+
+def test_show_prints_what_an_entry_with_many_places_leaves_out(
+    gse,
+    tmp_path,
+    monkeypatch,
+):
+    """An entry holds the first thousand of its places."""
+    monkeypatch.setattr(mistakes, "MOST_PLACES", 1)
+    monkeypatch.setattr(sources, "MOST_PLACES", 1)
+    mini_repo(tmp_path / "data", FIRST | {
+        "agencies/a.yaml": "id: agency-a\nclosed:\n",
+        "agencies/b.yaml": "id: agency-b\nclosed:\n",
+        "notes/a.yaml": "text: x\n",
+        "notes/b.yaml": "text: x\n",
+    })
+
+    assert "  errors:\n    x BAD_VALUE agencies/b.yaml: closed: has no value" in gse(
+        "show", "agency-b", "--repo", "data"
+    ).out
+    assert gse("show", "notes/b.yaml", "--repo", "data").error().startswith(
+        "notes/b.yaml is not in the graph\n  ! UNCLAIMED_FILE notes: 2 data files are not loaded"
+    )
 
 
 # --- a database that does not answer ------------------------------------------
@@ -986,7 +1043,8 @@ def test_a_database_is_loaded_checked_and_moved_on(keep, data):
 
     assert loaded.out == (
         f"Plan: ∅ -> {at_first}\n"
-        "  3 node(s) created, 0 changed, 0 deleted\n"
+        "  nodes: 3 created, 0 changed, 0 deleted\n"
+        "  relationships: 2 created, 0 changed, 0 deleted\n"
         '  ! unused: GraphRules.ignore_paths: "lookups/**" covers no data file\n'
         "Summary: 5 op(s), 2 pending, 13 new name(s), 0 warning(s), 0 error(s)\n"
         f"loaded: the graph is at {at_first}\n"
@@ -1008,7 +1066,11 @@ def test_a_database_is_loaded_checked_and_moved_on(keep, data):
 
     moved = keep("load")
 
-    assert f"Plan: {at_first} -> {data.second[:7]}\n  1 node(s) created, 2 changed, 0 deleted\n" in moved.out
+    assert (
+        f"Plan: {at_first} -> {data.second[:7]}\n"
+        "  nodes: 1 created, 1 changed, 0 deleted\n"
+        "  relationships: 1 created, 0 changed, 0 deleted\n"
+    ) in moved.out, "the source of a new relationship is no changed node"
     assert moved.out.count("UNCLAIMED_FILE notes") == 1
     assert keep("check", "HEAD").status == 0
     assert keep("load").out == (
@@ -1166,15 +1228,17 @@ def test_a_plan_from_the_graph_names_what_it_removes_without_an_op(
     run(db, "MATCH (a:_Staged)-[:HAS_TRACK]->(b) CREATE (a)-[:HAS_TRACK {_staged: true}]->(b)")
 
     planned = keep("plan", "--from-graph", data.first)
-    note, node, relationship = planned.err.splitlines()[-3:]
+    _, title, node, relationship, *_ = planned.out.splitlines()
 
-    assert note == "the graph holds what no op of the plan can name, and `gse apply` removes it first:"
+    assert title == "Strays (removed first):"
     assert node.startswith("  the node ") and node.endswith(" has the label _Staged and no key in _key")
-    assert relationship == "  (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop) is there 2 times"
-    assert "delete nodes" not in planned.out
+    assert relationship.startswith(
+        "  (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop) is there again, as the relationship "
+    )
+    assert "Phase" not in planned.out
     assert keep("apply", "plan.json").status == 0
     assert keep("check").status == 0
-    assert "no op" not in keep("plan", "--from-graph", data.first).err
+    assert "Strays" not in keep("plan", "--from-graph", data.first).out
 
 
 @pytest.mark.neo4j
@@ -1190,11 +1254,40 @@ def test_a_graph_of_other_rules_is_noted_and_planned_from(keep, data, db):
         f"the rules or the compiler changed since {data.second[:7]} was loaded; the next `gse load` plans "
         "from the graph\n"
     )
-    assert (
+    assert loaded.err.endswith(
         "planning from the graph as the database holds it, because the rules or the compiler changed since "
         f"{data.second[:7]} was loaded\n"
-    ) in loaded.err
-    assert loaded.out.count("Plan: ") == 2
+        "the plan removes or replaces 1 thing(s) that the database holds:\n"
+        '  (refuge-otterbank) name: "Otterbank" in the database, "Otterbank Marsh" in the commit\n'
+    )
+    assert loaded.out.startswith(f"Plan: the graph as read -> {data.third[:7]}\n")
+    assert loaded.out.count("UNCLAIMED_FILE") == 1
+    assert keep("check", data.third).status == 0
+
+
+@pytest.mark.neo4j
+def test_a_load_that_plans_from_the_graph_names_what_it_takes(
+    keep,
+    data,
+    db,
+    monkeypatch,
+):
+    """Somebody deleted a node that the plan changes, and others wrote values
+    that are kept nowhere else."""
+    monkeypatch.setattr(cli, "LOST", 2)
+    keep("load", data.second)
+    run(db, "MATCH (n:_Staged) SET n.visits = 3")
+    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) DETACH DELETE n")
+
+    loaded = keep("load", data.third)
+
+    assert loaded.err.endswith(
+        "planning from the graph as the database holds it, because it lacks what the plan changes\n"
+        "the plan removes or replaces 3 thing(s) that the database holds:\n"
+        "  (agency-tamberly-lands) visits: 3 in the database, nothing in the commit\n"
+        "  (refuge-quillbrook) visits: 3 in the database, nothing in the commit\n"
+        "  and 1 more\n"
+    )
     assert loaded.out.count("UNCLAIMED_FILE") == 1, "both plans have the warning"
     assert keep("check", data.third).status == 0
 
@@ -1328,6 +1421,23 @@ def test_a_load_that_was_killed_is_reported_and_finished(gse, loading):
     ) in finished.err
     assert finished.out.endswith(f"loaded: the graph is at {head[:7]}\n")
     assert gse("check", "--repo", "many").out == f"the graph equals {head[:7]}: {SIZE} node(s), 0 relationship(s)\n"
+
+
+@pytest.mark.neo4j
+@needs_posix
+def test_apply_says_that_it_waits_for_the_process_of_a_load(gse, loading):
+    load, head = loading()
+    load.kill()
+    load.wait()
+
+    gse("plan", "--init", head, "--repo", "many")
+
+    applied = gse("apply", "plan.json", "--takeover-wait", 0.5)
+
+    assert (
+        f"a first load of {head[:7]} has not ended; it is taken over once it has stored nothing for 0.5 s "
+    ) in applied.err
+    assert applied.out == f"applied: the graph is at {head[:7]}\n"
 
 
 @pytest.mark.neo4j

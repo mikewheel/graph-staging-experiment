@@ -4,6 +4,7 @@ exceptions that it exports, and what it needs to be imported."""
 from __future__ import annotations
 
 import os
+import pickle
 import re
 import subprocess
 import sys
@@ -59,6 +60,26 @@ def test_a_caller_can_catch_every_exception_of_the_package_by_its_base():
 
     assert issubclass(graphstage.PlanFormatError, ValueError)
     assert issubclass(graphstage.OpError, ValueError)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        graphstage.DocumentError(((1, "yes reads as true"), (None, "no line"))),
+        graphstage.RulesError((graphstage.CompileError("PARSE_ERROR", "a.yaml", "holds nothing"),)),
+        graphstage.PlanUnappliable((graphstage.CompileError("PARSE_ERROR", "a.yaml", "holds nothing"),)),
+        graphstage.LoadRefused("deletes too much", "max_deletes", {"deleted": 7}),
+        graphstage.PlanFormatError("no plan"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_exception_passes_from_one_process_to_another(error):
+    """A pool of processes ends when an exception of a call cannot be read."""
+    copied = pickle.loads(pickle.dumps(error))
+
+    assert type(copied) is type(error)
+    assert str(copied) == str(error)
+    assert vars(copied) == vars(error)
 
 
 @pytest.mark.parametrize("installed", [False, True])

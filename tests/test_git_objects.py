@@ -11,9 +11,9 @@ import pytest
 
 from graphstage.compiler import Compiler
 from graphstage.errors import MissingObjectError, UnknownRefError
-from graphstage.gitio import resolve_commit
+from graphstage.gitio import descends, resolve_commit
 from graphstage.plan import Plan, read_plan, render_plan, write_plan
-from tests.support.commits import compiled, listed, with_imports
+from tests.support.commits import Moment, commit_all, compiled, listed, with_imports
 from tests.support.repos import GRAPH, LINK, SUBMODULE, graph_repo, mini_repo, raw_repo
 from tests.support.sources import IMPORTS
 
@@ -105,6 +105,25 @@ def test_an_object_that_cannot_be_read_is_named(
     place = path or f"commit {str(commit)[:7]}, its root folder"
     assert str(raised.value).startswith(f"{place}: git object {oid} {said}")
     assert ("use a full clone" if left is None else "git fsck") in str(raised.value)
+
+
+def test_a_history_with_a_missing_commit_is_named(tmp_path):
+    files = {TAMBERLY: "id: agency-tamberly\n"}
+    repo, (first, second, third) = commit_all(
+        tmp_path / "data",
+        [
+            Moment(files | {"README.md": str(number)}, (), frozenset())
+            for number in range(3)
+        ],
+    )
+
+    assert descends(repo, third, first)
+    assert not descends(repo, first, third)
+
+    Path(repo.path, "objects", second[:2], second[2:]).unlink()
+
+    with pytest.raises(MissingObjectError, match=f"^the history between {first[:7]} and {third[:7]} cannot be read"):
+        descends(pygit2.Repository(repo.path), third, first)
 
 
 # --- links and submodules -----------------------------------------------------

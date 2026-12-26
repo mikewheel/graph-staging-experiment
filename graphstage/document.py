@@ -137,7 +137,11 @@ class Document(dict):
         return other | self.copy()
 
     def __eq__(self, other):
-        self._log.append((self, EVERYTHING))
+        self._log += [
+            (mapping, EVERYTHING)
+            for mapping in (self, other)
+            if isinstance(mapping, Document)  # The other one can be of the document too.
+        ]
 
         return dict.__eq__(self, other)
 

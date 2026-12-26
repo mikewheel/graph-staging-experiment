@@ -454,21 +454,55 @@ def test_a_folder_needs_an_identity_and_a_file_has_its_path(tmp_path):
 def test_a_field_holds_a_key_or_a_list_of_keys(tmp_path):
     facts = refuge(
         tmp_path,
-        {"refuge.yaml": f"{MARKER}region: 7\nnear: [refuge-fernhollow, refuge-fernhollow]\n"},
+        {"refuge.yaml": f"{MARKER}region: 7\nnear: [refuge-fernhollow, refuge-tamberly]\n"},
         with_edges('EdgeRule("region", "IN_REGION")', 'EdgeRule("near", "NEAR", target=Label("Refuge"))'),
     )
 
     assert stated(facts) == [
         ("IN_REGION", "7", False, {}),
         ("NEAR", "refuge-fernhollow", False, {}),
-        ("NEAR", "refuge-fernhollow", False, {}),
+        ("NEAR", "refuge-tamberly", False, {}),
     ]
     assert [
         (found.place, found.gate and found.gate.text)
         for found in facts.statements
     ] == [("region", None), ("near[0]", "Refuge"), ("near[1]", "Refuge")]
     assert facts.statements[1].rule == "manifests/refuges.py: Refuges.edges[1] (near NEAR)"
-    assert facts.props["near"] == ["refuge-fernhollow", "refuge-fernhollow"]
+    assert facts.props["near"] == ["refuge-fernhollow", "refuge-tamberly"]
+
+
+@pytest.mark.parametrize(
+    ("near", "message"),
+    [
+        ("[a, b, a]", "near[2]: gives the relationship that near[0] gives; write the key once"),
+        ("[]", "near: is an empty list; leave the field out"),
+        (
+            "cafe\u0301",
+            "near: holds a letter and its accent as two characters, and a key has the Unicode form NFC, in which "
+            "they are one; type the letter again",
+        ),
+    ],
+)
+def test_a_list_of_keys_has_each_once_and_is_not_empty(
+    tmp_path,
+    near,
+    message,
+):
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}near: {near}\n"}, with_edges('EdgeRule("near", "NEAR")'))
+    code = "EDGE_CONFLICT" if "gives" in message else "BAD_REFERENCE"
+
+    assert problems(facts) == [f"{code} refuge.yaml: {message}"]
+
+
+def test_a_list_of_keys_of_two_types_is_no_property(tmp_path):
+    """The rule can read it, and a property holds values of one type."""
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}near: [refuge-a, 7]\n"}, with_edges('EdgeRule("near", "NEAR")'))
+
+    assert problems(facts) == [
+        "BAD_VALUE refuge.yaml: near: is a list of several types (text, whole number); put quotes around each value "
+        "that is to be text"
+    ]
+    assert "near" not in facts.props
 
 
 MANAGED_BY = 'EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role", "since"))'
@@ -491,6 +525,33 @@ managers:
     ]
     assert facts.statements[0].place == "managers[0]"
     assert facts.props == {"id": "refuge-quillbrook"}
+
+
+def test_two_entries_of_a_field_give_two_relationships(tmp_path):
+    """Joined, a refuge with two offices of one agency would have one, and
+    nothing would say so."""
+    managers = """
+managers:
+  - {agency: agency-tamberly-lands, role: owner}
+  - {agency: agency-tamberly-lands, since: 2019-04-01}
+"""
+    facts = refuge(tmp_path, {"refuge.yaml": MARKER + managers}, with_edges(MANAGED_BY))
+
+    assert problems(facts) == [
+        "EDGE_CONFLICT refuge.yaml: managers[1]: gives the relationship that managers[0] gives; write one entry, "
+        "give each a type of its own with type_from, or a record of its own that lies between the two nodes"
+    ]
+    assert stated(facts) == [("MANAGED_BY", "agency-tamberly-lands", False, {"role": "owner"})]
+
+
+def test_a_mapping_of_entries_is_named_as_one(tmp_path):
+    managers = "managers:\n  agency-tamberly-lands: {role: owner}\n  agency-fernhollow: {role: warden}\n"
+    facts = refuge(tmp_path, {"refuge.yaml": MARKER + managers}, with_edges(MANAGED_BY))
+
+    assert problems(facts) == [
+        "BAD_REFERENCE refuge.yaml: managers: agency is missing; this is a mapping of entries, and an EdgeRule "
+        "reads one entry or a list of them"
+    ]
 
 
 def test_a_field_with_one_entry_is_a_list_of_one(tmp_path):
@@ -818,6 +879,34 @@ def test_a_rule_that_raised_can_be_the_one_that_names_the_parent(tmp_path):
     ]
 
 
+def test_a_parent_with_a_mistake_can_lack_the_label_that_a_rule_names(
+    tmp_path,
+):
+    """The mistake of the parent is one, and that of each record in its folder
+    would follow from it."""
+    parents = 'parent_edges = [ParentEdge("HOLDS", parent=Label("Open"), start="parent")]'
+    graph = 'class Graph(GraphRules):\n    nesting = "fail"\n    node_labels = ("Open",)\n'
+    manifests = f"{REFUGES}\n    {parents}\n\n\n{graph}"
+
+    assert [
+        problem.split(" ")[0]
+        for problem in problems(refuge(tmp_path, {}, manifests, QUILLBROOK))
+    ] == ["NO_RULE_FOR_PARENT"]
+    assert problems(refuge(tmp_path, {}, manifests, replace(QUILLBROOK, is_sound=False))) == []
+
+
+def test_two_parent_rules_with_values_of_two_types_both_count(tmp_path):
+    """`True == 1`, and they are two values of a property."""
+    holds = '\n    parent_edges = [ParentEdge("HOLDS", start="parent", props={"main": VALUE})]\n'
+    places = REFUGES.replace("Refuge", "Place")
+    both = f"{REFUGES}{holds.replace('VALUE', '1')}\n\n{places}{holds.replace('VALUE', 'True')}"
+
+    assert [
+        repr(props["main"])
+        for *_, props in stated(refuge(tmp_path, {}, both, QUILLBROOK))
+    ] == ["1", "True"]
+
+
 def test_a_record_that_needs_a_parent_and_has_none_is_a_problem(tmp_path):
     lines = """
     parent_edges = [ParentEdge("HAS_TRACK", parent="refuges", start="parent")]
@@ -1042,6 +1131,33 @@ def test_an_object_that_the_repository_lacks_is_no_error_of_the_record(
         partial.facts(FOLDER)
 
 
+@pytest.mark.parametrize("after", ["", "\n            raise ValueError('no maps') from None"])
+def test_a_rule_that_catches_the_error_about_a_missing_object_decides_nothing(
+    tmp_path,
+    after,
+):
+    """The commit has a file that the repository lacks, and the graph would
+    say that it has none."""
+    class Partial(TreeView):
+        def children(self, path):
+            raise MissingObjectError("the object store lacks a tree")
+
+    lines = f"""
+    def matches(self, ctx):
+        try:
+            return bool(ctx.children("maps"))
+        except Exception:
+            found = False{after}
+
+        return found
+"""
+    data = committed(tmp_path, REFUGES + lines, {f"{FOLDER}/refuge.yaml": MARKER})
+    partial = Committed(data.rules, Partial(data.tree.repo, data.tree.commit))
+
+    with pytest.raises(MissingObjectError):
+        partial.facts(FOLDER)
+
+
 def test_a_problem_below_a_field_hides_the_unread_names_beside_it(tmp_path):
     marker = f"{MARKER}managers: [{{agncy: agency-fernhollow}}]\n"
     facts = refuge(tmp_path, {"refuge.yaml": marker}, with_edges(MANAGED_BY))
@@ -1142,6 +1258,14 @@ def test_a_question_about_the_tree_is_kept_with_its_answer(tmp_path):
     ]
 
 
+def test_the_records_that_ask_for_one_folder_share_the_answer(tmp_path):
+    """Ten thousand records can ask for a folder with ten thousand files."""
+    tree = committed(tmp_path, REFUGES, {"maps/a.png": "", "maps/b.png": ""}).tree
+
+    assert tree.children("maps") == ("a.png", "b.png")
+    assert tree.children("maps") is tree.children("maps")
+
+
 def test_the_children_of_a_path_that_is_no_folder_are_none(tmp_path):
     """The empty path is the root folder."""
     lines = """
@@ -1164,12 +1288,24 @@ def test_the_children_of_a_path_that_is_no_folder_are_none(tmp_path):
     }
 
 
-@pytest.mark.parametrize("path", ["None", "3", "'maps/'", "'/maps'", "__import__('pathlib').Path('maps')"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "None",
+        "3",
+        "'maps/'",
+        "'/maps'",
+        "'./maps'",
+        "'maps/../maps'",
+        "'maps//a'",
+        "__import__('pathlib').Path('maps')",
+    ],
+)
 def test_a_question_about_no_path_of_the_tree_is_an_error(tmp_path, path):
     lines = f"\n    def matches(self, ctx):\n        return ctx.exists({path}) or bool(ctx.children({path}))\n"
     [problem] = problems(refuge(tmp_path, {"maps.txt": ""}, REFUGES + lines))
 
-    assert problem.startswith("RULE_ERROR : : ValueError: a path is text from the root of the repository, without")
+    assert problem.startswith("RULE_ERROR : : ValueError: a path is text from the root of the repository, such as")
 
 
 def test_the_parent_prints_the_same_text_each_time(tmp_path):
@@ -1212,8 +1348,9 @@ def test_the_signature_changes_with_what_the_rules_can_see(tmp_path):
         signed({}, QUILLBROOK),
         signed({}, Parent(QUILLBROOK.path, "refuge-fernhollow", ("Refuge",))),
         signed({}, Parent(QUILLBROOK.path, "refuge-quillbrook", ("Place", "Refuge"))),
+        signed({}, replace(QUILLBROOK, is_sound=False)),
         signed({}, manifest=REFUGES.replace('"Refuge"', '"Preserve"')),
-    }) == 9
+    }) == 10
 
 
 def test_the_signature_tells_a_file_from_a_link_with_the_same_bytes(tmp_path):
@@ -1234,8 +1371,9 @@ def test_the_declared_names_that_applied_are_noted(tmp_path):
     flatten = ("address",)
     ignore_fields = ("notes", "sources[].url")
 """
+    managers = "managers: [{agency: agency-fernhollow}, {agency: agency-tamberly-lands, role: owner}]\n"
     files = {
-        f"{FOLDER}/refuge.yaml": f"{MARKER}region: region-harbor\nnotes: x\n",
+        f"{FOLDER}/refuge.yaml": f"{MARKER}region: region-harbor\nnotes: x\n{managers}",
         f"{FOLDER}/sources.yaml": "- {read: 2026}\n",
         f"{FOLDER}/history.yaml": "a: 1\n",
     }
@@ -1248,10 +1386,10 @@ def test_the_declared_names_that_applied_are_noted(tmp_path):
         if name not in data.facts(FOLDER).used
     ]
 
-    assert len(names) == 7
+    assert len(names) == 9
     assert data.facts(FOLDER).used <= set(names)
     assert unused == [
-        "edges[1] (managers MANAGED_BY)",
+        'edges[1] (managers MANAGED_BY): props_from "since"',
         "parent_edges[0] (HOLDS)",
         'flatten: "address"',
         'ignore_fields: "sources[].url"',

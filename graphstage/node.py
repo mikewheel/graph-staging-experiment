@@ -23,6 +23,7 @@ from .manifest import (
     Target,
     canon,
     choice_problem,
+    field_problem,
     is_plain_name,
     property_problem,
 )
@@ -39,7 +40,7 @@ from .references import (
     type_problem,
 )
 from .rules import Rules, path_of_code
-from .text import close_to, shown
+from .text import close_to, near, shown
 from .values import Value, clean, same_value, value_problem
 
 # The codes of graphstage itself, which `node.problem` refuses.
@@ -105,7 +106,7 @@ class Findings:
     rules: Rules
     props: dict[str, Value] = field(default_factory=dict)
     origins: dict[str, str] = field(default_factory=dict)
-    givers: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (manifest, place)
+    givers: dict[str, set[tuple[str, str]]] = field(default_factory=dict)  # name -> manifests and places
     labels: set[str] = field(default_factory=set)
     statements: list[Statement] = field(default_factory=list)
     referred: set[str] = field(default_factory=set)  # keys that `node.refer` was given
@@ -129,10 +130,21 @@ class Findings:
 class FieldRules:
     """What the manifests of a source declare about its fields, joined."""
 
-    flatten: Mapping[str, str]  # from a field to a prefix
+    flatten: Mapping[str, tuple[str, ...]]  # from a field to its prefixes, one for most fields
     ignored: frozenset[str]
     entries: frozenset[str]  # fields that a rule with key_from reads
     references: frozenset[str]  # fields that another EdgeRule reads
+
+    def missed(self, document: SourceDocument, field: str) -> str | None:
+        """A field that a rule reads, that the record lacks, and whose name is
+        close to this one."""
+        named = [*self.flatten, *sorted(self.entries | self.references)]
+
+        return near(field, [
+            other
+            for other in named
+            if other not in document.files
+        ])
 
 
 # --- what `project` is given --------------------------------------------------
@@ -368,9 +380,11 @@ class Node:
         origin: str,
         rule: str | None = None,
     ) -> None:
-        """Hold a property whose name and value are fine."""
+        """Hold a property whose name and value are fine. A manifest can
+        replace what it alone gave from the same place."""
         findings = self._findings
         giver = (self._manifest, place)
+        givers = findings.givers.setdefault(name, set())
 
         if name in findings.props and not same_value(value, findings.props[name]):
             other = f"{shown(findings.props[name])} from {findings.origins[name]}"
@@ -378,7 +392,7 @@ class Node:
             if findings.origins[name] == origin:
                 other = f"{shown(findings.props[name])} before; give it one list of all values"
 
-            if findings.origins[name] == origin or findings.givers[name] != giver:
+            if findings.origins[name] == origin or givers != {giver}:
                 known = any(
                     (problem.code, problem.rule, problem.group) == ("PROPERTY_CONFLICT", rule, name)
                     for problem in findings.problems
@@ -391,7 +405,7 @@ class Node:
                 return
 
         findings.props[name] = value
-        findings.givers[name] = giver
+        givers.add(giver)
         findings.origins[name] = origin
 
 
@@ -443,10 +457,11 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
             reads.log.append((document.fields, name))
 
             for inner, content in dict.items(value):
-                place = below(name, inner)
+                if below(name, inner) in field_rules.ignored:
+                    continue
 
-                if place not in field_rules.ignored:
-                    _take(node, (name, inner), field_rules.flatten[name] + inner, content, alone)
+                for prefix in field_rules.flatten[name]:
+                    _take(node, (name, inner), prefix + inner, content, alone)
         elif name in field_rules.flatten:
             problem = value_problem(value) if value is None else f"is {kind_of(value)}, and flatten takes a mapping"
             node._problem("BAD_VALUE", name, problem, None)
@@ -454,12 +469,20 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
         elif name in field_rules.entries:
             continue
         elif type(value) not in SCALARS and name in field_rules.references and value_problem(value):
-            reads.taken.add(name)  # The rule that reads the field reports what is wrong with it.
+            reads.taken.add(name)
+
+            if _holds_keys(value):  # Otherwise the rule that reads the field reports what is wrong with it.
+                node._problem("BAD_VALUE", name, value_problem(value), None)
         else:
             _take(node, (name,), name, value, alone)
 
             if type(value) is str and is_data_name(value) and name not in field_rules.references:
                 node._findings.paths.append(PathReference(canon(name), value, document.files[name], name))
+
+
+def _holds_keys(value: object) -> bool:
+    """Whether a value is a list of keys, of whichever types."""
+    return isinstance(value, list) and value != [] and not any(map(key_problem, value))
 
 
 def _is_nested(value: object) -> bool:
@@ -494,9 +517,12 @@ def _take(
 
             return
 
+        missed = node._field_rules.missed(node._document, name) if len(path) == 1 else None
         message = "is an empty mapping; leave the field out"
 
-        if value:
+        if value and missed is not None:
+            message = f"is {_form_of(value)}, and no rule reads this field; one reads {missed}, which the record lacks"
+        elif value:
             message = f"is {_form_of(value)}, and a property holds one value or a list of values. {how_to_take(nested)}"
 
         node._problem("BAD_VALUE", place, message, node._manifest, group=place)
@@ -549,16 +575,22 @@ def how_to_take(nested: Nested) -> str:
     """What to write in the manifest for a mapping or a list of mappings."""
     top, value = nested.path[0], nested.value
     leaves_out = f"ignore_fields = ({_quoted(nested.place)},) leaves it out"
+    is_a_field = len(nested.path) == 1 and field_problem(top) is None  # one that flatten and an EdgeRule can name
 
-    if isinstance(value, dict) and len(nested.path) == 1:
+    if isinstance(value, dict) and is_a_field:
         return f"flatten = ({_quoted(top)},) makes a property of each value in it, and {leaves_out}"
 
     lines = list(islice(_lines_for(nested.prop, _read(nested.path), nested.place, value), _MOST_LINES))
+    ways = ""
+
+    if len(nested.path) > 1:
+        ways = "flatten goes one level deep, "
+    elif is_a_field and _is_a_list_of_mappings(value):
+        ways = f"EdgeRule({_quoted(top)}, ..., key_from=...) makes a relationship of each entry, "
 
     if not lines:
-        return f"`project` can make properties of it, and {leaves_out}"
+        return f"{ways}`project` can make properties of it, and {leaves_out}"
 
-    edges = f"EdgeRule({_quoted(top)}, ..., key_from=...) makes a relationship of each entry, "
     parent = "record" if len(nested.path) == 1 else f"record.get({_quoted(top)}, {{}})"
     body = [
         "record = ctx.data()",
@@ -570,10 +602,8 @@ def how_to_take(nested: Nested) -> str:
         ),
     ]
 
-    ways = f"{edges if len(nested.path) == 1 else 'flatten goes one level deep, '}{leaves_out}"
-
     return "\n".join([
-        f"{ways}, and these lines give properties, in `def project(self, ctx, node):` after "
+        f"{ways}{leaves_out}, and these lines give properties, in `def project(self, ctx, node):` after "
         "`super().project(ctx, node)`:",
         *(
             f"    {line}".rstrip()
@@ -598,32 +628,36 @@ def _lines_for(
     value: object,
 ) -> Iterator[str]:
     """The lines of `project` that make properties of a value of the document,
-    which `expression` reads: one for each value in a mapping, and one for
-    each name of the entries of a list."""
-    if isinstance(value, dict):
+    which `expression` reads. They serve other records too: a loop takes each
+    value of a mapping, and a line each name that every entry of a list has. A
+    list for a name that some entries lack would be shorter than the others,
+    and its values would stand beside those of other entries."""
+    if isinstance(value, dict) and not any(map(_is_nested, dict.values(value))):
+        yield f"for name, value in {expression}.items():"
+        yield f"    node.set({_template(f'{name}_')}, value, at={_template(below(place, ''))})"
+    elif isinstance(value, dict):
         for inner, content in dict.items(value):
             read = f"{expression}[{_quoted(inner)}]"
 
             yield from _lines_for(f"{name}_{inner}", read, below(place, inner), content)
     elif _is_nested(value) and _is_a_list_of_mappings(value):
-        names = dict.fromkeys(
-            inner
-            for entry in value
-            for inner, content in dict.items(entry)
-            if type(content) in SCALARS
-        )
-
-        for inner in names:
-            in_each = all(
-                dict.__contains__(entry, inner)
+        for inner in dict.keys(value[0]):
+            has_each_a_value = all(
+                type(dict.get(entry, inner)) in SCALARS
                 for entry in value
             )
-            test = "" if in_each else f" if {_quoted(inner)} in entry"
-            read = f"[entry[{_quoted(inner)}] for entry in {expression}{test}]"
 
-            yield f"node.set({_quoted(f'{name}_{inner}')}, {read}, at={_quoted(place)})"
+            if has_each_a_value:
+                read = f"[entry[{_quoted(inner)}] for entry in {expression}]"
+
+                yield f"node.set({_quoted(f'{name}_{inner}')}, {read}, at={_quoted(place)})"
     elif value_problem(value) is None:
         yield f"node.set({_quoted(name)}, {expression}, at={_quoted(place)})"
+
+
+def _template(start: str) -> str:
+    """An f-string that joins the variable `name` to a text."""
+    return f"f{_quoted(start.replace('{', '{{').replace('}', '}}') + '{name}')}"
 
 
 def _quoted(text: str) -> str:

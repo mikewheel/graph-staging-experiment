@@ -19,8 +19,9 @@ Two kinds of text are refused, with a message that says what to write. One is
 another spelling that a reader of YAML takes for a value of these types, such
 as `yes`, `0x1F`, `1_000` or `6:30`. The other has the shape of a date or a
 time and is neither of them as written, such as `2026-11-02T09:00`, which lacks
-its second, or `2026-02-30`. The rest is text. Text in quotes is always text,
-and so is every text of a `.json` file.
+its second, or `2026-02-30`. The rest is text, also the letters `y` and `n`,
+which YAML 1.1 lists as truth values and most of its readers take for text.
+Text in quotes is always text, and so is every text of a `.json` file.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ from yaml.events import (
 )
 
 from .errors import DocumentError, GraphStageError
-from .text import cut, is_unicode, visible
+from .text import MERGE_CONFLICT, conflict_line, cut, is_unicode, visible
 from .values import LARGEST_OFFSET, Scalar, type_name, value_problem
 
 try:
@@ -95,6 +96,11 @@ def read_document(data: bytes, suffix: str) -> object:
     problems += reading.refused.problems
 
     if problems:
+        line = conflict_line(text)
+
+        if line is not None:  # every other problem can come from the two versions in one file
+            raise DocumentError(((line, MERGE_CONFLICT),))
+
         problems.sort(key=lambda problem: problem[0] or 0)
 
         raise DocumentError(tuple(dict.fromkeys(problems)))
@@ -421,8 +427,15 @@ class _Moment(NamedTuple):
             return clock
 
         offset = None if self.offset is None else timezone(self.offset_size())
+        moment = datetime.combine(self.calendar_day(), clock, offset)
 
-        return datetime.combine(self.calendar_day(), clock, offset)
+        if value_problem(moment) is not None:
+            raise _Refused(
+                f"{_shown(text)} lies outside the years 1 to 9999 in UTC, so no property holds it; "
+                f"write {_quoted(text)} for the text"
+            )
+
+        return moment
 
     def calendar_day(self) -> date:
         return date(int(self.year), int(self.month), int(self.day))
@@ -820,7 +833,7 @@ class _YamlReading:
 
                 return None
 
-        if isinstance(value, str):
+        if isinstance(value, str) or event.value == "":
             self._check_comment(event)
 
         return value
@@ -858,13 +871,16 @@ class _YamlReading:
         return False
 
     def _check_comment(self, event: ScalarEvent) -> None:
-        """Refuse a comment after a text without quotes. ` #` in the middle of
-        a text starts one, and YAML drops the rest of the line."""
+        """Refuse a comment after a text without quotes, or in the place of a
+        value. ` #` starts one, and YAML drops the rest of the line."""
         if self._has_comments and _COMMENT.match(self.text, event.end_mark.index):
             self._refuse(
                 event,
                 f"the text {_quoted(event.value)} ends where a comment starts; put quotes around the whole "
-                "value if the # belongs to it, or move the comment to a line of its own",
+                "value if the # belongs to it, or move the comment to a line of its own"
+                if event.value
+                else "there is no value here, because # starts a comment; put quotes around a text that starts "
+                "with #, or leave the value out",
             )
 
     # --- errors of libyaml ---
@@ -894,6 +910,9 @@ class _YamlReading:
             advice = _ADVICE["tab character"]
         elif char == "" and "node content" in problem:
             advice = "close the bracket that is open at the end of the file"
+
+        if advice is not None and "close the bracket" in advice and self._has_comments:
+            advice += ", and put quotes around a text that holds a #, which starts a comment"
 
         message = f"not valid YAML at column {self.refused.column(position)}: {problem}"
 

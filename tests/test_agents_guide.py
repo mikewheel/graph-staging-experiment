@@ -166,7 +166,7 @@ def test_every_declaration_of_the_table_is_one_of_graphstage():
     ]
     known = {*vars(NodeManifest), *EdgeRule.__dataclass_fields__}
 
-    assert len(codes) == 11
+    assert len(codes) == 14
 
     for code in codes:
         given = eval(f"dict({code})" if re.match(r"\w+ ?=", code) else f"dict(edges={code})", names)

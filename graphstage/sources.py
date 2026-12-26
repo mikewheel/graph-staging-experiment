@@ -8,18 +8,18 @@ a source see the node of the folder around it. It opens no file itself:
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 
 from .context import Candidate, Parent
 from .facts import Facts, files_of
-from .gitio import MANIFESTS, Entry, TreeView, is_data_name, join
+from .gitio import MANIFESTS, Entry, TreeView, is_data_name, join, near_file
 from .mistakes import MOST_PLACES
 from .node import Problem
 from .ops import CompileWarning
 from .rules import Loaded, Rules
-from .text import near
 
 FactsOf = Callable[[Candidate, Parent | None], Facts]
 
@@ -45,9 +45,10 @@ class Found:
     """The sources of a commit by path, and what else the walk saw.
 
     `waiting` holds, for each folder that is a record without a key, the paths
-    of the main files of the candidates below it. `unclaimed` holds, for each
-    folder, the data files that no manifest takes, each with what may help.
-    `covering` holds the patterns of `ignore_paths` that cover a data file."""
+    of the data files in the folders below it. `unclaimed` holds, for each
+    folder, the data files that no manifest takes and the submodules and links
+    whose files are not read, each with what may help. `covering` holds the
+    patterns of `ignore_paths` that cover one of these."""
 
     sources: dict[str, Source] = field(default_factory=dict)
     waiting: dict[str, list[str]] = field(default_factory=dict)
@@ -95,6 +96,7 @@ class _Walk:
         }
         self.by_marker: dict[str, list[Loaded]] = {}
         self.by_piece: dict[str, Loaded] = {}  # the first manifest whose layout names the file
+        self.beside: dict[str, str | None] = {}  # what `_marker_beside` found
 
         for loaded in rules.manifests:
             if loaded.folder is not None:
@@ -109,7 +111,9 @@ class _Walk:
         while folders:
             folder, around = folders.pop()
             listing = self.tree.folder(folder)
-            below = self._visit(folder, self._files_in(folder, listing), around)
+            files = self._files_in(folder, listing)
+            self._leave_the_unread_folders(folder, files)
+            below = self._visit(folder, files, around)
             folders += [
                 (join(folder, name), below)
                 for name, entry in listing.items()
@@ -126,20 +130,50 @@ class _Walk:
         return {
             name: entry
             for name, entry in listing.items()
-            if entry.kind != "folder" and not self._is_covered(join(folder, name))
+            if entry.kind != "folder" and not self._is_covered(join(folder, name), entry.kind)
         }
 
-    def _is_covered(self, path: str) -> bool:
+    def _is_covered(self, path: str, kind: str) -> bool:
+        """Whether a pattern covers a file. A submodule or a link can stand
+        for a folder, and `vendor/**` covers `vendor` then."""
+        forms = (path,) if kind == "file" else (path, f"{path}/")
         covering = [
             pattern
             for pattern, expression in self.patterns.items()
-            if expression.fullmatch(path)
+            if any(map(expression.fullmatch, forms))
         ]
 
-        if is_data_name(path):
+        if kind != "file" or is_data_name(path):
             self.found.covering.update(covering)
 
         return bool(covering)
+
+    def _leave_the_unread_folders(
+        self,
+        folder: str,
+        files: Mapping[str, Entry],
+    ) -> None:
+        """Note each submodule, and each link that leads to a folder or out of
+        the repository. Data files can lie there, and none of them is read."""
+        for name, entry in files.items():
+            what = "a submodule" if entry.kind == "submodule" else None
+
+            if entry.kind == "link" and not is_data_name(name):
+                what = self._folder_behind(folder, entry)
+
+            if what is not None:
+                leaves_out = f'ignore_paths = ("{join(folder, name)}/**",) leaves it out'
+                self._leave(folder, name, f"{what}, whose files are not read; {leaves_out}")
+
+    def _folder_behind(self, folder: str, link: Entry) -> str | None:
+        """What a link leads to when files can lie there, or None."""
+        target = self.tree.blob(link.oid).decode("utf-8", "surrogateescape")
+        path = posixpath.normpath(join(folder, target))
+
+        if target.startswith("/") or path.split("/")[0] == "..":
+            return "a link that leads out of the repository"
+
+        return "a link to a folder" if path == "." or self.tree.kind(path) == "folder" else None
 
     def _visit(
         self,
@@ -168,7 +202,7 @@ class _Walk:
         if around.keyless is not None:
             self.found.waiting.setdefault(around.keyless, []).extend(
                 join(folder, name)
-                for name in markers[:1] or data
+                for name in data
             )
 
             return around
@@ -205,15 +239,23 @@ class _Walk:
 
     def _ask(self, candidate: Candidate, around: _Around) -> Source:
         facts = self.facts_of(candidate, around.parent)
+        takers = self._takers_in(facts) if candidate.marker else ()
 
         return Source(
             path=candidate.path,
             kind=candidate.kind,
             marker=candidate.marker,
-            files=files_of(self.rules, candidate),
+            files=files_of(candidate, takers),
             parent=around.parent and around.parent.path,
             facts=facts,
         )
+
+    def _takers_in(self, facts: Facts) -> list[Loaded]:
+        return [
+            loaded
+            for loaded in self.rules.manifests
+            if loaded.qualname in facts.matched
+        ]
 
     def _take_the_folder(
         self,
@@ -222,11 +264,7 @@ class _Walk:
     ) -> _Around:
         source = taken[0] if len(taken) == 1 else _in_conflict(taken)
         self.found.sources[source.path] = source
-        takers = [
-            loaded
-            for loaded in self.rules.manifests
-            if loaded.qualname in source.facts.matched
-        ]
+        takers = self._takers_in(source.facts)
         pieces = {
             name
             for loaded in takers
@@ -236,7 +274,7 @@ class _Walk:
 
         for name in data:
             if name not in pieces:
-                close = near(name, sorted(pieces))
+                close = near_file(name, sorted(pieces))
                 hint = f"close to {close}, which {layout} names" if close else f"not in {layout}"
                 self._leave(source.path, name, hint)
 
@@ -245,7 +283,14 @@ class _Walk:
         if key is None:
             return _Around(keyless=source.path)
 
-        return _Around(Parent(source.path, key, tuple(sorted(source.facts.labels))))
+        return _Around(
+            Parent(
+                source.path,
+                key,
+                tuple(sorted(source.facts.labels)),
+                is_sound=not source.facts.problems,
+            )
+        )
 
     def _ask_about_files(
         self,
@@ -260,16 +305,21 @@ class _Walk:
             if source.facts.matched:
                 self.found.sources[source.path] = source
             else:
-                self._leave(folder, name, self._hint(name, source.facts))
+                self._leave(folder, name, self._hint(folder, name, source.facts))
 
     # --- data files that no manifest takes ------------------------------------
 
     def _leave(self, folder: str, name: str, hint: str) -> None:
         self.found.unclaimed.setdefault(folder, {})[name] = hint
 
-    def _hint(self, name: str, facts: Facts) -> str:
+    def _hint(
+        self,
+        folder: str,
+        name: str,
+        facts: Facts,
+    ) -> str:
         """What a data file outside every record may have been meant to be."""
-        close = near(name, self.by_marker)
+        close = near_file(name, self.by_marker)
 
         if close is not None:
             return f"close to {close}, the marker of {self._takers(close)}"
@@ -279,9 +329,42 @@ class _Walk:
         if loaded is not None:
             return f"in the layout of {_classes([loaded])}, for a folder that holds {loaded.folder.marker}"
 
+        marker = self._marker_beside(folder)
+
+        if marker is not None:
+            return (
+                f"beside folders with {marker}, the marker of {self._takers(marker)}; move it to "
+                f'{name.rpartition(".")[0]}/{marker}, or set layout = any_of(File(), Folder("{marker}"))'
+            )
+
         read = _what_was_read(facts)
 
-        return f"`matches` read {read}" if read else "correct its path or a `matches`, or name it in ignore_paths"
+        if read:
+            return f"`matches` read {read}"
+
+        return "correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths"
+
+    def _marker_beside(self, folder: str) -> str | None:
+        """The marker of the first folder that lies in this one and has one,
+        when it is that of a kind whose records are all folders."""
+        if folder not in self.beside:
+            markers = [
+                marker
+                for marker, manifests in self.by_marker.items()
+                if not any(loaded.file for loaded in manifests)
+            ]
+            self.beside[folder] = next(
+                (
+                    marker
+                    for name, entry in self.tree.folder(folder).items()
+                    if entry.kind == "folder"
+                    for marker in markers
+                    if marker in self.tree.folder(join(folder, name))
+                ),
+                None,
+            )
+
+        return self.beside[folder]
 
     def _takers(self, marker: str) -> str:
         return _classes(self.by_marker[marker])

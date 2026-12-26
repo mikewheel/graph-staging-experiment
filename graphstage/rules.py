@@ -89,6 +89,7 @@ class Loaded:
     flatten: Mapping[str, str]  # from a field to the prefix of its properties
     ignore_fields: tuple[str, ...]
     projects: bool  # it defines `project`
+    holders: Mapping[str, str]  # from an attribute to the class that holds it, as in `manifests/refuges.py: Refuges`
 
     @property
     def path(self) -> str:
@@ -251,15 +252,19 @@ def _one_of(*choices: str) -> Callable[[object], str]:
 
 
 def _names(value: object) -> tuple[str, ...]:
+    """The names as plain strings. A member of a string enum equals its value
+    and prints as something else."""
     _refuse(names_problem(value))
 
-    return tuple(value)
+    return tuple(map(str.__str__, value))
 
 
 def _patterns(value: object) -> tuple[str, ...]:
     """A pattern has to be able to cover a data file by its path from the root
     of the repository. One in the style of a `.gitignore` covers none."""
-    for pattern in _names(value):
+    patterns = _names(value)
+
+    for pattern in patterns:
         last = pattern.rpartition("/")[2]
 
         if pattern.startswith(("/", "./")) or not ("*" in last or is_data_name(last)):
@@ -268,7 +273,7 @@ def _patterns(value: object) -> tuple[str, ...]:
                 'root of the repository, such as "lookups/**" or "lookups/regions.yaml"'
             )
 
-    return tuple(value)
+    return patterns
 
 
 def _plain_names(value: object) -> frozenset[str] | None:
@@ -345,22 +350,22 @@ def _list_of(kind: type) -> Callable[[object], tuple]:
 
 def _prefixes(value: object) -> Mapping[str, str]:
     is_a_mapping = isinstance(value, Mapping)
-    _refuse(names_problem(list(value) if is_a_mapping else value))
+    names = _names(list(value) if is_a_mapping else value)
 
-    for name in value:
+    for name in names:
         _refuse(field_problem(name))
 
     if not is_a_mapping:
         return types.MappingProxyType({
             name: f"{name}_"
-            for name in value
+            for name in names
         })
 
     for prefix in value.values():
         if not isinstance(prefix, str):
             raise _Refused(f"must give each field a prefix that is text, got {shown(value)}")
 
-    return types.MappingProxyType(dict(value))
+    return types.MappingProxyType(dict(zip(names, map(str.__str__, value.values()))))
 
 
 def _nesting(value: object) -> ParentEdge | str:
@@ -417,6 +422,15 @@ _ATTRIBUTES = (
     "flatten",
     "ignore_fields",
 )
+_ARGUMENTS = {
+    "key_from": "EdgeRule",
+    "type_from": "EdgeRule",
+    "props_from": "EdgeRule",
+    "on_missing": "EdgeRule",
+    "incoming": "EdgeRule",
+    "into": "Part",
+    "optional": "Part",
+}  # names that a rule or a file of a layout takes, and no manifest
 _SETTINGS = {
     "ignore_paths": _patterns,
     "nesting": _nesting,
@@ -475,7 +489,7 @@ class _Declaration:
         """Note a problem at the class that holds the attribute, so that a
         mistake in a base class is one problem and not one for each class that
         extends it."""
-        self.declared.refuse_attribute(*self._holder(attribute), attribute, problem)
+        self.declared.refuse_attribute(*self.holder(attribute), attribute, problem)
         self.sound = False
 
     def lacks(self, problem: str, *attributes: str) -> None:
@@ -491,7 +505,9 @@ class _Declaration:
         if misspelled.isdisjoint(attributes):
             self.refuse(attributes[0], problem)
 
-    def _holder(self, attribute: str) -> tuple[str, str]:
+    def holder(self, attribute: str) -> tuple[str, str]:
+        """The path and the name of the class of the commit that sets an
+        attribute, which can be a base of this one."""
         if attribute not in getattr(self.instance, "__dict__", {}):
             for base in self.cls.__mro__:
                 for path, name, cls in self.declared.classes:
@@ -561,7 +577,7 @@ def _unknown_settings(owner: type) -> Iterator[tuple[str, str]]:
 
 def _lost_attributes(owner: type) -> Iterator[tuple[str, str]]:
     """The names in the body of a manifest class that are misspelled, and
-    those that belong to GraphRules."""
+    those that belong to GraphRules or to a rule."""
     for attribute, close in _misspelled(owner).items():
         yield attribute, (
             f"is no attribute of a manifest, and {close} is; a helper of your own needs another "
@@ -569,8 +585,15 @@ def _lost_attributes(owner: type) -> Iterator[tuple[str, str]]:
         )
 
     for attribute, value in vars(owner).items():
-        if attribute in _SETTINGS and not _is_a_method(value):
+        if _is_a_method(value):
+            continue
+
+        if attribute in _SETTINGS:
             yield attribute, "is a setting of the class that extends GraphRules, and of no manifest"
+        elif attribute in _ARGUMENTS:
+            kind = _ARGUMENTS[attribute]
+
+            yield attribute, f"is an argument of {kind}, and no attribute of a manifest; give it to each {kind}(...)"
 
 
 def _misspelled(owner: type) -> dict[str, str]:
@@ -719,6 +742,10 @@ def _loaded(
         flatten=read("flatten", _prefixes),
         ignore_fields=read("ignore_fields", _names),
         projects=getattr(project, "__func__", None) is not NodeManifest.project,
+        holders=types.MappingProxyType({
+            attribute: ": ".join(declaration.holder(attribute))
+            for attribute in _ATTRIBUTES
+        }),
     )
 
     if takes_a_file and getattr(matches, "__func__", None) is NodeManifest.matches:

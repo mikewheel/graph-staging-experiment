@@ -49,6 +49,7 @@
 | Load | Bringing the database to a commit, with `gse load`, or with `gse apply plan.json` |
 | Guard | A check that makes `gse load` refuse to empty the graph, to delete most of it, or to go back to an older commit. An option lifts each |
 | Drift | A staged node or relationship that differs from the commit in the ledger, because another program or a person changed it. `gse check` lists it |
+| Stray | A staged node without a key of its own, or a staged relationship that no op can name, such as the copy of another. A plan from the graph lists strays and removes them first |
 | Foreign relationship | One that another program added to a staged node. A load leaves it alone, and `foreign_relationships` says what happens when the node goes |
 
 ## This repository

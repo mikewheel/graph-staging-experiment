@@ -48,7 +48,12 @@ def canon(field: str) -> str:
         canon("mentor")      MENTOR
         canon("reportsTo")   REPORTS_TO
         canon("works-with")  WORKS_WITH
+
+    Nothing for a name with a letter outside ASCII, which no type can hold.
     """
+    if not field.isascii():
+        return ""
+
     parted = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", field)
 
     return re.sub(r"[^A-Za-z0-9]+", "_", parted).strip("_").upper()
@@ -88,7 +93,10 @@ def field_problem(name: object) -> str | None:
         return f"names the field {name!r}; write {listed[1]!r}, also for a field that holds a list"
 
     if re.search(r"[\[\].]", name):
-        return f"names the field {name!r}, and takes one name, where this is a path into a field"
+        return (
+            f"names the field {name!r}, and takes one name, where this is a path into a field; `project` "
+            "reads a field whose own name holds a dot or a bracket"
+        )
 
     return None
 
@@ -152,10 +160,14 @@ def _require(owner: str, name: str, problem: str | None) -> None:
         raise ValueError(f"{owner}: {name} {problem}")
 
 
-def _keep_plain(rule: object, name: str) -> None:
-    """Hold a label or a type as a plain string. A member of a string enum
-    equals its value and prints as something else."""
-    object.__setattr__(rule, name, str.__str__(getattr(rule, name)))
+def _keep_plain(rule: object, *names: str) -> None:
+    """Hold the texts of a declaration as plain strings. A member of a string
+    enum equals its value and prints as something else."""
+    for name in names:
+        value = getattr(rule, name)
+
+        if value is not None:
+            object.__setattr__(rule, name, str.__str__(value))
 
 
 # --- the form of a source -----------------------------------------------------
@@ -208,6 +220,8 @@ class Part:
                 f"{shown(self.into)}"
             )
 
+        _keep_plain(self, "name", "into")
+
 
 @dataclass(frozen=True)
 class Ignored:
@@ -218,6 +232,7 @@ class Ignored:
 
     def __post_init__(self) -> None:
         _require_data_file("Ignored", self.name)
+        _keep_plain(self, "name")
 
 
 @dataclass(frozen=True, init=False)
@@ -266,7 +281,7 @@ class Folder:
             for piece in pieces
             if isinstance(piece, Ignored)
         )
-        object.__setattr__(self, "marker", marker)
+        object.__setattr__(self, "marker", str.__str__(marker))
         object.__setattr__(self, "parts", parts)
         object.__setattr__(self, "ignored", ignored)
 
@@ -419,7 +434,8 @@ class EdgeRule:
 
     The names that end in `_from` are all names of fields of an entry. A field
     that holds one entry is read as a list of one. A record without the field
-    gives no relationship.
+    gives no relationship. An empty list is an error, and so are two entries
+    with one key and one type.
 
     `target`
         Which nodes the key may lead to: a manifest class, ``Label("Agency")``,
@@ -454,6 +470,7 @@ class EdgeRule:
 
     def __post_init__(self) -> None:
         _require("EdgeRule", "field", field_problem(self.field))
+        _keep_plain(self, "field")
         owner = f'EdgeRule("{self.field}")'
         self._check_the_type(owner)
         self._check_the_entry(owner)
@@ -489,6 +506,7 @@ class EdgeRule:
             if value is not None:
                 _require(owner, name, field_problem(value))
 
+        _keep_plain(self, "type_from", "key_from")
         fields = self.props_from
 
         if isinstance(fields, Mapping):
@@ -512,7 +530,11 @@ class EdgeRule:
                     'the field of an entry that holds the key, such as key_from="to"'
                 )
 
-        object.__setattr__(self, "props_from", pairs)
+        plain = tuple(
+            (str.__str__(name), str.__str__(read))
+            for name, read in pairs
+        )
+        object.__setattr__(self, "props_from", plain)
 
 
 @dataclass(frozen=True)
@@ -545,7 +567,7 @@ class ParentEdge:
     type: str
     _: KW_ONLY
     parent: Target = None
-    start: str
+    start: str | None = None  # has to be given, and the check says what to write
     props: Mapping[str, Value] | Callable[..., Mapping[str, Value]] | None = field(
         default=None,
         hash=False,
@@ -558,7 +580,12 @@ class ParentEdge:
         _keep_plain(self, "type")
         owner = f'ParentEdge("{self.type}")'
         _require(owner, "parent", gate_problem(self.parent))
-        _require(owner, "start", choice_problem(self.start, "parent", "child"))
+
+        if self.start not in ("parent", "child"):
+            raise ValueError(
+                f'{owner}: start must be "parent", for (parent)-[{self.type}]->(record), or "child", for '
+                f"(record)-[{self.type}]->(parent), got {shown(self.start)}"
+            )
 
         if self.props is None:
             return
@@ -593,18 +620,13 @@ class FieldIdentity:
 
     def __post_init__(self) -> None:
         _require("FieldIdentity", "field", field_problem(self.field))
-
-    def describe(self) -> str:
-        return f'FieldIdentity("{self.field}")'
+        _keep_plain(self, "field")
 
 
 @dataclass(frozen=True)
 class PathIdentity:
     """The key of a node is the path of its file or folder, such as
     `refuges/quillbrook.yaml`. A record that moves becomes another node."""
-
-    def describe(self) -> str:
-        return "PathIdentity()"
 
 
 # --- the classes that a repository extends ------------------------------------
@@ -688,7 +710,9 @@ class NodeManifest:
 
     `layout`
         The form of a record: ``File()``, the default, ``Folder(...)``, or
-        ``any_of(File(), Folder(...))`` for a kind that has both.
+        ``any_of(File(), Folder(...))`` for a kind that has both. A manifest
+        that adds a label to the records of another one has the layout of
+        that one: ``layout = Refuges.layout``.
 
     `edges`
         A list of `EdgeRule`, for relationships that a field gives.
@@ -709,7 +733,8 @@ class NodeManifest:
     `flatten`
         Fields that hold a mapping whose values become properties:
         ``flatten = ("address",)`` gives `address_street` and `address_village`.
-        ``flatten = {"address": ""}`` sets another prefix, here none.
+        ``flatten = {"address": "home_"}`` sets another prefix and gives
+        `home_street`, and ``{"address": ""}`` gives `street`.
 
     `ignore_fields`
         Fields that are left out of the graph on purpose. In

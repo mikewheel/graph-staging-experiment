@@ -430,7 +430,7 @@ class World:
         elif record.kind == "refuge" and other.kind == "region":
             fields["region"] = key
         elif record.kind == "refuge" and other.kind == "refuge" and self.rng.random() < 0.5:
-            fields["near"] = [*fields.get("near", ()), key]
+            fields["near"] = _with(fields.get("near", ()), key)
         elif record.kind == "refuge" and other.kind == "agency":
             entry = {"agency": key, "role": self.rng.choice(["owner", "warden"]), "since": date(2019, 4, 1)}
             fields["managers"] = [*_without(fields.get("managers", ()), agency=key), entry]
@@ -438,7 +438,7 @@ class World:
             entry = {"type": self.rng.choice(["NEAR", "KNOWS"]), "to": key, "miles": self.rng.randrange(9)}
             fields["links"] = [*_without(fields.get("links", ()), type=entry["type"], to=key), entry]
         elif record.kind == "track" and other.kind == "track":
-            fields["crosses"] = [*fields.get("crosses", ()), key]
+            fields["crosses"] = _with(fields.get("crosses", ()), key)
         elif record.kind == "track":
             fields["warden"] = key
 
@@ -555,6 +555,11 @@ def _holds(value: object, text: str) -> bool:
     return value == text or value == [text] or (
         isinstance(value, list) and len(value) == 1 and _holds(value[0], text)
     )
+
+
+def _with(keys: list[str], key: str) -> list[str]:
+    """The keys with one more, each once."""
+    return list(dict.fromkeys([*keys, key]))
 
 
 def _without(entries: list[dict], **fields: str) -> list[dict]:

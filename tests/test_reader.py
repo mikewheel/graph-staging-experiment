@@ -316,6 +316,8 @@ REFUSED = {
     "2026-11-02T09:60:00": [],
     "2016-12-31T23:59:60Z": [],
     "2026-11-02T09:00:00+18:01": [],
+    "9999-12-31T23:59:59-05:00": [],
+    "0001-01-01T00:00:00+02:00": [],
     "2026-11-02T09:00:00+19:00": [],
     "2026-11-02T09:00:00+02:75": [],
 }
@@ -621,7 +623,8 @@ Dumper.add_representer(time, write_time)
 Dumper.add_representer(str, write_text)
 
 
-def test_a_dumper_with_the_rules_of_the_reader_writes_every_text_and_every_time():
+def test_a_dumper_with_the_rules_of_the_reader_writes_every_text_and_every_time(
+):
     chance = random.Random(11)
     signs = " \t\n\r#:-'\"\\x\x85\u2028\u2029\xa0\ufeff\u00e9\U0001f9a6\x00\x07%@&*!|>{}[],?"
     texts = [
@@ -683,6 +686,30 @@ def test_a_comment_behind_text_without_quotes_is_refused(text, line, kept):
     ]
 
 
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("title: #1 Fan\nyear: 1996\n", 1),
+        ("tags:\n  - #new\n  - old\n", 2),
+        ("title: !!str #1 Fan\n", 1),
+        ("region: # none yet\n", 1),
+    ],
+)
+def test_a_comment_in_the_place_of_a_value_is_refused(text, line):
+    assert problems(text) == [
+        (
+            line,
+            "there is no value here, because # starts a comment; put quotes around a text that starts "
+            "with #, or leave the value out",
+        )
+    ]
+
+
+@pytest.mark.parametrize("text", ["tags: [#new, old]\n", "tags: [1, 2 #new\n"])
+def test_a_bracket_that_a_comment_leaves_open_is_told_from_a_missing_one(text):
+    assert "put quotes around a text that holds a #, which starts a comment" in problem(text)
+
+
 def test_a_comment_in_every_other_place_is_read_over():
     text = """\
 # The refuge at the brook.
@@ -691,7 +718,6 @@ length_km: 2.4 # measured
 open: true # all year
 opened: 1987-05-02 # a Saturday
 gate: 09:30 # in summer
-region: # none yet
 tags: [otter, heron] # two
 managers: # the agencies
   # the first
@@ -708,7 +734,6 @@ lot: lot#4
         "open": True,
         "opened": date(1987, 5, 2),
         "gate": time(9, 30),
-        "region": None,
         "tags": ["otter", "heron"],
         "managers": [{"agency": "agency-tamberly-lands"}],
         "note": "The brook # floods.\n",
@@ -1279,11 +1304,32 @@ def test_a_message_about_json_names_the_column_and_the_rule():
     assert problem('{"id": "a', ".json") == "not valid JSON at column 8: Unterminated string"
 
 
-def test_a_json_number_of_thousands_of_digits_is_refused_with_a_short_message():
+def test_a_json_number_of_thousands_of_digits_is_refused_with_a_short_message(
+):
     assert len(problem('{"id": ' + "9" * 5000 + "}", ".json")) < 250
 
 
 # --- damaged files ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("suffix", "text"),
+    [
+        (".yaml", "id: a\n<<<<<<< HEAD\ntier: critical\n=======\ntier: standard\n>>>>>>> lower-the-tier\n"),
+        (".json", '{\n<<<<<<< HEAD\n"tier": 1\n=======\n"tier": 2\n>>>>>>> lower-the-tier\n}\n'),
+    ],
+)
+def test_the_marks_of_an_unfinished_merge_are_named_in_place_of_what_they_break(
+    suffix,
+    text,
+):
+    assert problems(text, suffix) == [
+        (2, "a merge that git could not finish left its marks here; resolve the conflict and commit")
+    ]
+
+
+def test_a_text_can_hold_the_marks_of_a_merge():
+    assert read('"<<<<<<< HEAD": 1\nnote: |\n  <<<<<<< HEAD\n') == {"<<<<<<< HEAD": 1, "note": "<<<<<<< HEAD\n"}
 
 
 @pytest.mark.parametrize("suffix", [".yaml", ".json"])
@@ -1327,7 +1373,8 @@ def test_a_damaged_file_is_read_or_refused_with_lines_that_it_has(suffix):
 # --- PyYAML without libyaml ---------------------------------------------------
 
 
-def test_a_pyyaml_without_libyaml_is_refused_with_the_command_that_installs_it():
+def test_a_pyyaml_without_libyaml_is_refused_with_the_command_that_installs_it(
+):
     """The import of libyaml is made to fail in a process of its own."""
     code = """
 import sys

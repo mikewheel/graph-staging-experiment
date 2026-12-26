@@ -6,14 +6,14 @@ far as the rules need it. It never reads the working directory.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
 import pygit2
 
 from .errors import MissingObjectError, UnknownRefError
-from .text import printable
+from .text import near, printable
 
 DATA_SUFFIXES = (".yaml", ".yml", ".json")
 MANIFESTS = "manifests"
@@ -43,6 +43,22 @@ def suffix_of(name: str) -> str:
         suffix
         for suffix in DATA_SUFFIXES
         if name.lower().endswith(suffix)
+    )
+
+
+def near_file(name: str, known: Iterable[str]) -> str | None:
+    """The first of the known names of data files that `name` is close to, or
+    that has another ending and the same name before it. None when there is
+    none."""
+    known = tuple(known)
+
+    return near(name, known) or next(
+        (
+            other
+            for other in known
+            if other != name and other.rpartition(".")[0] == name.rpartition(".")[0]
+        ),
+        None,
     )
 
 
@@ -84,7 +100,13 @@ def descends(
     ancestor: str,
 ) -> bool:
     """Whether a commit is `ancestor` or comes after it."""
-    return commit == ancestor or repo.descendant_of(commit, ancestor)
+    try:
+        return commit == ancestor or repo.descendant_of(commit, ancestor)
+    except (KeyError, pygit2.GitError) as exc:
+        raise MissingObjectError(
+            f"the history between {ancestor[:7]} and {commit[:7]} cannot be read ({exc}). `git fsck` lists "
+            "what is missing"
+        ) from exc
 
 
 class TreeView:
@@ -106,6 +128,7 @@ class TreeView:
 
         self.id = str(tree.id)
         self._folders: dict[str, Mapping[str, Entry]] = {"": self._listed(tree)}
+        self._children: dict[str, tuple[str, ...]] = {}
 
     @staticmethod
     def _listed(tree: pygit2.Tree) -> Mapping[str, Entry]:
@@ -146,8 +169,12 @@ class TreeView:
         return entry.kind if entry else None
 
     def children(self, path: str) -> tuple[str, ...]:
-        """The names directly in a folder, in name order."""
-        return tuple(self.folder(path))
+        """The names directly in a folder, in name order. Every record can ask
+        for one folder, so they share its tuple."""
+        if path not in self._children:
+            self._children[path] = tuple(self.folder(path))
+
+        return self._children[path]
 
     def read(self, path: str) -> bytes | None:
         """The content of a file, and None when there is no file at the path."""

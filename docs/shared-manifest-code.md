@@ -431,7 +431,7 @@ Phase 2 — set props / flip labels:
 Phase 5 — delete nodes:
   - (things/one.yaml)
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path or a `matches`, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 The warning names the file that became no node. Nothing names the label that `things/special/two.yaml` lost, and `gse check` finds the database equal to its commit.
@@ -533,7 +533,7 @@ class Things(Base):
 Phase 1 — create nodes:
   + (stuff/two.yaml :Thing) props: name
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path or a `matches`, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 ## 11. Code kept from another compile
@@ -594,7 +594,8 @@ Each rule, with what happens when it is broken:
 4. The `import` of the name stands at the top of the importing module. Inside a method, such as `matches`, it fails.
 5. A class from a shared factory becomes a manifest through a `class` statement: `class Things(folder("Thing", "things/")): pass`. A plain name for the class is an error, unless a declared class stands for it.
 6. No package attribute, builtin or object in `sys.modules` carries a class, a function or a value of a manifest module from one compile to the next. Otherwise the later compile gets an error, or, in the cases that the loader does not check, a wrong graph without one.
-7. A program that compiles in threads compiles commits whose manifests share code one at a time, or compiles again after a `MANIFEST_LOAD_ERROR`.
+7. A module that starts with `from __future__ import annotations` and reads the type hints of its own classes does so at its top level: `HINTS = typing.get_type_hints(Fields)`. Python looks the names of the hints up in `sys.modules`, where the module stands only while it loads. Inside a method, such as `project`, the call raises a `NameError`.
+8. A program that compiles in threads compiles commits whose manifests share code one at a time, or compiles again after a `MANIFEST_LOAD_ERROR`.
 
 The `import` of the name can take these forms:
 

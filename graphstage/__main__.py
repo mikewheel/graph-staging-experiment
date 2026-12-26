@@ -20,11 +20,11 @@ gives 1 for a difference, a guard of `gse load` gives 3, and so does
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 import signal
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -40,7 +40,7 @@ from .errors import (
 )
 from .gitio import TreeView, resolve_commit
 from .ledger import NO_LEDGER
-from .ops import CompileError, CompileWarning
+from .ops import CompileError, CompileWarning, CreateEdge, DeleteEdge, SetEdgeProps
 from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_entry, read_plan, render_plan, write_plan
 from .show import absence, describe, find
 from .text import visible, visible_block
@@ -49,6 +49,8 @@ DIFFERENT = 1
 FAILED = 2
 REFUSED = LOADING = 3
 INTERRUPTED = 130  # the exit status that a shell gives a command that Ctrl-C ended
+
+LOST = 50  # lines about what a plan from the graph removes or replaces
 
 
 class _Failure(Exception):
@@ -120,7 +122,7 @@ def _open_repo(path: str):
 
     root = Path(repo.workdir or repo.path).resolve()
 
-    if Path(path).resolve() not in (root, Path(repo.path).resolve()):
+    if not (os.path.samefile(path, root) or os.path.samefile(path, repo.path)):
         _say(
             f"note: {path!r} is inside the repository at {root}; "
             "manifests/ and data paths are read from that root",
@@ -236,11 +238,6 @@ def _database(args: argparse.Namespace, *, writes: bool) -> Iterator[tuple]:
         name = f"database {args.database}" if args.database else "the default database"
         _say(visible(f"target: {settings.uri}, {name}, user {settings.user}"), error=True)
 
-    """
-    The driver logs a lost connection as well as raising it. With no handler
-    on its logger, Python would print that record to stderr ahead of the error.
-    """
-    logging.getLogger("neo4j").addHandler(logging.NullHandler())
     where = f"database at {settings.uri} (user {settings.user!r})"
 
     with connect(settings) as driver:
@@ -292,18 +289,7 @@ def _plan(args: argparse.Namespace) -> int:
         with _database(args, writes=False) as (driver, _):
             from .load import plan_from_graph
 
-            strays: list[str] = []
-            plan = plan_from_graph(driver, compiled, args.database, stray=strays.append)
-
-        if strays:
-            _say(
-                "the graph holds what no op of the plan can name, and `gse apply` removes it first:\n"
-                + "\n".join(
-                    f"  {line}"
-                    for line in strays
-                ),
-                error=True,
-            )
+            plan = plan_from_graph(driver, compiled, args.database)
     else:
         plan = compiler.plan(args.from_ref, args.to_ref if args.init is None else args.init)
 
@@ -329,7 +315,12 @@ def _plan(args: argparse.Namespace) -> int:
     _say(f"\nwrote {args.out}")
 
     if plan.errors:
-        _say(WITH_ERRORS["apply"].format(plan_file=args.out), error=True)
+        only_the_start = all(
+            error.side == "from"
+            for error in plan.errors
+        )
+        what = WITH_ERRORS["start" if only_the_start else "apply"]
+        _say(what.format(plan_file=args.out, **vars(args)), error=True)
 
         return FAILED
 
@@ -339,9 +330,13 @@ def _plan(args: argparse.Namespace) -> int:
 def _apply(args: argparse.Namespace) -> int:
     plan = _read_plan_file(args.plan_file)
 
+    if plan.errors:
+        raise PlanUnappliable(plan.errors, plan.warnings)
+
     with _database(args, writes=True) as (driver, stopped):
         from .db import apply_plan
 
+        _say_wait(driver, args)
         applied = apply_plan(
             driver,
             plan,
@@ -359,15 +354,34 @@ def _apply(args: argparse.Namespace) -> int:
     return 0
 
 
+def _say_wait(driver, args: argparse.Namespace) -> None:
+    """Say how long the process of a load that has not ended is waited for."""
+    from .db import read_ledger
+
+    ledger = read_ledger(driver, args.database)
+    mark = ledger and ledger.loading
+
+    if mark and mark.id:
+        _say(
+            f"{mark} has not ended; it is taken over once it has stored nothing for "
+            f"{args.takeover_wait:g} s (`--takeover-wait 0` waits for no other process)",
+            error=True,
+        )
+
+
 def _load(args: argparse.Namespace) -> int:
     compiler = Compiler(_open_repo(args.repo))
     said: list[str] = []
 
-    def say_plan(plan: Plan, why: str) -> None:
-        """Print a plan before it is applied. A load of two plans has most
-        warnings in both."""
+    def say_plan(plan: Plan, why: str, lost: Sequence[str]) -> None:
+        """Print a plan before it is applied. One that takes the place of
+        another has the same warnings."""
         if why:
             _say(f"planning from the graph as the database holds it, because {why}", error=True)
+
+        if lost:
+            _say(f"the plan removes or replaces {len(lost)} thing(s) that the database holds:", error=True)
+            _say(_first(lost, LOST), error=True)
 
         if args.print_plan:
             _say(render_plan(plan))
@@ -381,19 +395,9 @@ def _load(args: argparse.Namespace) -> int:
             _say(_in_short(plan, notes))
 
     with _database(args, writes=True) as (driver, stopped):
-        from .db import read_ledger
         from .load import load
 
-        ledger = read_ledger(driver, args.database)
-        mark = ledger and ledger.loading
-
-        if mark and mark.id:
-            _say(
-                f"{mark} has not ended; it is taken over once it has stored nothing for "
-                f"{args.takeover_wait:g} s (`--takeover-wait 0` waits for no other process)",
-                error=True,
-            )
-
+        _say_wait(driver, args)
         loaded = load(
             driver,
             compiler,
@@ -410,18 +414,33 @@ def _load(args: argparse.Namespace) -> int:
             progress=_say_progress,
         )
 
-    if loaded.plans:
+    if loaded.plan:
         _say(f"loaded: the graph is at {loaded.commit[:7]}")
     else:
         _say(f"nothing to load: the graph is at {loaded.commit[:7]} already (an edit is loaded once it is committed)")
 
-    _say_detached([
-        relationship
-        for _, applied in loaded.plans
-        for relationship in applied.detached
-    ])
+    if loaded.applied:
+        _say_detached(loaded.applied.detached)
+    elif loaded.plan and loaded.plan.deleted and (args.foreign or loaded.plan.foreign_relationships) == "detach":
+        _say(
+            "the connection was lost during the commit, so nothing says which relationships of other programs "
+            "went with the deleted nodes"
+        )
 
     return 0
+
+
+def _first(lines: Sequence[str], limit: int) -> str:
+    """The first of these lines, and how many more there are."""
+    more = len(lines) - limit
+
+    return "\n".join([
+        *(
+            f"  {line}"
+            for line in lines[:limit]
+        ),
+        *([f"  and {more} more"] if more > 0 else []),
+    ])
 
 
 def _notes(plan: Plan) -> list[str]:
@@ -436,13 +455,15 @@ def _notes(plan: Plan) -> list[str]:
 
 
 def _in_short(plan: Plan, notes: Iterable[str]) -> str:
-    """The first and the last line of the printed plan, with the number of
-    nodes and these notes between them."""
+    """The first and the last line of the printed plan, with the numbers of
+    nodes and relationships and these notes between them."""
     first, *_, last = render_plan(plan).splitlines()
+    ops = Counter(map(type, plan.ops))
 
     return "\n".join([
         first,
-        f"  {len(plan.created)} node(s) created, {len(plan.changed)} changed, {len(plan.deleted)} deleted",
+        f"  nodes: {len(plan.created)} created, {len(plan.changed)} changed, {len(plan.deleted)} deleted",
+        f"  relationships: {ops[CreateEdge]} created, {ops[SetEdgeProps]} changed, {ops[DeleteEdge]} deleted",
         *(
             f"  {note}"
             for note in notes
@@ -460,7 +481,7 @@ def _say_progress(progress) -> None:
         )
 
 
-def _say_detached(relationships: list) -> None:
+def _say_detached(relationships: Sequence) -> None:
     """The relationships of other programs that went with the nodes that a
     plan deleted."""
     if relationships:
@@ -707,6 +728,10 @@ RUN_AGAIN = "; the database reports the cause as temporary, so run the same comm
 WITH_ERRORS = {
     "plan": "the manifests of {from_graph} do not load; correct them and commit",
     "apply": "{plan_file} holds errors, so it cannot be applied; correct them, commit and plan again",
+    "start": (
+        "{plan_file} holds errors of {from_ref}, where the plan starts, so it cannot be applied; "
+        "`gse load {to_ref}` and `gse plan --from-graph {to_ref}` start from the graph that the database holds"
+    ),
     "load": "{ref} cannot be loaded; correct these errors and commit",
     "rewind": (
         "{ref} deletes nodes that it still refers to; change the references and commit, or load it as it is "

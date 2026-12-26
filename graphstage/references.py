@@ -8,6 +8,7 @@ relationship type and of the properties of a relationship serve both.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -96,6 +97,12 @@ def key_problem(value: object) -> str | None:
     if len(value.encode("utf-8")) > LONGEST_KEY:
         return f"is longer than {LONGEST_KEY:,} bytes, the most that a key has"
 
+    if not unicodedata.is_normalized("NFC", value):
+        return (
+            "holds a letter and its accent as two characters, and a key has the Unicode form NFC, in which they "
+            "are one; type the letter again"
+        )
+
     return None
 
 
@@ -174,6 +181,14 @@ def fields_of_an_entry(rule: EdgeRule) -> list[str]:
     ]
 
 
+def has_in_an_entry(value: object, field: str) -> bool:
+    """Whether an entry of a list, or the one mapping, has a field."""
+    return any(
+        isinstance(element, dict) and dict.__contains__(element, field)
+        for element in (value if isinstance(value, list) else (value,))
+    )
+
+
 def statements_of(
     rule: EdgeRule,
     name: str,
@@ -183,8 +198,16 @@ def statements_of(
 ) -> Iterator[Statement | tuple[str, str, str]]:
     """What a rule gives for the value of its field: a statement for each key
     or entry, and a code, a place and a message for each problem. `name` is
-    that of the rule, and `file` the one that holds the field."""
+    that of the rule, and `file` the one that holds the field.
+
+    Two entries of one field that give one relationship are a problem. Joined,
+    the properties of both would be those of one relationship, and the graph
+    would hold one where the file states two."""
     gate = rules.gates.get(rule.target)
+    given: dict[tuple[str, str], str] = {}  # from a type and a key to the place that gave them
+
+    if isinstance(value, list) and not value:
+        yield "BAD_REFERENCE", rule.field, "is an empty list; leave the field out"
 
     for place, element in _elements(rule.field, value):
         problems = list(_problems_of(rule, element, rules))
@@ -208,6 +231,15 @@ def statements_of(
                 if dict.__contains__(element, field)
             }
 
+        first = given.setdefault((type_, key_text(key)), place)
+
+        if first != place:
+            advice = "write the key once" if rule.key_from is None else _ONE_ENTRY
+
+            yield "EDGE_CONFLICT", place, f"gives the relationship that {first} gives; {advice}"
+
+            continue
+
         yield Statement(
             type=type_,
             key=key_text(key),
@@ -221,6 +253,12 @@ def statements_of(
         )
 
 
+_ONE_ENTRY = (
+    "write one entry, give each a type of its own with type_from, or a record of its own that lies between the "
+    "two nodes"
+)
+
+
 def _elements(field: str, value: object) -> Iterator[tuple[str, object]]:
     """The elements of a list with their places, and any other value as a list
     of one."""
@@ -231,6 +269,13 @@ def _elements(field: str, value: object) -> Iterator[tuple[str, object]]:
 
     for position, element in enumerate(value):
         yield f"{field}[{position}]", element
+
+
+def _holds_mappings_alone(value: dict) -> bool:
+    return all(
+        isinstance(inner, dict)
+        for inner in dict.values(value)
+    )
 
 
 def _problems_of(
@@ -268,6 +313,9 @@ def _problems_of(
         if value is ABSENT:
             close = near(field, dict.keys(element))
             has = f"; the entry has {close}" if close else ""
+
+            if element and _holds_mappings_alone(element):
+                has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them"
 
             yield "BAD_REFERENCE", "", f"{field} is missing{has}"
         elif value is None:

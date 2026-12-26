@@ -53,7 +53,7 @@ from .rules import (
     path_of_code,
     raised_at,
 )
-from .text import failure, is_unicode
+from .text import MERGE_CONFLICT, conflict_line, failure, is_unicode
 
 # How messages name what a tree holds at a path.
 _ENTRY = {"link": "a symbolic link", "submodule": "a submodule", "file": "a file"}
@@ -84,6 +84,7 @@ def load_rules(tree: TreeView) -> Rules | None:
     returns or raises, so a later call finds no code of this commit."""
     loading = _Loading(tree=tree)
     root = tree.kind(MANIFESTS)
+    other = _in_other_letter_case(tree) if root is None else None
 
     if root not in (None, "folder"):
         loading.refuse(
@@ -91,7 +92,14 @@ def load_rules(tree: TreeView) -> Rules | None:
             f"is {_ENTRY[root]} in this commit; rules are read from a folder of regular "
             "files, and links and submodules are not followed",
         )
+    elif other is not None:
+        loading.refuse(
+            other,
+            f"holds Python files, and rules are read from {MANIFESTS}/ in lower case; rename the folder "
+            f"with `git mv {other} {MANIFESTS}-` and `git mv {MANIFESTS}- {MANIFESTS}`",
+        )
 
+    if loading.errors:
         raise RulesError(tuple(loading.errors))
 
     if not _holds_a_graph(tree):
@@ -121,7 +129,23 @@ def _id_of(loading: _Loading) -> str:
     for run in loading.runs.values():
         packages.update(run.packages, held_packages(run.namespace))
 
-    return rules_id(loading.tree.entry(MANIFESTS).oid, packages)
+    return rules_id(loading.tree.entry(MANIFESTS).oid, packages, loading.is_in_the_checkout)
+
+
+def _in_other_letter_case(tree: TreeView) -> str | None:
+    """A folder of the root such as `Manifests` that holds Python files. A
+    disk that ignores letter case shows it as `manifests`."""
+    return next(
+        (
+            name
+            for name in tree.folder("")
+            if name.lower() == MANIFESTS and any(
+                path.endswith(".py")
+                for path in _files(tree, name)
+            )
+        ),
+        None,
+    )
 
 
 def _holds_a_graph(tree: TreeView) -> bool:
@@ -207,7 +231,7 @@ class _ModuleRun:
     name: _RunName
     namespace: dict
     packages: frozenset[str]  # the first part of each name in its `import` statements
-    built: list[type] = field(default_factory=list)  # by the module's `class` statements, in order
+    built: list[type] = field(default_factory=list)  # classes of rules, by the module's `class` statements
     imports: dict[tuple, object] = field(default_factory=dict)  # what `__import__` returned
     number: int = field(default_factory=count().__next__)
 
@@ -269,6 +293,11 @@ class _Loading(Declared):
 
         return Path(workdir).resolve() if workdir else None
 
+    def is_in_the_checkout(self, place: str) -> bool:
+        """Whether a file or a folder lies in the working directory and
+        belongs to no installed package."""
+        return self.checkout is not None and _under_the_checkout(place, self.checkout) is not None
+
     def ran(self, number: int) -> bool:
         """Whether a run of a module, by its number, is one of this load."""
         return any(
@@ -297,7 +326,7 @@ def _run_modules(loading: _Loading) -> None:
     loading.paths = sorted(
         path
         for path in _files(loading.tree, MANIFESTS)
-        if path.endswith(".py")
+        if path.endswith(".py") or loading.tree.kind(path) != "file"  # a link can lead to modules
     )
     cause: dict[str, str] = {}  # from a module to the failed one that it waits for
 
@@ -311,7 +340,11 @@ def _run_modules(loading: _Loading) -> None:
             loading.failed[path] = source
             waits_for = _failed_module_behind(exc, path, loading)
 
-            if waits_for is None:
+            line = conflict_line(source) if isinstance(exc, SyntaxError) else None
+
+            if line is not None:
+                loading.refuse(path, f"{MERGE_CONFLICT}, line {line}", f"{path}:{line}")
+            elif waits_for is None:
                 loading.refuse(path, _failure(exc), raised_at(exc))
             else:
                 cause[path] = cause.get(waits_for, waits_for)
@@ -370,7 +403,7 @@ def _advice_on_a_name(exc: BaseException) -> str:
         return f"; write `from graphstage import {exc.name}`"
 
     if isinstance(exc, TypeError):
-        called = re.match(r"(\w+)\.__init__\(\) got an unexpected keyword argument", str(exc))
+        called = re.match(r"(\w+)\.__init__\(\) (?:got an unexpected|takes|missing)", str(exc))
         declared = called and getattr(graphstage, called[1], None)
 
         if declared:
@@ -508,9 +541,10 @@ def _module_builtins(run: _ModuleRun, loading: _Loading) -> dict:
 
 
 def _recorded_build_class(run: _ModuleRun) -> Callable:
-    """A `__build_class__` that adds each new class to `run.built`, and marks a
-    class of rules with the run. What the loader finds there does not depend on
-    when the garbage collector runs.
+    """A `__build_class__` that adds each new class of rules to `run.built`,
+    and marks it with the run. What the loader finds there does not depend on
+    when the garbage collector runs. Any other class is left out, because a
+    method can build one for each record.
 
     It refuses to build a class of rules while the thread runs another load
     than the module's: a package, a builtin or an object in `sys.modules` has
@@ -528,9 +562,8 @@ def _recorded_build_class(run: _ModuleRun) -> Callable:
                 "modules share code under a second name, which an `import` statement reads"
             )
 
-        run.built.append(cls)  # A refused class stays out: the other load can still be reading the list.
-
         if gives_rules:
+            run.built.append(cls)  # A refused class stays out: the other load can still be reading the list.
             type.__setattr__(cls, _BUILT_IN, (run.name, run.number))
 
         return cls
@@ -1048,7 +1081,7 @@ def _check_the_unnamed(
     left = Counter(
         (cls.__qualname__, "GraphRules" if issubclass(cls, GraphRules) else "NodeManifest")
         for cls in run.built
-        if _is_rules_class(cls) and cls not in in_use and not is_abstract(cls)
+        if cls not in in_use and not is_abstract(cls)
     )
     unnamed = [
         f"{number - copies[name]} {base} subclass(es) named {name}"

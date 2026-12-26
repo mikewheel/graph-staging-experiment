@@ -21,6 +21,22 @@ if TYPE_CHECKING:  # pragma: no cover
 class GraphStageError(Exception):
     """Base class of the package's exceptions."""
 
+    def __reduce__(self):
+        """How `pickle` copies an exception to another process: by its state,
+        since the arguments of `__init__` are not those that `args` holds."""
+        return _copied, (type(self), self.args, vars(self))
+
+
+def _copied(
+    kind: type[GraphStageError],
+    args: tuple,
+    state: dict[str, object],
+) -> GraphStageError:
+    exc = kind.__new__(kind, *args)
+    vars(exc).update(state)
+
+    return exc
+
 
 # --- reading a repository -----------------------------------------------------
 
@@ -90,9 +106,8 @@ class PlanFormatError(GraphStageError, ValueError):
 
 
 class OpError(GraphStageError, ValueError):
-    """An op holds what the graph cannot, such as a label that cannot be
-    written into a statement, or two ops of a plan do not go together. The
-    compiler makes no such op."""
+    """An op holds what the graph cannot, such as an empty label, or two ops of
+    a plan do not go together. The compiler makes no such op."""
 
 
 # --- the database -------------------------------------------------------------

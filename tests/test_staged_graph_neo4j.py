@@ -86,15 +86,18 @@ def test_what_a_snapshot_cannot_hold_is_described(db):
     run(db, "MATCH (a:_Staged:Agency) CREATE (a)-[:FUNDS {_staged: true}]->(:Office {_key: 'office'})")
     run(db, "CREATE (:_Staged {name: 'nobody'})")
     (keyless,) = run(db, "MATCH (n:_Staged) WHERE n._key IS NULL RETURN elementId(n) AS id")
+    (funds,) = run(db, "MATCH ()-[r:FUNDS]->() RETURN elementId(r) AS id")
+    tracks = run(db, "MATCH ()-[r:HAS_TRACK]->() RETURN elementId(r) AS id")
     found = read_graph(db)
+    again = f"({QUILLBROOK})-[HAS_TRACK]->({OTTER_LOOP}) is there again, as the relationship"
+    (copy,) = {stray for stray, _ in found.strays} & {row["id"] for row in tracks}
 
-    assert found.strays == (
-        f"the node {keyless['id']} has the label _Staged and no key in _key",
-        f"({TAMBERLY})-[FUNDS]->(office) has graphstage's mark and an end that is no node of the graph",
-        f"({QUILLBROOK})-[HAS_TRACK]->({OTTER_LOOP}) is there 2 times",
-    )
-    assert found.graph.nodes == FIRST.nodes
-    assert (QUILLBROOK, "HAS_TRACK", OTTER_LOOP) not in found.graph.edges
+    assert set(found.strays) == {
+        (keyless["id"], f"the node {keyless['id']} has the label _Staged and no key in _key"),
+        (funds["id"], f"({TAMBERLY})-[FUNDS]->(office) has graphstage's mark and an end that is no node of the graph"),
+        (copy, f"{again} {copy}"),
+    }
+    assert found.graph == FIRST
 
 
 @pytest.mark.parametrize("edit", ["REMOVE n._key", "SET n._key = 7", "SET n._key = ['refuge']"])
@@ -120,11 +123,14 @@ def test_a_node_whose_key_was_taken_away_is_described_with_its_relationships(
             if edge[0] != QUILLBROOK
         },
     )
-    assert found.strays == (
+    assert {
+        line
+        for _, line in found.strays
+    } == {
         f"the node {row['id']} has the label _Staged and no key in _key",
         f"({row['id']})-[HAS_TRACK]->({OTTER_LOOP}) has graphstage's mark and an end that is no node of the graph",
         f"({row['id']})-[MANAGED_BY]->({TAMBERLY}) has graphstage's mark and an end that is no node of the graph",
-    )
+    }
 
 
 def test_a_key_that_two_nodes_have_is_described(new_db):
@@ -132,7 +138,7 @@ def test_a_key_that_two_nodes_have_is_described(new_db):
     apply_plan(new_db, first_plan())
     run(new_db, "DROP CONSTRAINT graphstage_staged_key")
     run(new_db, "CREATE (:_Staged:Refuge {_key: $key, name: 'Quillbrook'})", key=QUILLBROOK)
-    (stray,) = read_graph(new_db).strays
+    ((_, stray),) = read_graph(new_db).strays
 
     assert stray.endswith(f" has the key {QUILLBROOK} of another node")
 
@@ -160,7 +166,7 @@ def test_what_somebody_deletes_during_the_read_is_left_out():
     """The server finds a node or a relationship, and by the time it reads what
     is on it, another session has deleted it."""
     server = ScriptedServer(ledger_at("first"))
-    ends = {"src": QUILLBROOK, "dst": TAMBERLY, "src_id": "4:x:1", "dst_id": "4:x:2"}
+    ends = {"id": "5:x:1", "src": QUILLBROOK, "dst": TAMBERLY, "src_id": "4:x:1", "dst_id": "4:x:2"}
     server.answers = {
         "MATCH (n:_Staged) RETURN elementId(n)": [
             {"id": "4:x:1", "labels": ["_Staged", "Refuge"], "props": {"_key": QUILLBROOK}},
