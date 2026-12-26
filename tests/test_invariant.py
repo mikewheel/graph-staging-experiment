@@ -9,6 +9,7 @@ Random histories check it for each pair of their commits, in both directions.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -18,9 +19,12 @@ from pathlib import Path
 import pytest
 
 from graphstage.compiler import Compiler
+from graphstage.gitio import TreeView
 from graphstage.model import Snapshot
-from graphstage.ops import StateOp, apply_ops
+from graphstage.ops import CreateEdge, DeleteEdge, SetEdgeProps, StateOp, apply_ops
 from graphstage.plan import read_plan, write_plan
+from graphstage.show import compare
+from graphstage.step import plan_between
 from tests.support.commits import EDITS, Moment, commit_all, history_of
 
 pytestmark = pytest.mark.compiler
@@ -107,6 +111,42 @@ def check(
         else:
             seen["plans without errors"] += 1
             assert apply_ops(fresh[a].graph, plan.ops) == fresh[b].graph, f"{where}: {a} -> {b}"
+
+
+def test_show_prints_a_change_for_each_node_that_the_plan_changes(tmp_path):
+    """And for both ends of each relationship that it changes. A key can be the
+    path of another record too, and `compare` then describes both."""
+    for seed in range(FIRST, FIRST + min(ROUNDS, 6)):
+        repo, commits = commit_all(tmp_path / f"history-{seed}", history_of(seed, COMMITS))
+        sides = [
+            (Compiler(repo).compile(commit), TreeView(repo, commit))
+            for commit in commits
+        ]
+
+        for old, new in permutations(sides, 2):
+            plan = plan_between(old[0], new[0])
+            keys = {
+                source.facts.key
+                for compiled, _ in (old, new)
+                for source in compiled.sources.values()
+                if source.facts.key is not None
+            }
+            changed = {
+                key
+                for key in keys
+                for text in compare(old, new, key)
+                if re.match(rf"{re.escape(key)}, .*^  (labels|properties|relationships):$", text, flags=re.M | re.S)
+            }
+
+            ends = {
+                end
+                for op in plan.ops
+                if isinstance(op, (CreateEdge, SetEdgeProps, DeleteEdge))
+                for end in (op.src, op.dst)
+            }
+
+            if not plan.errors:
+                assert changed == {*plan.created, *plan.changed, *plan.deleted, *ends}, f"seed {seed}"
 
 
 PRINTS_THE_PLANS = """

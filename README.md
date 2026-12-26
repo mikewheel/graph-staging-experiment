@@ -90,7 +90,7 @@ pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-
 | `gse plan <from> <to>` | Prints the change between two commits and writes it to `plan.json` |
 | `gse load` | Brings the database to the latest commit |
 | `gse check` | Compares the database with its commit |
-| `gse show <key or path>` | Prints what became of one record |
+| `gse show <key or path>` | Prints what became of one record, or what changed in it between two commits |
 
 | For | Read |
 |---|---|

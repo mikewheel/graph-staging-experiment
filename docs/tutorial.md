@@ -331,6 +331,20 @@ Summary: 4 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
 wrote plan.json
 ```
 
+`gse show <key> <from>..<to>` prints what changed in one record, with the file and the rule behind each change:
+
+```
+$ gse show atlas 8f80747..b6e04e2
+atlas, 8f80747 -> b6e04e2
+  path: projects/atlas
+  changed: the rules
+  relationships:
+    - -[PARENT_OF]-> atlas-beta        from projects/atlas/milestones/beta.yaml, by GraphRules.nesting
+    - -[PARENT_OF]-> atlas-launch      from projects/atlas/milestones/launch.yaml, by GraphRules.nesting
+    + -[HAS_MILESTONE]-> atlas-beta    from projects/atlas/milestones/beta.yaml, by manifests/milestones.py: Milestones.parent_edges[0] (HAS_MILESTONE)
+    + -[HAS_MILESTONE]-> atlas-launch  from projects/atlas/milestones/launch.yaml, by manifests/milestones.py: Milestones.parent_edges[0] (HAS_MILESTONE)
+```
+
 ## 8. A moved folder, and a file that no rule takes
 
 F6 moves the project to `projects/2026/atlas`, with its milestones. All keys are fields, so nothing changes in the graph:

@@ -52,7 +52,7 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
         warnings += entries(CompileWarning, _mixed_types(new, ops))
 
         if old is not None:
-            step = _Step(old, new)
+            step = Step(old, new)
             warnings += entries(CompileWarning, [*step.changed_keys(), *step.changed_parents()])
             errors = entries(CompileError, [*step.refused_keys(), *step.blocked_deletes()])
 
@@ -86,13 +86,14 @@ def _of_side(
 # --- the sources of the two sides ---------------------------------------------
 
 
-class _Step:
-    """The checks of two commits that both compile.
+class Step:
+    """Which records of two commits are the same, and the checks that compare
+    them. The checks are for commits that both compile.
 
-    `now` leads from the path of a record of the from side to what it is on
-    the to side. `rekeyed` holds the records with another key as pairs of a
-    source before and after, and `refused` those whose key only the rules
-    changed."""
+    `old_keys` and `new_keys` hold the records of each side by key. `now`
+    leads from the path of a record of the from side to what it is on the to
+    side. `rekeyed` holds the records with another key as pairs of a source
+    before and after, and `refused` those whose key only the rules changed."""
 
     def __init__(self, old: Compiled, new: Compiled):
         self.old = old
@@ -127,7 +128,7 @@ class _Step:
         for now in new.values():
             was = self.old_keys.get(now.facts.key)
 
-            if was is not None and _content(was) == _content(now):
+            if was is not None and content_of(was) == content_of(now):
                 found[was.path] = now
             else:
                 others.append(now)
@@ -138,12 +139,12 @@ class _Step:
             if was is not None:
                 found.setdefault(now.path, now)
 
-            if was is None or _content(was) != _content(now):
-                arrived.setdefault(_content(now), []).append(now)
+            if was is None or content_of(was) != content_of(now):
+                arrived.setdefault(content_of(now), []).append(now)
 
         for path, was in old.items():
-            if path not in found and arrived.get(_content(was)):
-                found[path] = arrived[_content(was)].pop(0)
+            if path not in found and arrived.get(content_of(was)):
+                found[path] = arrived[content_of(was)].pop(0)
 
         return found
 
@@ -317,10 +318,11 @@ def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     return {
         source.facts.key: source
         for source in sources.values()
+        if source.facts.key is not None
     }
 
 
-def _content(source: Source) -> tuple:
+def content_of(source: Source) -> tuple:
     """The files that a source reads. The main one goes without its name, so a
     data file that became a folder with one file has the same content."""
     main = source.marker or source.path.rpartition("/")[2]
@@ -333,7 +335,7 @@ def _content(source: Source) -> tuple:
 
 def _have_other_files(was: Source, now: Source) -> bool:
     """Whether a file that the rules of both sides read has changed."""
-    before, after = dict(_content(was)), dict(_content(now))
+    before, after = dict(content_of(was)), dict(content_of(now))
 
     return any(
         before[name] != after[name]

@@ -216,10 +216,10 @@ The loader's own name for a module leaves the table when the module's run ends. 
 
 | Command | Loads, in order |
 |---|---|
-| `gse plan A B` | A, then B |
+| `gse plan A B` and `gse show <key> A..B` | A, then B |
 | `gse plan --init B`, and `gse load B` on an empty database | B |
 | `gse load B` on a database that is at A | B, then A |
-| `gse check` and `gse show` | One commit |
+| `gse check` and `gse show <key> B` | One commit |
 | `gse apply plan.json` | None: it makes the changes that the plan file holds |
 
 A **process of its own** is a new Python process that compiles one commit, as `gse plan --init B` does. Its table holds nothing from an earlier compile, so its result is the graph of that commit alone. A plan from A to B is right when it leads to that graph for B.

@@ -8,6 +8,8 @@
     gse load [<ref>]           bring the database to a commit in one call
     gse check [<ref>]          compare the database with the commit it is at
     gse show <key or path>     print what became of one record
+    gse show <key or path> <from>..<to>
+                               print what changed in it between two commits
     gse ledger                 print the commit that the database is at
     gse clear                  remove the graph
 
@@ -42,7 +44,7 @@ from .gitio import TreeView, resolve_commit
 from .ledger import NO_LEDGER
 from .ops import CompileError, CompileWarning
 from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_entry, read_plan, render_plan, write_plan
-from .show import absence, describe, find
+from .show import absence, compare, describe, find
 from .text import visible, visible_block
 
 DIFFERENT = 1
@@ -503,19 +505,42 @@ def _check(args: argparse.Namespace) -> int:
 
 
 def _show(args: argparse.Namespace) -> int:
-    tree = TreeView(_open_repo(args.repo), args.ref)
-    compiled = Compiler(tree.repo).compile(args.ref)
-    sources = find(compiled, args.what)
+    compiler = Compiler(_open_repo(args.repo))
+    sides = []
 
-    if not sources:
-        raise _Failure(absence(compiled, tree, args.what))
+    for ref in _commits_of(args.ref):
+        args.ref = ref  # The message about manifests that do not load names it.
+        sides.append((compiler.compile(ref), TreeView(compiler.repo, ref)))
 
-    _say("\n\n".join(
-        describe(compiled, source)
-        for source in sources
-    ))
+    if len(sides) == 2:
+        found = compare(*sides, args.what)
+    else:
+        compiled = sides[0][0]
+        found = [
+            describe(compiled, source)
+            for source in find(compiled, args.what)
+        ]
+
+    if not found:
+        raise _Failure("\n".join(dict.fromkeys(
+            absence(*side, args.what)
+            for side in sides
+        )))
+
+    _say("\n\n".join(found))
 
     return 0
+
+
+def _commits_of(ref: str) -> list[str]:
+    """The commit that `gse show` is given, or the two of `main~1..main`. A
+    side that is left out is HEAD, as in git."""
+    if "..." in ref:
+        raise _Failure(f"gse show takes two commits with two dots between them: {ref.replace('...', '..')}")
+
+    start, dots, end = ref.partition("..")
+
+    return [start or "HEAD", end or "HEAD"] if dots else [ref]
 
 
 def _ledger(args: argparse.Namespace) -> int:
@@ -662,9 +687,11 @@ def _parser() -> argparse.ArgumentParser:
         "--limit", metavar="N", type=_number_from(0), default=50, help="print the first N differences (50)"
     )
 
-    show = command("show", _show, "print what became of one record")
+    show = command("show", _show, "print what became of one record, or what changed in it between two commits")
     show.add_argument("what", metavar="key-or-path", help="the key of a node, or the path of a file or a folder")
-    show.add_argument("ref", nargs="?", default="HEAD", help="the commit to look at (HEAD)")
+    show.add_argument(
+        "ref", nargs="?", default="HEAD", help="the commit to look at (HEAD), or two to compare, as main~1..main"
+    )
 
     ledger = command(
         "ledger", _ledger, "print the commit the database is at",

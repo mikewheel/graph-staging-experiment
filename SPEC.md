@@ -705,6 +705,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `gse load <ref>` | Plans and applies in one call | Writes |
 | `gse check <ref>` | Compares the graph with its commit. With a ref, the graph has to be at that commit | Reads |
 | `gse show <key or path> <ref>` | Prints what became of one record: its key, labels, each property with its place, relationships and errors | |
+| `gse show <key or path> <from>..<to>` | Prints [what changed in one record](#a-record-in-two-commits) between two commits | |
 | `gse ledger` | Prints the commit that the graph is at | Reads |
 | `gse clear` | Removes the graph | Writes |
 
@@ -727,6 +728,47 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | 130 | Ctrl-C. `apply`, `load` and `clear` stop between two statements and roll back the open transaction. A second Ctrl-C quits at once |
 
 Messages go to standard error, and plans and results to standard output.
+
+### A record in two commits
+
+A commit edits two fields of the agency in [The graph](#1-the-graph):
+
+```diff
+ # agencies/tamberly.yaml
+ id: agency-tamberly-lands
+-name: Tamberly Lands
++name: Tamberly Land Trust
+ founded: 1974-04-01
+-region: region-harbor
++region: region-lakes
+```
+
+```
+$ gse show agency-tamberly-lands main~1..main
+agency-tamberly-lands, 5d0c1f2 -> 91b3e07
+  path: agencies/tamberly.yaml
+  changed: tamberly.yaml
+  properties:
+    ~ name = "Tamberly Lands" -> "Tamberly Land Trust"  from tamberly.yaml: name
+    ~ region = "region-harbor" -> "region-lakes"        from tamberly.yaml: region
+  relationships:
+    - -[IN_REGION]-> region-harbor  from tamberly.yaml: region, by manifests/agencies.py: Agencies.edges[0] (region IN_REGION)
+    + -[IN_REGION]-> region-lakes   from tamberly.yaml: region, by manifests/agencies.py: Agencies.edges[0] (region IN_REGION)
+```
+
+| Line | Says |
+|---|---|
+| `path` | Where the record lies. After a move, the old path and the new one |
+| `changed` | Which files of the record differ, and `the rules` when anything under `manifests/` differs |
+| `new`, `deleted` | Why one of the commits lacks the node: it has no such file, no manifest takes the file, or the record has another key there |
+| `+`, `-`, `~` | A label, a property or a relationship that came, went or has another value. After `from` comes the place in a file, the rule, or both, for `-` in the first commit |
+| `waiting for a node` | References that began (`+`) or ceased (`-`) to wait for their node |
+| `nothing changed in the graph` | The node and its relationships are the same, as after an edit of a comment or of a field in `ignore_fields`, or after a move |
+| `errors` | The errors of the record in either commit, and those that the plan between the two has for it |
+
+- The changes are those of `gse plan <from> <to>`. A plan with errors has none, and the command then compares what the two commits give without the records in error. A record that an error keeps out of the graph is `not compared`.
+- The path of a record whose `id` was edited gives two nodes, one deleted and one new.
+- A side that is left out is `HEAD`, as in `main~1..`. Three dots are refused.
 
 ## 10. The Python interface
 
