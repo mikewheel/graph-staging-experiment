@@ -650,10 +650,22 @@ def diff(old: Snapshot, new: Snapshot) -> tuple[StateOp, ...]:
         for key in sorted(new_nodes.keys() - old_nodes.keys())
     ]
 
-    for key in sorted(new_nodes.keys() & old_nodes.keys()):
+    # Most of two commits is shared, and what they share is one object.
+    other_nodes = [
+        key
+        for key in new_nodes.keys() & old_nodes.keys()
+        if new_nodes[key] is not old_nodes[key]
+    ]
+    other_edges = [
+        edge
+        for edge, props in new_edges.items()
+        if props is not old_edges.get(edge)
+    ]
+
+    for key in sorted(other_nodes):
         ops.extend(_node_changes(key, old_nodes[key], new_nodes[key]))
 
-    for edge in sorted(new_edges):
+    for edge in sorted(other_edges):
         if edge not in old_edges:
             ops.append(CreateEdge(*edge, new_edges[edge]))
         elif not same_props(old_edges[edge], new_edges[edge]):

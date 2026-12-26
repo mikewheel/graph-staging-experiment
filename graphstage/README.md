@@ -123,7 +123,7 @@ A folder with a marker is one record, and records in folders below it are relate
 
 ### What is kept between commits
 
-`evaluate` is a pure function of the rules, the files of the candidate, its parent and the answers to the questions that a rule asked about the tree (`ctx.exists`, `ctx.children`, `ctx.path`). `Compiler` keeps the facts under these, so a record that two commits share is evaluated once. Step 4 runs in full for every commit.
+`evaluate` is a pure function of the rules, the files of the candidate, its parent and the answers to the questions that a rule asked about the tree (`ctx.exists`, `ctx.children`, `ctx.path`). `Compiler` keeps the facts of the last two commits under these, so a record that is the same in the next commit is not evaluated again. Its node and the properties of its relationships are the same objects in both graphs, and `diff` passes over them. Step 4 runs in full for every commit.
 
 ### Mistakes
 

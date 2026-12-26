@@ -16,6 +16,7 @@ from graphstage.facts import evaluate
 from graphstage.gitio import TreeView
 from graphstage.model import NodeRecord
 from tests.support.commits import Files, compiled, listed, with_imports, without
+from tests.support.fixture_repo import _tree_from_snapshot
 from tests.support.repos import GRAPH, LINK, graph_repo, mini_repo, raw_repo, with_graph_rules
 from tests.support.sources import IMPORTS
 
@@ -983,6 +984,41 @@ def test_a_plan_evaluates_an_unchanged_source_once(tmp_path, evaluated):
         "refuges/quillbrook/tracks/otter",
         HARBOR,
     ]
+
+
+def test_a_compiler_keeps_the_facts_of_two_commits(tmp_path, evaluated):
+    """A process that goes through a long history would hold every version of
+    every record otherwise."""
+    versions = [
+        RESERVES | {HARBOR: f"name: Harbor {number}\n"}
+        for number in range(3)
+    ]
+    compiler, first, second = two_commits(tmp_path, *versions[:2])
+    third = _tree_from_snapshot(compiler.repo, with_graph_rules(with_imports(versions[2])))
+
+    for commit in (first, second, third):
+        compiler.compile(commit)
+
+    evaluated.clear()
+    compiler.compile(second)
+    compiler.compile(third)
+    assert evaluated == []
+
+    compiler.compile(first)
+    assert evaluated == [HARBOR]
+
+
+def test_two_graphs_share_the_nodes_of_unchanged_records(tmp_path):
+    """The comparison of two commits passes over a node that is one object in
+    both."""
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES | {HARBOR: "name: North Harbor\n"})
+    before, after = compiler.compile(old).graph, compiler.compile(new).graph
+
+    assert [
+        key
+        for key in before.nodes
+        if before.nodes[key] is not after.nodes[key]
+    ] == [HARBOR]
 
 
 def test_another_key_of_the_parent_evaluates_what_lies_in_it(

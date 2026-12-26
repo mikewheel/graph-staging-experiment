@@ -38,12 +38,11 @@ def type_name(value: object) -> str | None:
     """How messages name the type of a value, and None for a value that no
     property can hold. A datetime with an offset and one without are two
     types, as they are in the database."""
-    # A truth value is an int to Python, and a datetime is a date, so both are looked for first.
-    if isinstance(value, bool):
-        return "truth value"
-
     if isinstance(value, datetime):
         return "local datetime" if value.tzinfo is None else "datetime"
+
+    if type(value) in _NAMES:
+        return _NAMES[type(value)]
 
     for kind, name in _NAMES.items():
         if isinstance(value, kind):
@@ -52,7 +51,7 @@ def type_name(value: object) -> str | None:
     return None
 
 
-_NAMES = {str: "text", int: "whole number", float: "fraction", date: "date", time: "time"}
+_NAMES = {str: "text", bool: "truth value", int: "whole number", float: "fraction", date: "date", time: "time"}
 
 
 def value_problem(value: object) -> str | None:
@@ -218,7 +217,7 @@ def same_value(a: object, b: object) -> bool:
 
 def same_props(a: Mapping[str, object], b: Mapping[str, object]) -> bool:
     """Whether two property maps hold the same names with the same values."""
-    return a.keys() == b.keys() and all(
+    return a is b or a.keys() == b.keys() and all(
         same_value(a[name], b[name])
         for name in a
     )

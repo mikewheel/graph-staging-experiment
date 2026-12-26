@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import NoReturn
 
 from .values import Value, clean, same_props
 
@@ -25,13 +26,27 @@ RESERVED_LABELS = frozenset({STAGED_LABEL, LEDGER_LABEL})
 RESERVED_PROPS = frozenset({KEY_PROP, STAGED_MARK})
 
 
-def frozen_props(props: Mapping[str, Value]) -> Mapping[str, Value]:
-    """A copy of a property map that nobody can change, in name order."""
-    return MappingProxyType(
-        {
-            name: clean(props[name])
-            for name in sorted(props)
-        }
+class FrozenProps(dict):
+    """A property map in name order, with values as `clean` gives them. Nobody
+    can change it, so the facts of a source, the graph and a plan share one."""
+
+    __slots__ = ()
+
+    def _refuse(self, *_: object, **__: object) -> NoReturn:
+        raise TypeError("this property map cannot be changed; make a dict of it first")
+
+    __setitem__ = __delitem__ = __ior__ = _refuse
+    clear = pop = popitem = setdefault = update = _refuse
+
+
+def frozen_props(props: Mapping[str, Value]) -> FrozenProps:
+    """The property map as one that nobody can change."""
+    if isinstance(props, FrozenProps):
+        return props
+
+    return FrozenProps(
+        (name, clean(props[name]))
+        for name in sorted(props)
     )
 
 

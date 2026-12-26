@@ -20,6 +20,7 @@ gives 1 for a difference, a guard of `gse load` gives 3, and so does
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import signal
 import sys
@@ -775,8 +776,11 @@ def _error_text(exc: Exception, args: argparse.Namespace) -> str:
 def main(argv: list[str] | None = None) -> int:
     _print_any_character()
     args = _parser().parse_args(argv)
+    collects = gc.isenabled()
 
     try:
+        gc.disable()  # A search for cycles goes through the whole graph each time, and finds none.
+
         return args.run(args)
     except KeyboardInterrupt:
         _say("error: interrupted", error=True)
@@ -790,6 +794,9 @@ def main(argv: list[str] | None = None) -> int:
             return INTERRUPTED
 
         return REFUSED if isinstance(exc, LoadRefused) else FAILED
+    finally:
+        if collects:
+            gc.enable()
 
 
 if __name__ == "__main__":  # pragma: no cover
