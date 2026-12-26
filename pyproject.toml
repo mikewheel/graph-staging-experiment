@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The Neo4j driver, which `gse apply` and the database tests need.
+# The Neo4j driver, which the commands that use a database and their tests need.
 # `gse plan` runs without it.
 apply = ["neo4j>=5.28"]
 # The test runner. The database tests need `apply` as well.

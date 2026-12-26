@@ -1,105 +1,84 @@
 """graphstage compiles the git history of a repository of data files into
 plans that keep a graph database in step with it.
 
-Each YAML or JSON file is a node. Manifests, Python classes committed under
-`manifests/`, give the files their labels, keys and edges. The change between
-two commits compiles to a list of ops, and a plan applies them to Neo4j in
-one transaction.
+Python classes committed under `manifests/` say which YAML and JSON files are
+nodes, and which fields give their keys, properties and relationships. A
+`Compiler` compiles a commit to its graph, and two commits to a plan: the list
+of changes that leads from the graph of one to the graph of the other. For
+every two commits that compile without an error::
 
-`compile_delta` is checked against `materialize`, which builds the graph of a
-commit from nothing. For every pair of commits whose changeset holds no
-error::
+    old, new = compiler.compile(a), compiler.compile(b)
+    apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 
-    apply_changeset(prev, compile_delta(prev, repo, old, new, delta)) == materialize(repo, new)
+`graphstage.load` brings a database to a commit and compares it with one, and
+`graphstage.db` applies a plan. They are imported by name, because they need
+the Neo4j driver of `pip install "graphstage[apply]"`.
 """
 
 from __future__ import annotations
 
-from .compile import apply_changeset, compile_delta, diff_snapshots, materialize
-from .emit import Statement, emit, emit_op
+from .compiler import Compiled, Compiler, Source
 from .errors import (
     ApplyError,
     ApplyInterrupted,
-    CompileFailed,
-    DataFileError,
-    EmitError,
+    DocumentError,
+    ForeignRelationships,
     GraphStageError,
     LedgerError,
-    ManifestLoadError,
-    MissingIdentityFieldError,
+    LoadRefused,
     MissingObjectError,
+    OpError,
     PlanFormatError,
     PlanUnappliable,
+    RulesDiffer,
+    RulesError,
     StalePlanError,
-    StateMismatchError,
     UnknownRefError,
 )
-from .gitio import GitDelta, TreeView, git_delta, resolve_commit
-from .loader import LoadedManifest, load_manifests
 from .manifest import (
-    DEFAULT_IDENTITY,
     EdgeRule,
     FieldIdentity,
-    FileContext,
-    IdentityStrategy,
+    File,
+    Folder,
+    GraphRules,
+    Ignored,
+    Label,
     NodeManifest,
+    ParentEdge,
+    Part,
     PathIdentity,
-    canon,
+    any_of,
 )
-from .model import Edge, Key, NodeRecord, Scalar, Snapshot, Value, same_scalar
+from .model import NodeRecord, Snapshot
+from .node import Node
 from .ops import (
     AddLabel,
-    AnnotationOp,
-    Changeset,
     CompileError,
     CompileWarning,
     CreateEdge,
     CreateNode,
     DeleteEdge,
     DeleteNode,
-    Op,
     PendingEdge,
     RemoveLabel,
+    SetEdgeProps,
     SetProps,
-    StateOp,
-    compile_errors,
-    compile_warnings,
-    op_from_dict,
-    op_to_dict,
-    pending_edges,
-    state_ops,
+    apply_ops,
+    diff,
 )
-from .order import order_state_ops, phase_of
-from .plan import (
-    Plan,
-    build_init_plan,
-    build_plan,
-    describe_annotation,
-    describe_op,
-    plan_from_json,
-    plan_to_json,
-    render_cold_start,
-    render_plan,
-)
+from .plan import Plan, Side, read_plan, render_plan, write_plan
+from .reader import read_document
 
-__version__ = "0.2.2"
+__version__ = "0.3.0"
 
 __all__ = [
-    "AddLabel", "AnnotationOp", "ApplyError", "ApplyInterrupted", "Changeset",
-    "CompileError", "CompileFailed", "CompileWarning", "CreateEdge", "CreateNode",
-    "DEFAULT_IDENTITY", "DataFileError", "DeleteEdge", "DeleteNode", "Edge",
-    "EdgeRule", "EmitError", "FieldIdentity", "FileContext", "GitDelta",
-    "GraphStageError", "IdentityStrategy", "Key", "LedgerError",
-    "LoadedManifest", "ManifestLoadError", "MissingIdentityFieldError",
-    "MissingObjectError", "NodeManifest", "NodeRecord", "Op", "PathIdentity",
-    "PendingEdge", "Plan", "PlanFormatError", "PlanUnappliable", "RemoveLabel",
-    "Scalar", "SetProps", "Snapshot", "StalePlanError", "StateMismatchError",
-    "StateOp", "Statement", "TreeView", "UnknownRefError", "Value",
-    "apply_changeset", "build_init_plan", "build_plan", "canon",
-    "compile_delta", "compile_errors", "compile_warnings",
-    "describe_annotation", "describe_op", "diff_snapshots", "emit", "emit_op",
-    "git_delta", "load_manifests", "materialize", "op_from_dict", "op_to_dict",
-    "order_state_ops", "pending_edges", "phase_of", "plan_from_json",
-    "plan_to_json", "render_cold_start", "render_plan", "resolve_commit",
-    "same_scalar", "state_ops",
+    "AddLabel", "ApplyError", "ApplyInterrupted", "CompileError", "CompileWarning", "Compiled",
+    "Compiler", "CreateEdge", "CreateNode", "DeleteEdge", "DeleteNode", "DocumentError",
+    "EdgeRule", "FieldIdentity", "File", "Folder", "ForeignRelationships", "GraphRules",
+    "GraphStageError", "Ignored", "Label", "LedgerError", "LoadRefused", "MissingObjectError",
+    "Node", "NodeManifest", "NodeRecord", "OpError", "ParentEdge", "Part", "PathIdentity",
+    "PendingEdge", "Plan", "PlanFormatError", "PlanUnappliable", "RemoveLabel", "RulesDiffer",
+    "RulesError", "SetEdgeProps", "SetProps", "Side", "Snapshot", "Source", "StalePlanError",
+    "UnknownRefError", "any_of", "apply_ops", "diff", "read_document", "read_plan", "render_plan",
+    "write_plan",
 ]
