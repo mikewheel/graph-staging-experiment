@@ -828,6 +828,55 @@ class Notes(NodeManifest):
     ]
 
 
+# --- a record of several kinds ------------------------------------------------
+
+BY_FOLDER = """
+class Record(NodeManifest, abstract=True):
+    identity = FieldIdentity("id")
+
+    def matches(self, ctx):
+        return self.folder in ctx.path.split("/")
+
+
+class Refuges(Record):
+    label = "Refuge"
+    folder = "refuges"
+"""
+IN_A_REFUGE = {
+    "refuges/quillbrook.yaml": "id: refuge-quillbrook\n",
+    "refuges/quillbrook/tracks/heron-walk.yaml": "id: track-heron-walk\n",
+    "refuges/quillbrook/tracks/otter-loop.yaml": "id: track-otter-loop\n",
+}
+
+
+def test_records_that_two_kinds_take_are_one_warning(tmp_path):
+    tracks = 'class Tracks(Record):\n    label = "Track"\n    folder = "tracks"\n'
+    found = compiled(tmp_path, {"manifests/reserves.py": BY_FOLDER + tracks, **IN_A_REFUGE})
+
+    assert found.graph.nodes["track-heron-walk"].labels == {"Refuge", "Track"}
+    assert listed(found.warnings) == [
+        "SEVERAL_KINDS refuges/quillbrook/tracks/heron-walk.yaml: Refuges and Tracks each take this record, so its "
+        "node has the labels of all of them; narrow a `matches`, or set identity = None on a manifest that only "
+        "adds a label",
+    ]
+    assert found.warnings[0].count == 2
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        'class Walks(NodeManifest):\n    label = "Walk"\n\n    def matches(self, ctx):\n        return True\n',
+        'class Marshes(Refuges):\n    label = "Marsh"\n',
+    ],
+    ids=["a label without an identity", "a kind that extends the other"],
+)
+def test_a_second_label_that_is_meant_gives_no_warning(tmp_path, more):
+    found = compiled(tmp_path, {"manifests/reserves.py": BY_FOLDER + more, **IN_A_REFUGE})
+
+    assert found.graph.nodes["track-heron-walk"].labels > {"Refuge"}
+    assert not found.warnings
+
+
 # --- rules that applied to nothing --------------------------------------------
 
 

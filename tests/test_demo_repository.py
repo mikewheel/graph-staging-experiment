@@ -188,6 +188,7 @@ def test_two_manifests_that_give_one_key_make_one_node(plan_is):
     plan_is(
         "B3-AGREE",
         CreateNode("grace", {"Person", "Speaker"}, {"badge": "S-114", "id": "grace", "name": "Grace Unruh"}),
+        warnings=[("SEVERAL_KINDS", "people/grace.yaml")],
     )
 
 

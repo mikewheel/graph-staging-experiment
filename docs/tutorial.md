@@ -559,7 +559,7 @@ $ echo $?
 | F8 | The corrected file name brings the second project |
 | G1 | A new manifest gives two people the label `Contractor` |
 | `b3-conflict` | Two manifests that give one file different keys: `IDENTITY_CONFLICT` |
-| `b3-agree` | Two manifests that agree on the key: one node with both labels |
+| `b3-agree` | Two manifests that agree on the key: one node with both labels, and a `SEVERAL_KINDS` warning |
 | `b4-duplicate-key` | Two files with one key: `DUPLICATE_KEY` |
 
 ## Next

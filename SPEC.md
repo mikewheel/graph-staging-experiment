@@ -183,7 +183,7 @@ A commit with data files or manifests has exactly one class that extends `GraphR
 | `ignore_fields` | Fields to leave out: `"notes"`, `"address.floor"`, or `"sources[].url"` for the field of each entry | `()` |
 | `project(self, ctx, node)` | What the record gives its node | Each field becomes a property |
 
-- A record that several manifests take is one node with the labels of all of them. The rules of each apply.
+- A record that several manifests take is one node with the labels of all of them. The rules of each apply. When more than one of them has an `identity`, the plan has a `SEVERAL_KINDS` warning, unless one extends the other.
 - A manifest that adds a label to the records of another one takes their layout: `layout = Refuges.layout`. With `File()`, the default, it is asked about data files and no folder.
 - A base class that is no kind of its own is declared with `class Record(NodeManifest, abstract=True)` and has no label.
 - A misspelled attribute, such as `edge`, is an error, and so is an argument of a rule among the attributes, such as `on_missing`.
@@ -829,6 +829,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and its files did not change | Keep the key, or `gse clear` and `gse load` |
 | `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
+| `SEVERAL_KINDS` | Warning | Several manifests with an `identity` take one record, as when `refuges/quillbrook/tracks/heron-walk.yaml` is a refuge and a track | Narrow a `matches`, or set `identity = None` on the manifest that only adds a label |
 | `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, the `layout` or `matches`, or list it in `ignore_paths` |
 | `UNLISTED_LABEL` | Error | `node.label` gives a label that no manifest declares and `node_labels` leaves out | Correct or list it |
 | `UNLISTED_TYPE` | Error | A type from the data is not in `relationship_types` | Correct or list it |
