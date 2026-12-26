@@ -16,5 +16,6 @@
     ["relationship property", "role", 2],
     ["relationship property", "since", 2]
   ],
-  "unused": []
+  "unused": [],
+  "strays": []
 }

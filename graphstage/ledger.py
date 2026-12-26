@@ -80,7 +80,19 @@ _MARK = {
     "id": "loading_id",
     "step": "loading_step",
 }
-_NAMES = ("applied_ref", "rules", "compile_version", "release", "loads", *_MARK.values())
+_TYPES = {
+    "applied_ref": str,
+    "rules": str,
+    "compile_version": int,
+    "release": str,
+    "loads": int,
+    "loading_from": str,
+    "loading_to": str,
+    "loading_plan": str,
+    "loading_id": str,
+    "loading_step": int,
+}
+_MOST_LOADS = 2**62  # which leaves room to count on
 
 
 @dataclass(frozen=True)
@@ -150,7 +162,7 @@ def _props(stored: Mapping[str, object]) -> dict[str, object]:
     can hold it."""
     read = {
         name: value_from_driver(stored[name])
-        for name in _NAMES
+        for name in _TYPES
         if name in stored
     }
 
@@ -171,8 +183,9 @@ def _problem(
 ) -> str | None:
     """What is wrong with a ledger that somebody edited, or that an earlier
     release wrote, as the rest of a sentence about it."""
-    if type(props.get("loads", 0)) is not int:
-        return f"has {shown(props['loads'])} for the number of loads"
+    for name, value in props.items():
+        if type(value) is not _TYPES[name] or name == "loads" and not 0 <= value <= _MOST_LOADS:
+            return f"has {shown(value)} in the property {name}"
 
     if mark is not None:
         commits = [mark.target] if mark.source is None else [mark.source, mark.target]

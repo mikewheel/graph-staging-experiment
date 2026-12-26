@@ -187,6 +187,23 @@ def test_a_refusal_names_five_and_counts_the_rest(db):
     assert (len(refusal.relationships), refusal.more) == (100, True)
 
 
+@pytest.mark.parametrize("number", [50, 100, 101])
+def test_a_relationship_between_two_deleted_nodes_counts_once_in_a_refusal(
+    db,
+    number,
+):
+    apply_plan(db, first_plan(tracks(1, 2)))
+    run(
+        db,
+        "MATCH (a:_Staged {_key: 'track-00001'}), (b:_Staged {_key: 'track-00002'}) "
+        "UNWIND range(1, $number) AS i CREATE (a)-[:NEAR]->(b)",
+        number=number,
+    )
+    refusal = refused(db, plan_between(("first", tracks(1, 2)), ("second", Snapshot())))
+
+    assert (len(refusal.relationships), refusal.more) == (min(number, 100), number > 100)
+
+
 def test_a_marked_relationship_that_the_plan_does_not_know_is_in_the_way_as_well(
     db,
 ):

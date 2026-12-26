@@ -18,7 +18,7 @@ NAMED = 5  # of them in its message
 class ForeignRelationship:
     """A relationship on the staged node `key`. `other` is the key of the node
     at its other end when that is staged, and the element id of any other
-    node."""
+    node. A staged node without a key has its element id in place of one."""
 
     key: str
     type: str
@@ -94,13 +94,15 @@ def _refuse(
     *,
     marked_too: bool,
 ) -> None:
-    rows = _rows(tx, f"{look}\nLIMIT {LISTED + 1}", keys, marked_too=marked_too)
-    found = _each_once(rows)[:LISTED]
+    # A relationship between two of the nodes has a row for each of them.
+    rows = _rows(tx, f"{look}\nLIMIT {2 * LISTED + 1}", keys, marked_too=marked_too)
+    found = _each_once(rows)
 
     if not found:
         return
 
-    more = len(rows) > LISTED
+    more = len(found) > LISTED
+    found = found[:LISTED]
     named = ", ".join(map(str, found[:NAMED]))
 
     if len(found) > NAMED:

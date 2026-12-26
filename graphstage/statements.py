@@ -4,8 +4,8 @@ One text serves every op of a kind with the same labels, the same label or the
 same relationship type. It takes a list of rows, one for each op, and returns
 under the name `rows` how many of them it matched. Keys, property names and
 values travel in the rows. Labels and relationship types have no parameter form
-in Cypher, so they are written into the text, behind a check that refuses one
-that could end its own quoting.
+in Cypher, so they are written into the text, with every character escaped that
+could end their quoting.
 
 A node is found by its label `_Staged` and its key in `_key`. Every
 relationship that graphstage writes has the property `_staged`, and every
@@ -35,7 +35,7 @@ from .ops import (
     StateOp,
 )
 from .order import in_order, phase_of
-from .text import is_quotable, shown
+from .text import is_name, shown
 
 """
 The hint makes the planner seek each node in the index of `_key`. Its own choice
@@ -71,8 +71,8 @@ def batches(
 ) -> Iterator[Batch]:
     """The statements for the ops of a plan, in the order in which they run,
     with at most `rows` rows each. The rows of a text stand in the order of
-    their keys. Raises OpError for a label or a type that cannot be written
-    into a statement, and ValueError for `rows` below 1."""
+    their keys. Raises OpError for a label or a type that the database does not
+    take, and ValueError for `rows` below 1."""
     for _, phase in groupby(in_order(ops), key=phase_of):
         by_text: dict[str, list[StateOp]] = {}
 
@@ -123,16 +123,20 @@ def _relationship(op: CreateEdge | SetEdgeProps | DeleteEdge) -> str:
 
 def _written(name: str, kind: str) -> str:
     """A label or a relationship type as it stands in a statement: as it is
-    when it is a plain name, and between backticks otherwise."""
+    when it is a plain name, and between backticks otherwise. A backtick in it
+    is doubled. Neo4j replaces `\\uXXXX` in the text of a query before it parses
+    it, so a backslash is written in that form."""
     name = str.__str__(name)  # A member of a string enum prints as something else.
 
     if is_plain_name(name):
         return name
 
-    if not is_quotable(name):
-        raise OpError(f"cannot write the {kind} {shown(name)} into a Cypher statement")
+    if not is_name(name):
+        raise OpError(f"the {kind} {shown(name)} is no name that the database takes")
 
-    return f"`{name}`"
+    escaped = name.replace("\\", "\\u005C").replace("`", "``")
+
+    return f"`{escaped}`"
 
 
 def _row(op: StateOp) -> dict:

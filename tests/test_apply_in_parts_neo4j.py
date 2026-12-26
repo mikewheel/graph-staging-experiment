@@ -514,6 +514,7 @@ def plan_from_graph(driver, name: str, graph: Snapshot) -> Plan:
         foreign_relationships="fail",
         ops=diff(staged.graph, graph),
         ledger=staged.ledger.props,
+        strays=staged.strays,
     )
 
 

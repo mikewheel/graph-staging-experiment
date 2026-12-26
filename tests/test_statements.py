@@ -176,21 +176,33 @@ def test_a_property_name_stays_out_of_the_text():
 
 
 @pytest.mark.parametrize(
+    "op, written",
+    [
+        (CreateNode("k", {"back`tick"}, {}), "\nSET n:`back``tick`\n"),
+        (RemoveLabel("k", "X\\u0060 DETACH DELETE n //"), "\nREMOVE n:`X\\u005Cu0060 DETACH DELETE n //`\n"),
+        (DeleteEdge("a", "back\\slash", "b"), "-[r:`back\\u005Cslash` {_staged: true}]->"),
+    ],
+)
+def test_what_could_end_the_quoting_of_a_name_is_escaped(op, written):
+    """Another program can give a staged node such a label, and a plan from the
+    graph removes it."""
+    (batch,) = batches([op])
+
+    assert written in batch.text
+
+
+@pytest.mark.parametrize(
     "op, name",
     [
         (CreateEdge("a", "", "b"), "relationship type ''"),
-        (AddLabel("k", "back`tick"), "label 'back`tick'"),
-        (CreateNode("k", {"back`tick"}, {}), "label 'back`tick'"),
-        (RemoveLabel("k", "X\\u0060 DETACH DELETE n //"), r"label 'X\\u0060 DETACH DELETE n //'"),
-        (SetEdgeProps("a", "back\\slash", "b", {"a": 1}), r"relationship type 'back\\slash'"),
-        (DeleteEdge("a", "back\\slash", "b"), r"relationship type 'back\\slash'"),
+        (AddLabel("k", "a\x00b"), r"label 'a\x00b'"),
     ],
 )
-def test_a_name_that_could_end_its_own_quoting_is_refused(op, name):
+def test_a_name_that_the_database_does_not_take_is_refused(op, name):
     with pytest.raises(OpError) as refused:
         list(batches([op]))
 
-    assert str(refused.value) == f"cannot write the {name} into a Cypher statement"
+    assert str(refused.value) == f"the {name} is no name that the database takes"
 
 
 class Kind(str, enum.Enum):

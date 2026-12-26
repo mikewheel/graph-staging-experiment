@@ -11,12 +11,14 @@ import os
 import random
 import time
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 import graphstage.load as loading
+from graphstage import transactions
 from graphstage.compiler import Compiler
 from graphstage.db import StagedGraph, apply_plan, clear_graph, read_graph, read_ledger
 from graphstage.errors import (
@@ -29,9 +31,9 @@ from graphstage.errors import (
     StalePlanError,
     UnknownRefError,
 )
-from graphstage.load import check_graph, load, plan_from_graph
+from graphstage.load import Loaded, check_graph, load, plan_from_graph
 from graphstage.model import NodeRecord, Snapshot
-from graphstage.plan import read_plan, write_plan
+from graphstage.plan import Plan, read_plan, write_plan
 from tests.support.commits import Files, Moment, commit_all, history_of, with_imports, without
 from tests.support.database import call_before, contents, contents_of, ledger_props, run
 from tests.support.repos import with_graph_rules
@@ -111,13 +113,24 @@ def assert_at(db, compiler: Compiler, commit: str) -> None:
     assert read_graph(db) == StagedGraph(ledger, graph, ())
 
 
-def starts(plans) -> list[str | None]:
-    """Where each plan of a load starts from: a commit, None for a plan from
-    nothing, and "graph" for one from the graph."""
-    return [
-        "graph" if plan.ledger is not None else plan.source and plan.source.commit
-        for plan, _ in plans
-    ]
+def start_of(plan: Plan) -> str | None:
+    """Where a plan starts from: a commit, None for a plan from nothing, and
+    "graph" for one from the graph."""
+    return "graph" if plan.ledger is not None else plan.source and plan.source.commit
+
+
+class Heard(list):
+    """Keeps what `load` says before it applies a plan: the plan, the reason,
+    and what the plan takes from the database."""
+
+    def __call__(self, plan: Plan, why: str, lost: Sequence[str]) -> None:
+        self.append((plan, why, lost))
+
+    def reasons(self) -> list[str]:
+        return [
+            why
+            for _, why, _ in self
+        ]
 
 
 class Stop:
@@ -168,10 +181,10 @@ def test_a_first_load_is_a_plan_from_nothing_and_the_next_one_the_step(
     second = load(db, compiler, two[:12])
     assert_at(db, compiler, two)
 
-    assert (first.commit, starts(first.plans)) == (one, [None])
-    assert (second.commit, starts(second.plans)) == (two, [one])
-    assert second.plans[0][0].created == ("refuge-otterbank",)
-    assert second.plans[0][1].loads == 2
+    assert (first.commit, start_of(first.plan)) == (one, None)
+    assert (second.commit, start_of(second.plan)) == (two, one)
+    assert second.plan.created == ("refuge-otterbank",)
+    assert second.applied.loads == 2
 
 
 def test_a_load_to_the_commit_that_the_graph_is_at_writes_nothing(
@@ -182,7 +195,7 @@ def test_a_load_to_the_commit_that_the_graph_is_at_writes_nothing(
     load(db, compiler, one)
     before = ledger_props(db)
 
-    assert load(db, compiler, one).plans == ()
+    assert load(db, compiler, one) == Loaded(one)
     assert ledger_props(db) == before
 
 
@@ -190,7 +203,7 @@ def test_a_commit_that_changes_no_node_moves_the_ledger(db, tmp_path):
     compiler, (one, two) = repository(tmp_path, ONE, ONE | {"README.md": "Refuges."})
     load(db, compiler, one)
 
-    assert starts(load(db, compiler, two).plans) == [one]
+    assert start_of(load(db, compiler, two).plan) == one
     assert_at(db, compiler, two)
 
 
@@ -198,12 +211,12 @@ def test_a_change_of_the_rules_between_two_commits_is_a_step(db, tmp_path):
     compiler, (one, two) = repository(tmp_path, ONE, ONE | OTHER_RULES)
     load(db, compiler, one)
 
-    assert starts(load(db, compiler, two).plans) == [one]
+    assert start_of(load(db, compiler, two).plan) == one
     assert_at(db, compiler, two)
 
 
 @pytest.mark.parametrize("change", [{"rules": "those of another Python"}, {"compile_version": 0}])
-def test_a_graph_of_other_rules_is_first_brought_to_what_its_commit_gives_now(
+def test_a_graph_of_other_rules_is_planned_from_as_it_is(
     db,
     tmp_path,
     change,
@@ -214,19 +227,16 @@ def test_a_graph_of_other_rules_is_first_brought_to_what_its_commit_gives_now(
     load(db, compiler, one)
     run(db, "MATCH (m:_StagingMeta) SET m += $change", change=change)
     run(db, "MATCH (n:_Staged {_key: 'refuge-quillbrook'}) SET n.name = 'As other rules gave it'")
-    planned = []
+    heard = Heard()
 
-    loaded = load(db, compiler, two, planned=lambda plan, why: planned.append((plan, why)))
+    loaded = load(db, compiler, two, planned=heard)
 
-    assert starts(loaded.plans) == ["graph", one]
-    assert [
-        plan.target.commit
-        for plan, _ in loaded.plans
-    ] == [one, two]
-    assert planned == [
-        (loaded.plans[0][0], f"the rules or the compiler changed since {one[:7]} was loaded"),
-        (loaded.plans[1][0], ""),
-    ]
+    assert (start_of(loaded.plan), loaded.plan.target.commit) == ("graph", two)
+    assert heard == [(
+        loaded.plan,
+        f"the rules or the compiler changed since {one[:7]} was loaded",
+        ('(refuge-quillbrook) name: "As other rules gave it" in the database, "Quillbrook" in the commit',),
+    )]
     assert_at(db, compiler, two)
 
 
@@ -238,12 +248,12 @@ def test_a_commit_that_does_not_compile_any_more_is_left_by_a_plan_from_the_grap
     compiler, (one, two, three) = repository(tmp_path, ONE, broken, TWO)
     load(db, compiler, one)
     run(db, "MATCH (m:_StagingMeta) SET m.applied_ref = $at", at=two)
-    reasons = []
+    heard = Heard()
 
-    loaded = load(db, compiler, three, planned=lambda plan, why: reasons.append(why))
+    loaded = load(db, compiler, three, planned=heard)
 
-    assert starts(loaded.plans) == ["graph"]
-    assert reasons == [f"its commit {two[:7]} is not in this repository or has errors"]
+    assert start_of(loaded.plan) == "graph"
+    assert heard.reasons() == [f"its commit {two[:7]} is not in this repository or has errors"]
     assert_at(db, compiler, three)
 
 
@@ -368,13 +378,12 @@ def test_a_given_number_of_deletes_is_the_limit_for_a_small_graph_too(
     load(db, compiler, two, max_deletes=2)
 
 
-def test_the_nodes_that_the_graph_loses_count_once_over_both_plans(
+def test_the_nodes_that_the_graph_loses_are_counted_in_the_graph(
     db,
     tmp_path,
 ):
     """The graph holds a node that other rules gave, and the target drops two.
-    Somebody deleted one of these before, so the first plan creates it and the
-    second one deletes it."""
+    Somebody deleted one of these before."""
     compiler, (one, two) = repository(tmp_path, refuges(1, 2, 3, 4), refuges(1, 2))
     load(db, compiler, one)
     run(db, "MATCH (m:_StagingMeta) SET m.rules = 'other rules'")
@@ -452,7 +461,7 @@ def test_a_graph_at_a_commit_that_the_clone_lacks_is_replaced_with_permission(
         f"the graph may be replaced, pass `--allow-rewind` to load {one[:7]} all the same"
     )
     assert refused.guard == "allow_rewind"
-    assert starts(load(db, compiler, one, allow_rewind=True).plans) == ["graph"]
+    assert start_of(load(db, compiler, one, allow_rewind=True).plan) == "graph"
     assert_at(db, compiler, one)
 
 
@@ -480,39 +489,125 @@ def test_a_shallow_clone_is_told_how_to_get_the_rest_of_the_history(
         check_graph(db, compiler)
 
 
+def test_a_refused_load_of_a_graph_of_other_rules_has_changed_nothing(
+    db,
+    tmp_path,
+):
+    compiler, (one, two) = repository(tmp_path, TWO, ONE)
+    load(db, compiler, one)
+    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) SET n.name = 'Otter' CREATE (:Person)-[:VISITED]->(n)")
+    run(db, "MATCH (m:_StagingMeta) SET m.rules = 'other'")
+    before = contents(db), ledger_props(db)
+
+    with pytest.raises(ForeignRelationships, match="the graph and the ledger are unchanged"):
+        load(db, compiler, two)
+
+    assert (contents(db), ledger_props(db)) == before
+
+
 # --- a load that did not end --------------------------------------------------
 
 
 def test_a_load_that_did_not_end_is_finished_by_the_next_one(db, tmp_path):
     compiler, (one, two) = repository(tmp_path, ONE, ONE | OTHER_RULES | THREE)
-    reasons = []
+    heard = Heard()
 
     for commit in (one, two):
         kill(db, compiler, commit)
-        loaded = load(db, compiler, commit, takeover_wait=0, planned=lambda plan, why: reasons.append(why))
+        loaded = load(db, compiler, commit, takeover_wait=0, planned=heard)
 
-        assert starts(loaded.plans) == ["graph"]
+        assert start_of(loaded.plan) == "graph"
         assert_at(db, compiler, commit)
 
-    assert reasons == [
+    assert heard.reasons() == [
         f"a first load of {one[:7]} did not end",
         f"a load from {one[:7]} to {two[:7]} did not end",
     ]
 
 
-def test_a_load_that_did_not_end_is_finished_before_the_graph_moves_on(
+def test_a_load_past_one_that_did_not_end_goes_straight_to_its_own_commit(
     db,
     tmp_path,
 ):
-    """The step from its commit has the checks that a plan from the graph
-    lacks."""
-    compiler, (one, two, three) = repository(tmp_path, ONE, TWO, THREE)
+    """The second commit has a name that another program's constraint refuses,
+    and the third one corrects it."""
+    taken = TWO | {"refuges/fernhollow.yaml": "id: refuge-fernhollow\nname: Quillbrook\n"}
+    compiler, (one, two, three) = repository(tmp_path, ONE, taken, THREE)
     load(db, compiler, one)
-    kill(db, compiler, two)
+    run(db, "CREATE CONSTRAINT refuge_name IF NOT EXISTS FOR (n:Refuge) REQUIRE n.name IS UNIQUE")
+
+    try:
+        with pytest.raises(ApplyError, match="already exists"):
+            load(db, compiler, two, transaction_rows=1)
+
+        assert read_ledger(db).loading.target == two
+
+        loaded = load(db, compiler, three)
+    finally:
+        run(db, "DROP CONSTRAINT refuge_name IF EXISTS")
+
+    assert (start_of(loaded.plan), loaded.plan.target.commit) == ("graph", three)
+    assert_at(db, compiler, three)
+
+
+def test_a_node_that_only_the_load_that_did_not_end_deletes_stays(
+    db,
+    tmp_path,
+):
+    """With it stay the relationships of other programs."""
+    compiler, (one, two, three) = repository(tmp_path, TWO, ONE | OTHER_RULES, TWO | OTHER_RULES)
+    load(db, compiler, one)
+    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) CREATE (:Person)-[:VISITED]->(n)")
+    kill(db, compiler, two, foreign="detach")
 
     loaded = load(db, compiler, three, takeover_wait=0)
 
-    assert starts(loaded.plans) == ["graph", two]
+    assert loaded.plan.deleted == ()
+    assert len(run(db, "MATCH (:Person)-[r:VISITED]->(:_Staged) RETURN r")) == 1
+    assert_at(db, compiler, three)
+
+
+def test_a_load_past_one_that_did_not_end_has_the_checks_of_the_step(
+    db,
+    tmp_path,
+):
+    """A plan from the graph has no sources to compare, so it cannot tell that
+    an agency goes while a refuge refers to it."""
+    late = RESERVES.replace('props_from=("role",)', 'on_missing="defer", props_from=("role",)')
+    waiting = ONE | {"manifests/reserves.py": late}
+    compiler, (one, two, three, four) = repository(
+        tmp_path,
+        waiting,
+        waiting | THREE | {"manifests/reserves.py": late},
+        without(waiting, "agencies/"),
+        waiting | {"agencies/tamberly.yaml": "id: agency-tamberly\n", "refuges/quillbrook.yaml": "id: refuge-q\n"},
+    )
+    load(db, compiler, one)
+    kill(db, compiler, two)
+
+    with pytest.raises(PlanUnappliable, match="BLOCKED_DELETE"):
+        load(db, compiler, three, takeover_wait=0)
+
+    loaded = load(db, compiler, four, takeover_wait=0)
+
+    assert {
+        warning.code
+        for warning in loaded.plan.warnings
+    } == {"REIDENTIFICATION"}
+
+
+def test_the_deletes_of_a_load_that_did_not_end_are_agreed_to_and_others_are_not(
+    db,
+    tmp_path,
+):
+    compiler, (one, two, three) = repository(tmp_path, refuges(*range(6)), refuges(4, 5, 6), refuges(5, 6))
+    load(db, compiler, one)
+    kill(db, compiler, two)
+
+    assert refusal(db, compiler, three, takeover_wait=0, max_deletes=0).compared == {"deletes": 1, "nodes": 3}
+
+    load(db, compiler, three, takeover_wait=0, max_deletes=1)
+
     assert_at(db, compiler, three)
 
 
@@ -538,7 +633,7 @@ def test_a_load_that_was_stopped_is_finished_without_a_wait(db, tmp_path):
 
     loaded = load(db, compiler, two, takeover_wait=3600)
 
-    assert starts(loaded.plans) == ["graph"]
+    assert start_of(loaded.plan) == "graph"
     assert_at(db, compiler, two)
 
 
@@ -575,12 +670,12 @@ def test_a_load_that_is_interrupted_while_it_compiles_writes_nothing(
     tmp_path,
 ):
     compiler, (one,) = repository(tmp_path, ONE)
-    planned = []
+    heard = Heard()
 
     with pytest.raises(ApplyInterrupted):
-        load(db, compiler, one, stopped=lambda: True, planned=lambda plan, why: planned.append(plan))
+        load(db, compiler, one, stopped=lambda: True, planned=heard)
 
-    assert planned == [], "it ends before the next step"
+    assert heard == [], "it ends before the next step"
     assert ledger_props(db) is None
 
 
@@ -600,7 +695,7 @@ def test_a_load_starts_over_when_another_one_was_faster(
 
     loaded = load(db, compiler, three)
 
-    assert starts(loaded.plans) == [two]
+    assert start_of(loaded.plan) == two
     assert_at(db, compiler, three)
 
 
@@ -612,7 +707,7 @@ def test_a_first_load_starts_over_when_another_one_was_faster(
     compiler, (one,) = repository(tmp_path, ONE)
     call_before(monkeypatch, "SET m._lock", lambda: load(db, Compiler(compiler.repo), one))
 
-    assert load(db, compiler, one).plans == ()
+    assert load(db, compiler, one) == Loaded(one)
     assert_at(db, compiler, one)
 
 
@@ -638,13 +733,51 @@ def test_a_load_finds_out_what_became_of_a_commit_without_an_answer(
     monkeypatch.setattr(loading, "apply_plan", lose_the_answer)
 
     if is_stored:
-        assert load(db, compiler, two).commit == two
+        loaded = load(db, compiler, two)
+
+        assert (start_of(loaded.plan), loaded.applied) == (one, None)
         assert_at(db, compiler, two)
     else:
         with pytest.raises(IncompleteCommit):
             load(db, compiler, two)
 
         assert_at(db, compiler, one)
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_load_waits_for_no_process_when_the_answer_that_was_lost_was_its_own(
+    db,
+    tmp_path,
+    monkeypatch,
+    lost,
+):
+    """The load mark on the ledger is that of this call, and it ended."""
+    from neo4j.exceptions import IncompleteCommit
+
+    compiler, (one, two) = repository(tmp_path, ONE, TWO)
+    load(db, compiler, one)
+    commit, commits = transactions._commit, []
+
+    def lose_an_answer(tx) -> None:
+        commit(tx)
+        commits.append(tx)
+
+        if len(commits) == lost:
+            raise IncompleteCommit("the connection was lost during the commit")
+
+    monkeypatch.setattr(transactions, "_commit", lose_an_answer)
+    deadline = time.monotonic() + 20
+
+    load(
+        db,
+        compiler,
+        two,
+        transaction_rows=1,
+        takeover_wait=3600,
+        stopped=lambda: time.monotonic() > deadline,
+    )
+
+    assert_at(db, compiler, two)
 
 
 # --- what other programs and people do to the graph ---------------------------
@@ -676,13 +809,40 @@ def test_a_load_that_misses_what_it_changes_plans_from_the_graph(db, tmp_path):
     compiler, (one, two, three) = repository(tmp_path, ONE, TWO, THREE)
     load(db, compiler, two)
     run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) DETACH DELETE n")
-    planned = []
+    heard = Heard()
 
-    loaded = load(db, compiler, three, planned=lambda plan, why: planned.append(why))
+    loaded = load(db, compiler, three, planned=heard)
 
-    assert starts(loaded.plans) == ["graph"]
-    assert planned == ["", "it lacks what the plan changes"]
+    assert start_of(loaded.plan) == "graph"
+    assert heard.reasons() == ["", "it lacks what the plan changes"]
     assert_at(db, compiler, three)
+
+
+def test_a_plan_from_the_graph_comes_with_what_it_takes_from_the_database(
+    db,
+    tmp_path,
+):
+    """The values may be kept nowhere else."""
+    compiler, (one, two) = repository(tmp_path, TWO, THREE)
+    load(db, compiler, one)
+    damage_everything(db)
+    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) DETACH DELETE n")
+    heard = Heard()
+
+    load(db, compiler, two, planned=heard)
+    (_, _, before), (plan, _, (*lost, stray)) = heard
+
+    assert before == ()
+    assert lost == [
+        '(refuge-fernhollow) id: 7 in the database, "refuge-fernhollow" in the commit',
+        '(refuge-quillbrook) name: "Quill" in the database, "Quillbrook" in the commit',
+        "(refuge-quillbrook) visits: 3 in the database, nothing in the commit",
+        "(refuge-quillbrook) label Popular: in the database alone",
+        "(refuge-fernhollow)-[NEAR]->(refuge-quillbrook) miles: 2.0 in the database, nothing in the commit",
+        "(refuge-quillbrook)-[NEAR]->(refuge-fernhollow): in the database alone",
+        "(refuge-planted): in the database alone",
+    ]
+    assert stray == plan.strays[0][1]
 
 
 def test_the_plan_that_takes_the_place_of_a_step_has_its_deletes_counted(
@@ -718,7 +878,7 @@ def test_a_load_that_misses_what_it_changes_after_its_first_transaction(
 
     loaded = load(db, compiler, two, transaction_rows=1, max_deletes=0)
 
-    assert starts(loaded.plans) == ["graph"]
+    assert start_of(loaded.plan) == "graph"
     assert_at(db, compiler, two)
 
 
@@ -743,7 +903,7 @@ def test_a_load_that_misses_what_it_changes_because_the_graph_was_cleared(
 
     monkeypatch.setattr(loading, "apply_plan", apply_and_clear)
 
-    assert starts(load(db, compiler, three).plans) == [None]
+    assert start_of(load(db, compiler, three).plan) is None
     assert_at(db, compiler, three)
 
 
@@ -756,16 +916,16 @@ def test_a_refusal_of_the_database_is_no_reason_to_plan_from_the_graph(
     run(db, "CREATE CONSTRAINT refuge_name IF NOT EXISTS FOR (n:Refuge) REQUIRE n.name IS UNIQUE")
     run(db, "CREATE (:Refuge {name: 'Otterbank'})")
 
-    planned = []
+    heard = Heard()
 
     try:
         with pytest.raises(ApplyError, match="already exists") as refused:
-            load(db, compiler, two, planned=lambda plan, why: planned.append(why))
+            load(db, compiler, two, planned=heard)
     finally:
         run(db, "DROP CONSTRAINT refuge_name IF EXISTS")
 
     assert refused.value.code is not None
-    assert planned == [""]
+    assert heard.reasons() == [""]
     assert read_ledger(db).applied_ref == one
 
 
@@ -786,7 +946,7 @@ def test_relationships_of_other_programs_stop_a_delete_or_go_with_the_node(
 
     assert [
         each.type
-        for each in loaded.plans[0][1].detached
+        for each in loaded.applied.detached
     ] == ["VISITED"]
     assert_at(db, compiler, two)
 
@@ -818,18 +978,55 @@ def test_a_plan_from_the_graph_removes_every_difference(db, tmp_path):
 
 
 def test_a_plan_from_the_graph_replaces_a_node_whose_key_is_gone(db, tmp_path):
-    """Relationships of other programs on that node are theirs to delete."""
+    """Relationships of other programs on that node stop the plan or go with
+    it, as on any node that a plan deletes."""
     compiler, (one,) = repository(tmp_path, ONE)
     load(db, compiler, one)
     run(db, "MATCH (n:_Staged {_key: 'refuge-quillbrook'}) CREATE (:Person)-[:VISITED]->(n) REMOVE n._key")
     run(db, "MATCH (n:_Staged {_key: 'agency-tamberly-lands'}) SET n._key = 7")
+    plan = read_plan(write_plan(plan_from_graph(db, compiler.compile(one))))
+    before = contents(db), ledger_props(db)
+
+    with pytest.raises(ForeignRelationships, match=r"\(:Person .*\)-\[VISITED\]->\(.*the ledger are unchanged"):
+        apply_plan(db, plan, transaction_rows=1)
+
+    assert (contents(db), ledger_props(db)) == before
+
+    (visit,) = apply_plan(db, plan, foreign="detach", transaction_rows=1).detached
+
+    assert visit.type == "VISITED"
+    assert_at(db, compiler, one)
+
+
+def test_a_plan_from_the_graph_removes_what_it_found_and_no_more(db, tmp_path):
+    """A relationship that somebody doubles after the plan was made stays, and
+    so does a node that got its key back."""
+    compiler, (one,) = repository(tmp_path, ONE)
+    load(db, compiler, one)
+    run(db, "MATCH (n:_Staged {_key: 'refuge-fernhollow'}) REMOVE n._key")
     plan = plan_from_graph(db, compiler.compile(one))
+    run(db, "MATCH (n:_Staged {id: 'refuge-fernhollow'}) SET n._key = n.id, n.visits = 3")
+    run(db, "MATCH (a:_Staged)-[:MANAGED_BY]->(b) CREATE (a)-[:MANAGED_BY {_staged: true}]->(b)")
 
-    with pytest.raises(ApplyError, match="because it still has relationships"):
-        apply_plan(db, plan)
-
-    run(db, "MATCH ()-[r:VISITED]->() DELETE r")
     apply_plan(db, plan)
+    visits, copy = check_graph(db, compiler).differences
+
+    assert visits == "(refuge-fernhollow) visits: 3 in the database, nothing in the commit"
+    assert copy.startswith("(refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands) is there again, as the ")
+
+
+def test_a_plan_from_the_graph_removes_labels_and_types_of_any_name(
+    db,
+    tmp_path,
+):
+    compiler, (one,) = repository(tmp_path, ONE)
+    load(db, compiler, one)
+
+    for name in ("odd``label", "back\\u005Cslash", "\\u005Cu0060 DETACH DELETE n //"):
+        run(db, f"MATCH (a:_Staged {{_key: 'refuge-quillbrook'}}) SET a:`{name}`")
+        run(db, f"MATCH (a:_Staged), (b:_Staged) CREATE (a)-[:`{name}` {{_staged: true}}]->(b)")
+
+    apply_plan(db, read_plan(write_plan(plan_from_graph(db, compiler.compile(one)))))
 
     assert_at(db, compiler, one)
 
@@ -1048,7 +1245,6 @@ def test_a_database_follows_random_histories(db, tmp_path):
         "refused",
         "interrupted",
         "from the graph",
-        "two plans",
         "damaged",
         "repaired by the load",
         "detached",
@@ -1098,7 +1294,6 @@ class Follower:
             return
 
         self.seen["loads"] += 1
-        self.seen["two plans"] += len(loaded.plans) == 2
         self.at = commit
 
         if self.is_damaged:
@@ -1109,7 +1304,7 @@ class Follower:
     def call(self, commit: str, stop: Stop | None = None):
         """One call of `load`. Returns None for one that was refused or
         interrupted."""
-        planned = []
+        heard = Heard()
         loaded = None
 
         try:
@@ -1121,19 +1316,19 @@ class Follower:
                 transaction_rows=self.rng.choice([3, 10, 5000]),
                 takeover_wait=0,
                 stopped=stop,
-                planned=lambda plan, why: planned.append((plan, why)),
+                planned=heard,
                 progress=stop and stop.count,
             )
         except PlanUnappliable:
-            assert not planned, self.where
+            assert not heard, self.where
         except ApplyInterrupted:
             self.seen["interrupted"] += 1
 
-        self.note(planned, is_done=loaded is not None)
+        self.note(heard, is_done=loaded is not None)
 
         return loaded
 
-    def note(self, planned: list, is_done: bool) -> None:
+    def note(self, heard: list, is_done: bool) -> None:
         """Take over what the plans did to the other program. The last one of a
         call that was interrupted has deleted a part of its nodes."""
         there = {
@@ -1141,8 +1336,8 @@ class Follower:
             for row in run(self.db, "MATCH (n:_Staged) RETURN n._key AS key")
         }
 
-        for number, (plan, why) in enumerate(planned, start=1):
-            is_whole = is_done or number < len(planned)
+        for number, (plan, why, _) in enumerate(heard, start=1):
+            is_whole = is_done or number < len(heard)
             gone = {
                 key
                 for key in plan.deleted
@@ -1215,7 +1410,7 @@ class Follower:
     def repair(self) -> None:
         plan = plan_from_graph(self.db, self.compiler.compile(self.at))
         apply_plan(self.db, plan, foreign="detach")
-        self.note([(plan, "")], is_done=True)
+        self.note([(plan, "", ())], is_done=True)
         self.is_damaged = False
 
     # --- what the database has to hold ----------------------------------------

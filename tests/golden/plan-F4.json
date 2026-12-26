@@ -16,5 +16,6 @@
   "names": [
     ["relationship type", "HAS_MILESTONE", 2]
   ],
-  "unused": []
+  "unused": [],
+  "strays": []
 }

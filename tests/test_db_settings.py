@@ -53,6 +53,12 @@ def test_a_file_can_be_named(environment, tmp_path):
     assert resolve_settings(tmp_path / "reserves.env").uri == "bolt://reserves.example:7687"
 
 
+def test_a_named_file_that_is_not_there_is_an_error(environment, tmp_path):
+    """The settings would be those of the local database."""
+    with pytest.raises(FileNotFoundError, match="there is no such file with settings: .*reserve.env"):
+        resolve_settings(tmp_path / "reserve.env")
+
+
 @pytest.mark.parametrize(
     "written, uri",
     [
@@ -111,7 +117,7 @@ def test_the_settings_print_without_the_password(environment):
     assert "s3cret" not in repr(resolve_settings())
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "0.0.0.0"])
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"])
 def test_a_local_host_is_the_host_machine_inside_a_container(
     environment,
     host,
@@ -133,6 +139,20 @@ def test_a_driver_for_these_settings_connects_when_it_is_used(environment):
 
     with connect(resolve_settings()) as driver, pytest.raises(exceptions.ServiceUnavailable):
         driver.verify_connectivity()
+
+
+def test_the_log_of_the_driver_is_silent_in_a_program_without_logging():
+    """Python prints a warning to stderr when its logger has no handler."""
+    pytest.importorskip("neo4j")
+    code = (
+        "import logging\n"
+        "from graphstage.settings import Neo4jSettings, connect\n"
+        "connect(Neo4jSettings('bolt://127.0.0.1:1', 'neo4j', '', False)).close()\n"
+        "logging.getLogger('neo4j.notifications').warning('a label that is not in the database')\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+
+    assert (result.returncode, result.stderr) == (0, "")
 
 
 def test_the_module_loads_without_the_driver():

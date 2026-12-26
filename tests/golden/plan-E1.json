@@ -14,5 +14,6 @@
     {"op": "PendingEdge", "dst": "analytics", "gate": "", "missing": "dst", "places": [["people/alice.yaml", "team"]], "props": {}, "reason": "no_source", "src": "alicia", "type": "MEMBER_OF"}
   ],
   "names": [],
-  "unused": []
+  "unused": [],
+  "strays": []
 }

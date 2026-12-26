@@ -60,5 +60,6 @@
     ["relationship property", "share", 1],
     ["relationship property", "since", 2]
   ],
-  "unused": []
+  "unused": [],
+  "strays": []
 }

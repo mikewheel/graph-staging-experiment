@@ -6,6 +6,8 @@ and LOCAL_NEO4J_PASSWORD, or the lines of a `.env` file under these names.
 
 from __future__ import annotations
 
+import errno
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,9 +17,16 @@ from dotenv import load_dotenv
 
 BOLT_SCHEMES = ("neo4j", "neo4j+s", "neo4j+ssc", "bolt", "bolt+s", "bolt+ssc")
 DEFAULT_PORT = 7687
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
 DOCKER_HOST_ALIAS = "host.docker.internal"
 CONNECTION_TIMEOUT = 10  # seconds
+
+"""
+The driver logs a lost connection as well as raising it, and it logs the
+server's note about a label that the database does not have yet. In a program
+without logging, Python would print these records to stderr.
+"""
+_SILENT = logging.NullHandler()
 
 
 @dataclass(frozen=True)
@@ -44,7 +53,11 @@ def resolve_settings(
 
     Inside a container a local host is the container itself, so it is replaced
     with Docker's alias for the host machine. Raises ValueError for an address
-    that cannot be used."""
+    that cannot be used, and FileNotFoundError for an `env_file` that is not
+    there."""
+    if env_file is not None and not Path(env_file).is_file():
+        raise FileNotFoundError(errno.ENOENT, "there is no such file with settings", str(env_file))
+
     load_dotenv(env_file or Path.cwd() / ".env")
     scheme, host, port = _read_address(os.environ.get("LOCAL_NEO4J_URI", "neo4j://127.0.0.1:7687"))
     rewritten = in_container() and host in LOCAL_HOSTS
@@ -95,6 +108,8 @@ def connect(settings: Neo4jSettings):
     """A driver for the database, which the caller closes. The connection is
     made by the first statement."""
     import neo4j
+
+    logging.getLogger("neo4j").addHandler(_SILENT)
 
     return neo4j.GraphDatabase.driver(
         settings.uri,

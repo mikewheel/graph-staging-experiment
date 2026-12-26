@@ -20,6 +20,7 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from functools import cached_property
+from itertools import accumulate
 
 from . import ledger as ledgers
 from .constraints import create_constraints, require_key_constraint
@@ -209,8 +210,9 @@ class _LedgerMoved(Exception):
 
 class _Load:
     """One call of `apply_plan`. `parts` holds the batches of each transaction,
-    `stored` counts the transactions that went through, and `mark` is the load
-    mark on the ledger, as far as this call knows."""
+    `rows` how many rows there are up to the end of each, `stored` counts the
+    transactions that went through, and `mark` is the load mark on the ledger,
+    as far as this call knows."""
 
     def __init__(
         self,
@@ -229,6 +231,10 @@ class _Load:
         self.database = database
         self.detach = detach
         self.parts = parts
+        self.rows = list(accumulate(
+            sum(len(batch.rows) for batch in part)
+            for part in parts
+        ))
         self.takeover_wait = takeover_wait
         self.stopped = stopped
         self.progress = progress
@@ -264,23 +270,28 @@ class _Load:
         )
 
     def run(self) -> Applied:
+        """After an IncompleteCommit the mark of this call can be on the ledger,
+        whether an earlier transaction went through or not."""
+        from neo4j.exceptions import IncompleteCommit
+
         detached: list[ForeignRelationship] = []
 
-        while True:
-            found = self.prepare()
-
-            try:
-                detached += self.store(1)
-
-                break
-            except _LedgerMoved:
-                continue
-
         try:
+            while True:
+                found = self.prepare()
+
+                try:
+                    detached += self.store(1)
+
+                    break
+                except _LedgerMoved:
+                    continue
+
             for step in range(2, len(self.parts) + 1):
                 detached += self.store(step)
-        except (ApplyError, ApplyInterrupted):
-            self.give_back()
+        except (ApplyError, ApplyInterrupted, IncompleteCommit) as exc:
+            if self.stored or (isinstance(exc, IncompleteCommit) and len(self.parts) > 1):
+                self.give_back()
 
             raise
 
@@ -331,11 +342,7 @@ class _Load:
         self.mark = self.own_mark(step) if step < len(self.parts) else None
 
         if self.progress is not None:
-            rows = [
-                sum(len(batch.rows) for batch in part)
-                for part in self.parts
-            ]
-            self.progress(Progress(step, len(self.parts), sum(rows[:step]), sum(rows)))
+            self.progress(Progress(step, len(self.parts), self.rows[step - 1], self.rows[-1]))
 
         return detached
 
@@ -523,7 +530,8 @@ class _Load:
 
     def give_back(self) -> None:
         """Take the id of this call off the load mark, so that the next call
-        has nobody to wait for. When this fails, the next call waits."""
+        has nobody to wait for. The lock comes after a commit that is still
+        under way. When this fails, the next call waits."""
         from neo4j.exceptions import DriverError
 
         def release(tx) -> None:
@@ -550,11 +558,16 @@ class _Load:
             self.create_ledger(tx)
 
         self.move_ledger(tx, ledger, step)
+        detached = []
 
-        if step == 1 and self.plan.ledger is not None:
-            remove_strays(tx)
+        if step == 1 and self.plan.strays:
+            ids = [
+                stray
+                for stray, _ in self.plan.strays
+            ]
+            detached = remove_strays(tx, ids, detach=self.detach)
 
-        return self.send(tx, self.parts[step - 1])
+        return detached + self.send(tx, self.parts[step - 1])
 
     def send(self, tx, part: list[Batch]) -> list[ForeignRelationship]:
         """Send the batches of one transaction, and compare how many rows each

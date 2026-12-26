@@ -28,7 +28,7 @@ from .model import (
     frozen_props,
     several_names,
 )
-from .text import is_name, is_quotable, is_unicode, printable, shown, visible
+from .text import is_name, is_unicode, printable, shown, visible
 from .values import (
     Value,
     same_props,
@@ -264,9 +264,10 @@ def _key(value: object) -> str | None:
 
 
 def _type(value: object) -> str | None:
-    """A relationship type, which stands in the text of a statement."""
-    if isinstance(value, str) and not is_quotable(value):
-        return f" {shown(value)} cannot be written into a Cypher statement"
+    """A relationship type. A plan from the graph can name one that another
+    program gave, which holds any character that Neo4j takes."""
+    if isinstance(value, str) and not is_name(value):
+        return f" {shown(value)} is no name that the database takes"
 
     return _text(value)
 

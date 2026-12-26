@@ -37,7 +37,7 @@ from .ops import (
 )
 from .order import in_order, phase_of
 from .text import arrow, printable, shown, visible, visible_block
-from .values import value_from_json, value_to_json
+from .values import value_from_json, value_problem, value_to_json
 
 PLAN_FORMAT = 2
 FOREIGN_RELATIONSHIPS = ("fail", "detach")
@@ -79,8 +79,10 @@ class Side:
         if self.rules is not None and not isinstance(self.rules, str):
             raise ValueError(f"'rules' must be text, not {shown(self.rules)}")
 
-        if self.compile_version is not None and type(self.compile_version) is not int:
-            raise ValueError(f"'compile_version' must be a whole number, not {shown(self.compile_version)}")
+        version = self.compile_version
+
+        if version is not None and (type(version) is not int or value_problem(version)):
+            raise ValueError(f"'compile_version' must be a whole number of at most 64 bits, not {shown(version)}")
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,9 @@ class Plan:
     `(kind, name, count)` with a kind of `NAME_KINDS`, and `unused` the
     declared rules that gave nothing.
 
+    `strays` holds what a plan from the graph removes first, because no op can
+    name it, as pairs of the element id and a line about it.
+
     A plan sorts its ops into the order in which they run, and its other lists
     too. It raises OpError for ops that cannot be one plan."""
 
@@ -108,6 +113,7 @@ class Plan:
     names: tuple[tuple[str, str, int], ...] = ()
     unused: tuple[str, ...] = ()
     ledger: Mapping[str, object] | None = None
+    strays: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.foreign_relationships not in FOREIGN_RELATIONSHIPS:
@@ -123,6 +129,7 @@ class Plan:
             "errors": sorted(self.errors, key=_entry_position),
             "names": sorted(map(tuple, self.names), key=_name_position),
             "unused": sorted(map(printable, self.unused)),
+            "strays": sorted(map(tuple, self.strays)),
         }
         annotations = (*lists["pending"], *lists["warnings"], *lists["errors"])
         problem = ops_problem(ops) or next(filter(None, map(op_problem, annotations)), None)
@@ -150,7 +157,7 @@ class Plan:
 
     @cached_property
     def deleted(self) -> tuple[Key, ...]:
-        """The keys of the nodes that the plan deletes."""
+        """The keys of the nodes that the plan deletes. Strays have none."""
         return tuple(
             op.key
             for op in self.ops
@@ -159,21 +166,18 @@ class Plan:
 
     @cached_property
     def changed(self) -> tuple[Key, ...]:
-        """Every other key that an op names: a node whose properties or labels
-        change, and both ends of a relationship that is created, changed or
-        deleted."""
-        named: set[Key] = set()
-
-        for op in self.ops:
-            named.update((op.src, op.dst) if phase_of(op) in (3, 4) else (op.key,))
-
-        return tuple(sorted(named.difference(self.created, self.deleted)))
+        """The keys of the other nodes whose properties or labels change."""
+        return tuple(sorted({
+            op.key
+            for op in self.ops
+            if isinstance(op, (SetProps, AddLabel, RemoveLabel))
+        }))
 
     @property
     def is_empty(self) -> bool:
         """Whether there is nothing to apply and no error. Pending references,
         warnings and names do not count."""
-        return not self.ops and not self.errors
+        return not (self.ops or self.strays or self.errors)
 
     def summary(self) -> dict[str, int]:
         """How many ops, nodes, references and entries the plan holds."""
@@ -230,6 +234,7 @@ _TOP = (
     *_LISTS,
     "names",
     "unused",
+    "strays",
 )
 
 
@@ -255,9 +260,11 @@ def write_plan(plan: Plan) -> str:
         },
         "names": plan.names,
         "unused": plan.unused,
+        "strays": plan.strays,
     }
+    lists = (*_LISTS, "names", "unused", "strays")
     lines = [
-        f"  {json.dumps(name)}: {_listed(value) if name in (*_LISTS, 'names', 'unused') else _json(value)}"
+        f"  {json.dumps(name)}: {_listed(value) if name in lists else _json(value)}"
         for name, value in document.items()
     ]
 
@@ -302,6 +309,7 @@ def read_plan(text: str) -> Plan:
             foreign_relationships=document["foreign_relationships"],
             names=tuple(map(_name_from_json, _elements(document, "names"))),
             unused=tuple(map(_text_from_json, _elements(document, "unused"))),
+            strays=tuple(map(_stray_from_json, _elements(document, "strays"))),
             ledger=_ledger_from_json(document["ledger"]),
             **{
                 name: _ops_from_json(document, name)
@@ -406,6 +414,14 @@ def _text_from_json(value: object) -> str:
     return value
 
 
+def _stray_from_json(value: object) -> tuple[str, str]:
+    match value:
+        case [str(), str()]:
+            return tuple(value)
+        case _:
+            raise ValueError(f"'strays' holds {shown(value)}, which is no element id and text")
+
+
 def _ledger_from_json(value: object) -> dict[str, object] | None:
     if value is None:
         return None
@@ -432,9 +448,9 @@ _FIRST_PLACES = 3  # of an entry that was found several times
 
 
 def render_plan(plan: Plan) -> str:
-    """The text that `gse plan` prints: the ops by phase, the new names, the
-    unused rules, the pending references, the warnings, the errors, and a line
-    of counts at the end."""
+    """The text that `gse plan` prints: the strays, the ops by phase, the new
+    names, the unused rules, the pending references, the warnings, the errors,
+    and a line of counts at the end."""
     counts = plan.summary()
     of_the_source = [
         error
@@ -447,9 +463,15 @@ def render_plan(plan: Plan) -> str:
         if error.side != "from"
     ]
 
+    strays = [
+        visible(line)
+        for _, line in plan.strays
+    ]
+
     return "\n".join(
         [
             f"Plan: {_shown_source(plan)} -> {_shown_side(plan.target)}",
+            *_section("Strays (removed first)", strays),
             *_op_lines(plan),
             *_section("New names", map(_describe_name, plan.names)),
             *_section("Unused", map(visible, plan.unused)),

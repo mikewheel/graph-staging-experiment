@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass
 
 from . import ledger as ledgers
 from .errors import ApplyError, ApplyInterrupted, LedgerError, StalePlanError
+from .foreign import ForeignRelationship, clear_the_way
 from .ledger import Ledger
 from .model import KEY_PROP, STAGED_LABEL, STAGED_MARK, Edge, NodeRecord, Snapshot
 from .text import arrow, visible
@@ -26,14 +26,14 @@ CLEAR_ROWS = 5000  # nodes that one transaction of `clear_graph` deletes at most
 
 @dataclass(frozen=True)
 class StagedGraph:
-    """What graphstage's marks stand on in the database. `strays` describes
-    what no snapshot can hold, one line for each: a staged node without a key
-    or with that of another one, and a relationship that is there twice or
-    leads to or from no staged node with a key."""
+    """What graphstage's marks stand on in the database. `strays` holds what no
+    snapshot can, as pairs of the element id and a line about it: a staged
+    node without a key or with that of another one, and a relationship that
+    repeats another one or leads to or from no staged node with a key."""
 
     ledger: Ledger | None
     graph: Snapshot
-    strays: tuple[str, ...]
+    strays: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -45,28 +45,48 @@ class Cleared:
     foreign_relationships: int
 
 
-# Whether a staged node has a key, which is text. `toStringOrNull` gives null for a list.
-_HAS_A_KEY = "coalesce({0}._key = toStringOrNull({0}._key), false)"
-_REMOVE_STRAYS = (
-    f"""\
-MATCH (a)-[r]->(b)
+# `WITH` keeps the look at the mark apart, so that the planner seeks the relationships by their ids.
+_DELETE_RELATIONSHIPS = """\
+MATCH ()-[r]->()
+WHERE elementId(r) IN $ids
+WITH r
 WHERE r[$mark] = true
-WITH a, b, type(r) AS type, collect(r) AS found
-WHERE size(found) > 1
-  OR NOT (a:_Staged AND {_HAS_A_KEY.format('a')} AND b:_Staged AND {_HAS_A_KEY.format('b')})
-UNWIND found AS r
-DELETE r""",
-    f"MATCH (n:_Staged) WHERE NOT {_HAS_A_KEY.format('n')} DELETE n",
-)
+DELETE r"""
+
+# A key is text, and `toStringOrNull` gives null for a list.
+_GIVE_KEYS = """\
+MATCH (n:_Staged)
+WHERE elementId(n) IN $ids AND NOT coalesce(n._key = toStringOrNull(n._key), false)
+SET n._key = elementId(n)
+RETURN n._key AS key"""
+
+_DELETE_NODES = "MATCH (n:_Staged) WHERE elementId(n) IN $keys DELETE n"
 
 
-def remove_strays(tx) -> None:
-    """Delete what a plan from the graph cannot name, because no snapshot holds
-    it. The database refuses the commit when a node without a key has
-    relationships of other programs."""
-    for statement in _REMOVE_STRAYS:
-        with refusals("the removal of strays"):
-            tx.run(statement, {"mark": STAGED_MARK}).consume()
+def remove_strays(
+    tx,
+    ids: list[str],
+    *,
+    detach: bool,
+) -> list[ForeignRelationship]:
+    """Delete the strays with these element ids. A node that somebody gave a
+    key in the meantime stays.
+
+    A node without a key first gets its element id as one, so that
+    `clear_the_way` finds the relationships on it. They are deleted and
+    returned with `detach`, and raise ForeignRelationships without."""
+    what = "the removal of strays"
+
+    with refusals(what):
+        tx.run(_DELETE_RELATIONSHIPS, {"ids": ids, "mark": STAGED_MARK}).consume()
+        keys = tx.run(_GIVE_KEYS, {"ids": ids}).value("key")
+
+    detached = clear_the_way(tx, keys, detach=detach) if keys else []
+
+    with refusals(what):
+        tx.run(_DELETE_NODES, {"keys": keys}).consume()
+
+    return detached
 
 
 def read_graph(driver, database: str | None = None) -> StagedGraph:
@@ -74,10 +94,8 @@ def read_graph(driver, database: str | None = None) -> StagedGraph:
     relationships with graphstage's mark. Raises StalePlanError when a load ran
     while the graph was read.
 
-    The snapshot leaves out what `strays` describes, or holds one node of a
-    key that several have. The apply of a plan from the graph removes strays
-    before anything else, so such a plan creates again what the commit has in
-    their place."""
+    Of several nodes with one key, and of several relationships of one type
+    between two nodes, the snapshot holds the first, and `strays` the others."""
 
     def read(tx) -> StagedGraph:
         with refusals("the read of the graph"):
@@ -94,7 +112,7 @@ def read_graph(driver, database: str | None = None) -> StagedGraph:
     return read_transaction(driver, database, read)
 
 
-def _read_nodes(tx) -> tuple[dict[str, NodeRecord], list[str]]:
+def _read_nodes(tx) -> tuple[dict[str, NodeRecord], list[tuple[str, str]]]:
     """A node that somebody deletes during the read can still have a row,
     without labels and properties, and the same goes for a relationship in
     `_read_edges`."""
@@ -111,24 +129,27 @@ def _read_nodes(tx) -> tuple[dict[str, NodeRecord], list[str]]:
         props = _values(row["props"])
         key = props.pop(KEY_PROP, None)
 
+        name = f"the node {row['id']}"
+
         if not isinstance(key, str):
-            strays.append(f"the node {row['id']} has the label {STAGED_LABEL} and no key in {KEY_PROP}")
+            strays.append((row["id"], f"{name} has the label {STAGED_LABEL} and no key in {KEY_PROP}"))
         elif key in nodes:
-            strays.append(f"the node {row['id']} has the key {visible(key)} of another node")
+            strays.append((row["id"], f"{name} has the key {visible(key)} of another node"))
         else:
             nodes[key] = NodeRecord(frozenset(row["labels"]) - {STAGED_LABEL}, props)
 
     return nodes, strays
 
 
-def _read_edges(tx) -> tuple[dict[Edge, dict[str, object]], list[str]]:
+def _read_edges(
+    tx,
+) -> tuple[dict[Edge, dict[str, object]], list[tuple[str, str]]]:
     edges: dict[Edge, dict[str, object]] = {}
-    found: Counter[Edge] = Counter()
     strays = []
     rows = tx.run(
         "MATCH (a)-[r]->(b) WHERE r[$mark] = true "
         "RETURN a:_Staged AND b:_Staged AS staged, a._key AS src, type(r) AS type, b._key AS dst, "
-        "elementId(a) AS src_id, elementId(b) AS dst_id, properties(r) AS props",
+        "elementId(a) AS src_id, elementId(b) AS dst_id, elementId(r) AS id, properties(r) AS props",
         {"mark": STAGED_MARK},
     )
 
@@ -143,19 +164,18 @@ def _read_edges(tx) -> tuple[dict[Edge, dict[str, object]], list[str]]:
         )
         edge = (src, row["type"], dst)
 
-        if row["staged"] and all(have_keys):
-            found[edge] += 1
+        if not (row["staged"] and all(have_keys)):
+            strays.append((
+                row["id"],
+                f"{arrow(*edge)} has graphstage's mark and an end that is no node of the graph",
+            ))
+        elif edge in edges:
+            strays.append((row["id"], f"{arrow(*edge)} is there again, as the relationship {row['id']}"))
+        else:
             edges[edge] = _values(row["props"])
             del edges[edge][STAGED_MARK]
-        else:
-            strays.append(f"{arrow(*edge)} has graphstage's mark and an end that is no node of the graph")
 
-    for edge, times in found.items():
-        if times > 1:
-            del edges[edge]
-            strays.append(f"{arrow(*edge)} is there {times} times")
-
-    return edges, sorted(strays)
+    return edges, strays
 
 
 def _values(props: dict[str, object]) -> dict[str, object]:

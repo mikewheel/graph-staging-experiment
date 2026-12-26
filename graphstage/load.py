@@ -11,8 +11,8 @@ is to run no manifest applies a plan file with `apply_plan` of
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 
 from .compiler import Compiled, Compiler
 from .db import Applied, Progress, apply_plan
@@ -29,7 +29,7 @@ from .errors import (
 )
 from .gitio import descends, resolve_commit
 from .ledger import NO_LEDGER, Ledger, read_ledger, wait_for_load
-from .model import Snapshot
+from .model import Key, Snapshot
 from .ops import (
     AddLabel,
     CreateEdge,
@@ -43,7 +43,7 @@ from .ops import (
 )
 from .plan import Plan
 from .show import written, written_apart
-from .staged import Cleared, clear_graph, read_graph
+from .staged import Cleared, StagedGraph, clear_graph, read_graph
 from .step import plan_between
 from .text import arrow, visible
 from .transactions import Stopped, stop_if_asked
@@ -68,29 +68,24 @@ def plan_from_graph(
     driver,
     compiled: Compiled,
     database: str | None = None,
-    *,
-    stray: Callable[[str], None] | None = None,
 ) -> Plan:
     """The plan from the graph as the database holds it to that of a commit.
 
     It sets right whatever differs: what somebody changed on a staged node or
     on a relationship of graphstage, what a load that did not end left behind,
     and what other rules gave. Nodes and relationships of other programs are no
-    part of it. `stray` is called with a line for each of
-    `StagedGraph.strays`, which no op can name. Raises LedgerError for a
-    database without a graph."""
-    staged = read_graph(driver, database)
+    part of it. Raises LedgerError for a database without a graph."""
+    return _from_graph(read_graph(driver, database), compiled)
 
+
+def _from_graph(staged: StagedGraph, compiled: Compiled) -> Plan:
     if staged.ledger is None:
         raise LedgerError(NO_LEDGER)
 
-    if stray is not None:
-        for line in staged.strays:
-            stray(line)
-
     as_read = replace(compiled, graph=staged.graph, sources={}, errors=())
+    plan = plan_between(as_read, compiled)
 
-    return replace(plan_between(as_read, compiled), source=None, ledger=staged.ledger.props)
+    return replace(plan, source=None, ledger=staged.ledger.props, strays=staged.strays)
 
 
 # --- a load -------------------------------------------------------------------
@@ -98,12 +93,14 @@ def plan_from_graph(
 
 @dataclass(frozen=True)
 class Loaded:
-    """What `load` did: the commit that the graph is at, and each plan that
-    was applied with what came of it. There is no plan when the graph was at
-    the commit before."""
+    """What `load` did: the commit that the graph is at, the plan that was
+    applied, and what came of it. There is no plan when the graph was at the
+    commit before. `applied` is None as well when the connection was lost
+    during the last commit and the ledger shows that it was stored."""
 
     commit: str
-    plans: tuple[tuple[Plan, Applied], ...]
+    plan: Plan | None = None
+    applied: Applied | None = None
 
 
 def load(
@@ -119,26 +116,27 @@ def load(
     transaction_rows: int = 5000,
     takeover_wait: float = 60,
     stopped: Stopped = None,
-    planned: Callable[[Plan, str], None] | None = None,
+    planned: Callable[[Plan, str, Sequence[str]], None] | None = None,
     progress: Callable[[Progress], None] | None = None,
 ) -> Loaded:
     """Bring the graph to a commit.
 
     A database without a graph gets a plan from nothing, and one with the graph
     of another commit the plan from that commit. When the graph can be
-    something else than that commit gives now, a plan from the graph as the
-    database holds it comes first, or takes its place:
+    something else than that commit gives now, the plan starts from the graph
+    as the database holds it:
 
-    - After a change of the rules or of the compiler, and after a load that did
-      not end, a plan from the graph leads to the commit that it is at or was
-      to be at. The plan from there follows.
-    - When the repository lacks that commit, or cannot compile it, a plan from
-      the graph leads straight to the target.
-    - When a plan does not find what it changes, as after somebody deleted a
-      node, a plan from the graph takes its place.
+    - after a change of the rules or of the compiler;
+    - after a load that did not end;
+    - when the repository lacks the commit that the graph is at, or cannot
+      compile it;
+    - when the plan from that commit does not find what it changes, as after
+      somebody deleted a node.
 
-    Three guards raise LoadRefused before anything is written. A load that did
-    not end is finished without asking them.
+    A plan from the graph removes what others changed on it.
+
+    Three guards raise LoadRefused before anything is written. The deletes of a
+    load that did not end count for none of them.
 
     | Guard | Refuses |
     |---|---|
@@ -146,8 +144,9 @@ def load(
     | `max_deletes` | More deletes of nodes than this, or without a number more than 100 and half of the nodes |
     | `allow_rewind` | A commit that does not come after the one that the graph is at |
 
-    `planned` is called with each plan before it is applied, and with the
-    reason for a plan from the graph. The other arguments and errors are those
+    `planned` is called with a plan before it is applied. For a plan from the
+    graph it also gets the reason, and a line for each thing in the database
+    that the plan removes or replaces. The other arguments and errors are those
     of `apply_plan`. A target with errors raises PlanUnappliable before the
     database is read."""
     goal = _compiled(compiler, str(resolve_commit(compiler.repo, target).id))
@@ -187,19 +186,20 @@ def _compiled(compiler: Compiler, commit: str) -> Compiled:
 
 @dataclass(frozen=True)
 class _Step:
-    """One plan of a load. `why` is given for a plan from the graph, and
-    `finishes` says that it carries a load that did not end to its commit."""
+    """The plan of a load. For a plan from the graph, `why` has the reason,
+    `lost` a line for each thing that it removes or replaces, and `agreed` the
+    nodes that a load which did not end was to delete."""
 
     plan: Plan
-    to: Compiled
     why: str = ""
-    finishes: bool = False
+    lost: tuple[str, ...] = ()
+    agreed: frozenset[Key] = frozenset()
 
 
 @dataclass
 class _Load:
-    """One call of `load`. `done` holds the plans that it has applied, and
-    `options` what `apply_plan` is given with each."""
+    """One call of `load`. `options` holds what `apply_plan` is given, and
+    `unanswered` the plan whose commit got no answer."""
 
     driver: object
     compiler: Compiler
@@ -210,16 +210,15 @@ class _Load:
     allow_rewind: bool
     takeover_wait: float
     stopped: Stopped
-    planned: Callable[[Plan, str], None] | None
+    planned: Callable[[Plan, str, Sequence[str]], None] | None
     options: Mapping[str, object]
-    done: list[tuple[Plan, Applied]] = field(default_factory=list)
+    unanswered: Plan | None = None
 
     def run(self) -> Loaded:
-        """Every plan is made, and every guard asked, before the first plan is
-        applied. The guard against a rewind comes before the plans, because a
-        step back can have errors that no commit corrects. When another load
-        moves the graph in the meantime, or the answer to a commit is lost, the
-        next round starts from where the graph is then."""
+        """The guard against a rewind comes before the plan, because a step
+        back can have errors that no commit corrects. When another load moves
+        the graph in the meantime, or the answer to a commit is lost, the next
+        round starts from where the graph is then."""
         from neo4j.exceptions import IncompleteCommit
 
         while True:
@@ -234,43 +233,40 @@ class _Load:
                 if ledger is not None and not self.allow_rewind:
                     self.guard_against_a_rewind(ledger)
 
-                steps = self.steps_from(ledger)
+                step = self.step_from(ledger)
 
-                if ledger is not None:
-                    self.guard_against_deletes(steps)
+                if step is None:
+                    return Loaded(self.goal.commit, self.unanswered)
 
-                for step in steps:
-                    self.apply(step)
+                self.guard_against_deletes(step)
 
-                return Loaded(self.goal.commit, tuple(self.done))
+                return self.apply(step)
             except (StalePlanError, LedgerError, IncompleteCommit):
                 if read_ledger(self.driver, self.database) == ledger:
                     raise
 
-    # --- the plans ---
+    # --- the plan ---
 
-    def steps_from(self, ledger: Ledger | None) -> list[_Step]:
-        """The plans that lead to the goal, in order."""
+    def step_from(self, ledger: Ledger | None) -> _Step | None:
+        """The plan that leads to the goal, or None when the graph is there."""
         if ledger is None:
-            return [self.step_from(None)]
+            return _Step(self.between(None))
 
         at = _place_of(ledger)
         start = self.start(at)
 
         if start is None:
-            return [self.repair(self.goal, f"its commit {at[:7]} is not in this repository or has errors")]
+            return self.from_graph(f"its commit {at[:7]} is not in this repository or has errors")
 
-        steps = []
+        between = None if start is self.goal else self.between(start)
 
         if ledger.loading is not None:
-            steps.append(self.repair(start, f"{ledger.loading} did not end", finishes=True))
-        elif not _same_rules(start, ledger):
-            steps.append(self.repair(start, f"the rules or the compiler changed since {at[:7]} was loaded"))
+            return self.from_graph(f"{ledger.loading} did not end", between)
 
-        if start.commit != self.goal.commit:
-            steps.append(self.step_from(start))
+        if not _same_rules(start, ledger):
+            return self.from_graph(f"the rules or the compiler changed since {at[:7]} was loaded", between)
 
-        return steps
+        return between and _Step(between)
 
     def start(self, commit: str) -> Compiled | None:
         """The graph that the database is meant to hold, or None when that
@@ -283,21 +279,34 @@ class _Load:
         except (UnknownRefError, MissingObjectError, PlanUnappliable):
             return None
 
-    def step_from(self, start: Compiled | None) -> _Step:
+    def between(self, start: Compiled | None) -> Plan:
         plan = self.compiler.plan(start, self.goal)
 
         if plan.errors:
             raise PlanUnappliable(plan.errors, plan.warnings)
 
-        return _Step(plan, self.goal)
+        return plan
 
-    def repair(
-        self,
-        to: Compiled,
-        why: str,
-        finishes: bool = False,
-    ) -> _Step:
-        return _Step(plan_from_graph(self.driver, to, self.database), to, why, finishes)
+    def from_graph(self, why: str, between: Plan | None = None) -> _Step:
+        """A plan from the graph. It cannot tell what became of a record, so
+        the warnings are those of `between`, the plan from the commit that the
+        graph is at."""
+        staged = read_graph(self.driver, self.database)
+        plan = _from_graph(staged, self.goal)
+        loading = staged.ledger.loading
+        unended = self.start(loading.target) if loading else None
+        lost = tuple(
+            line
+            for line, is_held in _differences(staged, self.goal.graph)
+            if is_held
+        )
+
+        return _Step(
+            plan if between is None else replace(plan, warnings=between.warnings),
+            why,
+            lost,
+            agreed=frozenset(plan.deleted) - unended.graph.nodes.keys() if unended else frozenset(),
+        )
 
     # --- the guards, which raise LoadRefused ---
 
@@ -327,28 +336,14 @@ class _Load:
             compared={"from": at, "to": to},
         )
 
-    def guard_against_deletes(self, steps: list[_Step]) -> None:
-        steps = [
-            step
-            for step in steps
-            if not step.finishes
-        ]
-
-        if not steps:
-            return
-
-        first = steps[0]
-        there = len(first.to.graph.nodes) - len(first.plan.created) + len(first.plan.deleted)
-        deleted = {
-            key
-            for step in steps
-            for key in step.plan.deleted
-        }
-        deletes = len(deleted.difference(first.plan.created))
-        to = self.goal.commit[:7]
+    def guard_against_deletes(self, step: _Step) -> None:
+        plan, goal = step.plan, self.goal
+        deletes = len(plan.deleted) - len(step.agreed)
+        there = len(goal.graph.nodes) - len(plan.created) + deletes
+        to = goal.commit[:7]
         limit = self.max_deletes
 
-        if there and not self.goal.graph.nodes:
+        if there and not goal.graph.nodes:
             if not self.allow_empty:
                 raise LoadRefused(
                     f"{to} has no nodes, and the graph has {there}; pass `--allow-empty` to delete them all",
@@ -368,9 +363,9 @@ class _Load:
 
     # --- the writes ---
 
-    def apply(self, step: _Step) -> None:
+    def apply(self, step: _Step) -> Loaded:
         try:
-            self.send(step)
+            return self.send(step)
         except ApplyError as exc:
             """
             An error without a code comes from the counts of `apply_plan`: a
@@ -379,20 +374,30 @@ class _Load:
             if exc.code is not None or isinstance(exc, ForeignRelationships):
                 raise
 
-            ledger = read_ledger(self.driver, self.database)
-            is_begun = ledger is not None and ledger.loading is not None
-            repair = self.repair(step.to, "it lacks what the plan changes", finishes=is_begun)
-            self.guard_against_deletes([repair])
-            self.send(repair)
+            repair = self.from_graph("it lacks what the plan changes", step.plan)
+            self.guard_against_deletes(repair)
 
-    def send(self, step: _Step) -> None:
+            return self.send(repair)
+
+    def send(self, step: _Step) -> Loaded:
+        from neo4j.exceptions import IncompleteCommit
+
+        plan = step.plan
+
         if self.planned is not None:
-            self.planned(step.plan, step.why)
+            self.planned(plan, step.why, step.lost)
 
         # A plan from the graph is made after the wait for the process of another load.
-        wait = self.takeover_wait if step.plan.ledger is None else 0
-        applied = apply_plan(self.driver, step.plan, self.database, takeover_wait=wait, **self.options)
-        self.done.append((step.plan, applied))
+        wait = self.takeover_wait if plan.ledger is None else 0
+
+        try:
+            applied = apply_plan(self.driver, plan, self.database, takeover_wait=wait, **self.options)
+        except IncompleteCommit:
+            self.unanswered = plan
+
+            raise
+
+        return Loaded(self.goal.commit, plan, applied)
 
 
 def _place_of(ledger: Ledger) -> str:
@@ -465,7 +470,10 @@ def check_graph(
             f"the graph is at {ledger.applied_ref[:7]}, which this clone lacks; get it with {_fetch(compiler.repo)}"
         ) from exc
 
-    lines = [*_differences(staged.graph, commit.graph), *staged.strays]
+    lines = [
+        line
+        for line, _ in _differences(staged, commit.graph)
+    ]
 
     return Checked(
         commit=commit.commit,
@@ -481,39 +489,48 @@ def check_graph(
 _HERE, _THERE = "in the database alone", "in the commit alone"
 
 
-def _differences(found: Snapshot, wanted: Snapshot) -> Iterator[str]:
-    """A line for each node, relationship, label and property that differs."""
+def _differences(
+    staged: StagedGraph,
+    wanted: Snapshot,
+) -> Iterator[tuple[str, bool]]:
+    """A line for each node, relationship, label and property that differs, and
+    whether the database holds something there."""
+    found = staged.graph
+
     for op in diff(found, wanted):
         match op:
             case CreateNode():
-                yield f"({visible(op.key)}): {_THERE}"
+                yield f"({visible(op.key)}): {_THERE}", False
             case DeleteNode():
-                yield f"({visible(op.key)}): {_HERE}"
+                yield f"({visible(op.key)}): {_HERE}", True
             case AddLabel():
-                yield f"({visible(op.key)}) label {visible(op.label)}: {_THERE}"
+                yield f"({visible(op.key)}) label {visible(op.label)}: {_THERE}", False
             case RemoveLabel():
-                yield f"({visible(op.key)}) label {visible(op.label)}: {_HERE}"
+                yield f"({visible(op.key)}) label {visible(op.label)}: {_HERE}", True
             case SetProps():
                 name = f"({visible(op.key)})"
                 yield from _changed(name, found.nodes[op.key].props, op)
             case CreateEdge():
-                yield f"{arrow(op.src, op.type, op.dst)}: {_THERE}"
+                yield f"{arrow(op.src, op.type, op.dst)}: {_THERE}", False
             case DeleteEdge():
-                yield f"{arrow(op.src, op.type, op.dst)}: {_HERE}"
+                yield f"{arrow(op.src, op.type, op.dst)}: {_HERE}", True
             case SetEdgeProps():
                 edge = (op.src, op.type, op.dst)
                 yield from _changed(arrow(*edge), found.edges[edge], op)
+
+    for _, line in staged.strays:
+        yield line, True
 
 
 def _changed(
     name: str,
     props: Mapping[str, object],
     op: SetProps | SetEdgeProps,
-) -> Iterator[str]:
+) -> Iterator[tuple[str, bool]]:
     for prop, value in op.set.items():
         here, there = written_apart(props[prop], value) if prop in props else ("nothing", written(value))
 
-        yield f"{name} {visible(prop)}: {here} in the database, {there} in the commit"
+        yield f"{name} {visible(prop)}: {here} in the database, {there} in the commit", prop in props
 
     for prop in op.unset:
-        yield f"{name} {visible(prop)}: {written(props[prop])} in the database, nothing in the commit"
+        yield f"{name} {visible(prop)}: {written(props[prop])} in the database, nothing in the commit", True

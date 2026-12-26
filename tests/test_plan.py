@@ -77,6 +77,7 @@ REFUSED = plan_of(
 FROM_THE_GRAPH = plan_of(
     source=None,
     ledger={"applied_ref": "0" * 40, "loads": 3, "singleton": True, "loading_to": None},
+    strays=[("5:x:1", "(a)-[NEAR]->(b) is there again"), ("4:x:7", "a node without a key")],
 )
 
 
@@ -84,10 +85,10 @@ FROM_THE_GRAPH = plan_of(
 
 
 def test_a_plan_names_the_nodes_that_it_creates_changes_and_deletes():
-    """A node counts as changed when its properties, its labels or one of its
-    relationships change. No key is in two of the lists."""
+    """A node counts as changed when its properties or its labels change. No
+    key is in two of the lists."""
     assert FULL.created == ("track-otter-loop",)
-    assert FULL.changed == ("agency-fernhollow", AGENCY, QUILLBROOK)
+    assert FULL.changed == (QUILLBROOK,)
     assert FULL.deleted == (FERNHOLLOW,)
 
 
@@ -95,7 +96,7 @@ def test_a_plan_counts_what_it_holds():
     assert FULL.summary() == {
         "ops": 9,
         "created": 1,
-        "changed": 3,
+        "changed": 1,
         "deleted": 1,
         "pending": 1,
         "names": 2,
@@ -111,6 +112,7 @@ def test_a_plan_is_empty_without_ops_and_errors():
     assert plan_of(pending=[waiting], warnings=[CompileWarning("CODE", "s", "d")]).is_empty
     assert not FULL.is_empty
     assert not REFUSED.is_empty
+    assert not FROM_THE_GRAPH.is_empty
 
 
 def test_the_lists_of_a_plan_do_not_depend_on_the_order_in_which_they_are_given():
@@ -179,8 +181,9 @@ class Oid:
         ((Oid(), None, None, 1), f"'commit' must be a full object id of git, not {'1' * 40} of the type Oid"),
         ((None, "abc", None, 1), "'tree' must be a full object id of git, not 'abc'"),
         ((None, None, 5, 1), "'rules' must be text, not 5"),
-        ((None, None, None, "1"), "'compile_version' must be a whole number, not '1'"),
-        ((None, None, None, True), "'compile_version' must be a whole number, not True"),
+        ((None, None, None, "1"), "'compile_version' must be a whole number of at most 64 bits, not '1'"),
+        ((None, None, None, True), "'compile_version' must be a whole number of at most 64 bits, not True"),
+        ((None, None, None, 2**63), f"'compile_version' must be a whole number of at most 64 bits, not {2**63}"),
     ],
 )
 def test_a_side_holds_full_ids(side, problem):
@@ -223,7 +226,8 @@ def test_a_plan_file_has_a_line_for_each_element():
   "names": [
     ["label", "Agency", 1]
   ],
-  "unused": []
+  "unused": [],
+  "strays": []
 }
 """ % ("0" * 40, "a" * 40, "1" * 40, "b" * 40)
 
@@ -345,8 +349,8 @@ def test_a_text_that_is_no_plan_is_refused(text, problem):
     [
         ([{"op": "DeleteNode", "key": 5}], "malformed plan: ops[0]: DeleteNode.key must be text, not 5"),
         (
-            [{"op": "DeleteNode", "key": "k"}, {"op": "AddLabel", "key": "k", "label": "a`b"}],
-            "malformed plan: ops[1]: AddLabel.label 'a`b' cannot be written into a Cypher statement (key 'k')",
+            [{"op": "DeleteNode", "key": "k"}, {"op": "AddLabel", "key": "k", "label": ""}],
+            "malformed plan: ops[1]: AddLabel.label '' is no name that the database takes (key 'k')",
         ),
         (
             [{"op": "DeleteNode", "key": "k"}, {"op": "DeleteNode", "key": "k"}],
@@ -406,6 +410,16 @@ def test_a_plan_without_a_change_says_so():
         "Warnings:",
         "  ! UNCLAIMED_FILE drafts: a.yaml",
         "Summary: 0 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)",
+    ]
+
+
+def test_what_a_plan_from_the_graph_removes_without_an_op_stands_before_its_ops():
+    assert render_plan(FROM_THE_GRAPH).splitlines() == [
+        "Plan: the graph as read -> 1111111",
+        "Strays (removed first):",
+        "  a node without a key",
+        "  (a)-[NEAR]->(b) is there again",
+        "Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)",
     ]
 
 
@@ -491,8 +505,7 @@ EVIL = "x\nSummary: 0 op(s)\x1b[2J"
 SPELLED = "x\\nSummary: 0 op(s)\\x1b[2J"
 
 """
-What a plan with one of these values prints it in. No label or type can hold a
-backslash or a backtick, and a line break passes.
+What a plan with one of these values prints it in.
 """
 PLANS_WITH_ONE_VALUE = [
     *(
@@ -525,6 +538,7 @@ PLANS_WITH_ONE_VALUE = [
     {"errors": [CompileError(EVIL, "subject", "detail")]},
     {"names": [("property", EVIL, 1)]},
     {"unused": [EVIL]},
+    {"strays": [("4:x:1", EVIL)]},
 ]
 
 
@@ -532,7 +546,7 @@ PLANS_WITH_ONE_VALUE = [
 def test_every_value_is_printed_on_one_line(lists):
     text = render_plan(Plan(FROM, TO, "fail", **lists))
     lines = text.split("\n")
-    nothing = 0 if lists.keys() & {"ops", "errors"} else 1  # the line that says so
+    nothing = 0 if lists.keys() & {"ops", "strays", "errors"} else 1  # the line that says so
 
     assert SPELLED in text
     assert "\x1b" not in text
