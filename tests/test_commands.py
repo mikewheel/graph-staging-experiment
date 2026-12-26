@@ -1087,6 +1087,23 @@ refuge-quillbrook, A -> B
         assert shown(what, SECOND, MOVED) == expected
 
 
+def test_show_says_why_a_path_gives_no_relationship(gse, shown, tmp_path):
+    """The record with the path has the warning of the plan, or that of the
+    commit when one commit is shown."""
+    office = "agencies/fernhollow.yaml"
+    before = edited(SECOND, REFUGE, ("name: ", f"office: {office}\nname: ")) | {office: "id: agency-fernhollow\n"}
+    after = without(before, office) | {"agencies/fernhollow-lands.yaml": before[office]}
+    slip = without(before, office) | {"agencies/fernhollows.yaml": before[office]}
+    told = f"  warnings:\n    ! BROKEN_PATH {REFUGE}: office: no record has the path {office}"
+
+    assert f"{told} any more" in shown("refuge-quillbrook", before, after)
+    assert "warnings:" not in shown("agency-tamberly-lands", before, after)
+
+    mini_repo(tmp_path / "slip", slip)
+    printed = gse("show", "refuge-quillbrook", "--repo", tmp_path / "slip")
+    assert printed.out.endswith(f"{told}, so this field gives no relationship; agencies/fernhollows.yaml is close\n")
+
+
 def test_show_says_where_a_record_went_whose_path_is_its_key(shown):
     rules = """\
 from graphstage import GraphRules, NodeManifest

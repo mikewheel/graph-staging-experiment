@@ -619,6 +619,88 @@ def test_a_path_that_no_record_reads_is_a_plain_value(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("written", "meant"),
+    [
+        ("agencies/tamberley.yaml", TAMBERLY),
+        ("agencies/tamberly.yml", TAMBERLY),
+        ("agency/tamberly.yaml", None),
+        ("agencie/tamberly.yaml", TAMBERLY),
+        ("refuges/quilbrook/refuge.yaml", QUILLBROOK),
+        ("refuges/quillbrook/track/otter/track.yaml", "refuges/quillbrook/tracks/otter/track.yaml"),
+    ],
+    ids=["in the name", "in the ending", "another word", "in the folder", "in the folder of a record", "in between"],
+)
+def test_a_path_one_slip_away_from_that_of_a_record_is_a_warning(
+    tmp_path,
+    written,
+    meant,
+):
+    found = compiled(tmp_path, RESERVES | {HARBOR: f"office: {written}\n"})
+
+    assert listed(found.warnings) == ([] if meant is None else [
+        f"BROKEN_PATH {HARBOR}: office: no record has the path {written}, so this field gives no relationship; "
+        f"{meant} is close"
+    ])
+    assert not found.errors
+
+
+def test_a_text_that_is_close_to_a_key_and_to_a_path_gets_the_right_one_at_each_place(
+    tmp_path,
+):
+    """The rule of `owner` looks for a key, and `office` holds a path."""
+    rules = """
+class Notes(NodeManifest):
+    label = "Note"
+    edges = [EdgeRule("owner", "OWNED_BY")]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("notes/")
+"""
+    text = "agencies/tamberley.yaml"
+    files = {
+        "manifests/notes.py": rules,
+        "agencies/fern.yaml": "id: agencies/tamberleys.yaml\n",
+        "notes/reeds.yaml": f"owner: {text}\noffice: {text}\n",
+    }
+    found = compiled(tmp_path, RESERVES | files)
+
+    assert listed([*found.errors, *found.warnings]) == [
+        f"DANGLING_REF notes/reeds.yaml: owner: no source has the key {text}; agencies/tamberleys.yaml is close",
+        f"BROKEN_PATH notes/reeds.yaml: office: no record has the path {text}, so this field gives no "
+        f"relationship; {TAMBERLY} is close",
+    ]
+
+
+def test_the_path_of_a_file_that_is_no_record_has_no_warning(tmp_path):
+    """A record can hold the paths of files that the repository lacks, and of
+    files that are no part of the graph."""
+    fields = {
+        "source": "exports/raw.json",
+        "converted_from": "agencies/tamberly.json",
+        "next_office": "agencies/office-13.yaml",
+        "draft": "agencies/tamberley.yaml",
+        "page": "https://example.org/agencies/tamberly.json",
+        "formerly": "regions/harbour.yaml",
+    }
+    text = "".join(
+        f"{name}: {path}\n"
+        for name, path in fields.items()
+    )
+    graph = '''
+class Graph(GraphRules):
+    ignore_paths = ("agencies/tamberley.yaml",)
+'''
+    files = {
+        "manifests/reserves.py": RULES + graph,
+        HARBOR: text,
+        "agencies/tamberley.yaml": "id: agency-tamberley\n",
+        "agencies/office-12.yaml": "id: agency-office-12\n",
+    }
+
+    assert listed(compiled(tmp_path, RESERVES | files).warnings) == []
+
+
+@pytest.mark.parametrize(
     ("field", "type_", "code"),
     [("office", "OFFICE", "UNLISTED_TYPE"), ("2nd office", "2ND_OFFICE", "BAD_VALUE")],
 )

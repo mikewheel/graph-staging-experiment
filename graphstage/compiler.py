@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import chain
@@ -26,7 +26,7 @@ from .cache import Cache, CacheFile, Entry
 from .context import Candidate, Parent, answer
 from .errors import RulesError, UnknownRefError
 from .facts import Facts, declared_names, signature, signature_after
-from .gitio import TreeView, repository_of
+from .gitio import TreeView, join, repository_of
 from .loader import load_rules
 from .mistakes import Mistake, entries
 from .model import Edge, Key, Snapshot
@@ -34,9 +34,9 @@ from .ops import CompileError, CompileWarning, PendingEdge
 from .plan import Plan
 from .references import PathReference, Statement, type_problem
 from .rules import Rules
-from .sources import Found, Source, find_sources, unclaimed_warnings
+from .sources import Found, Source, by_file, find_sources, unclaimed_warnings
 from .step import plan_between
-from .text import arrow, close_to, shown
+from .text import arrow, near, shown
 from .twice import Evaluator
 from .values import Value, same_value
 
@@ -57,7 +57,8 @@ class Compiled:
     `graph` holds what the sources and the references without a mistake give.
     `sources` has every data file and folder that a manifest takes, also those
     with a mistake. `errors` lists all mistakes, and `warnings` the data files
-    that no manifest takes. `unused` names the rules that applied to nothing,
+    that no manifest takes and the texts that look like a misspelled path of
+    one that is taken. `unused` names the rules that applied to nothing,
     without those for which an error can be the reason. `labels` holds those
     that each manifest declares, by its name in `Facts.matched`."""
 
@@ -246,7 +247,7 @@ def _put_together(
         errors=errors,
         warnings=(
             *unclaimed_warnings(found.unclaimed),
-            *entries(CompileWarning, _of_several_kinds(rules, found)),
+            *entries(CompileWarning, [*_of_several_kinds(rules, found), *together.warnings]),
         ),
         unused=() if rules is None else _unused(rules, found, is_sound=not errors),
         labels=MappingProxyType({
@@ -315,12 +316,13 @@ def mistakes_of(source: Source) -> list[Mistake]:
 
 _Stated = tuple[Source, Statement]
 _WORD = re.compile(rb"[^\s\"',\[\]{}]+")
-_MOST_SEARCHES = 20  # for a close key, which each goes through all keys
+_MOST_SEARCHES = 20  # for a close key, and for a close path; each goes through all keys or a whole folder
 
 
 class _Together:
     """Resolves the keys, the references and the relationships of a commit.
-    `mistakes` holds what is wrong with the sources and between them."""
+    `mistakes` holds what is wrong with the sources and between them, and
+    `warnings` what looks wrong."""
 
     def __init__(
         self,
@@ -332,10 +334,12 @@ class _Together:
         self.rules = rules
         self.found = found
         self.mistakes: list[Mistake] = []
+        self.warnings: list[Mistake] = []
         self.holders: dict[Key, list[Source]] = {}
         self.stated: dict[Edge, list[_Stated]] = {}
         self.waiting: dict[tuple[Edge, str, str, str], list[_Stated]] = {}
-        self.close: dict[Key, str] = {}  # what `_say_what_is_close` found
+        self.close_keys: dict[str, str | None] = {}  # what `_close_to` found
+        self.close_paths: dict[str, str | None] = {}
 
         for source in found.sources.values():
             self._note_the_problems(source)
@@ -394,17 +398,77 @@ class _Together:
         for reference in source.facts.paths:
             other = self._by_file.get(reference.path)
 
-            if other is not None and other is not source and other.facts.key is not None:
+            if other is None:
+                self._warn_about_a_slip(source, reference)
+            elif other is not source and other.facts.key is not None:
                 self._refer_by_path(source, reference, other.facts.key)
 
     @cached_property
     def _by_file(self) -> dict[str, Source]:
-        """The source of each file that one reads."""
-        return {
-            source.path_of(name): source
-            for source in self.found.sources.values()
-            for name, _ in source.files
-        }
+        return by_file(self.found.sources.values())
+
+    def _warn_about_a_slip(
+        self,
+        source: Source,
+        reference: PathReference,
+    ) -> None:
+        """Warn when a path leads to nothing and is one slip away from the
+        file of another record. Any other path can be that of a file outside
+        the repository, such as exports/raw.json, and is plain text."""
+        close = self._close_path(reference.path)
+        other = self._by_file.get(close)
+
+        if other is not None and other is not source:
+            self.warnings.append(
+                Mistake(
+                    "BROKEN_PATH",
+                    source.path_of(reference.file),
+                    reference.place,
+                    f"no record has the path {reference.path}, so this field gives no relationship; {close} is close",
+                    key=source.facts.key,
+                )
+            )
+
+    def _close_path(self, path: str) -> str | None:
+        """A path in which the first name that the commit lacks is replaced by
+        a close one from the same folder. None when there is none, and for the
+        path of a file."""
+        folder, names = "", path.split("/")
+
+        while len(names) > 1 and self.tree.kind(join(folder, names[0])) == "folder":
+            folder = join(folder, names.pop(0))
+
+        absent = join(folder, names[0])
+
+        if self.tree.kind(absent) is not None:
+            return None
+
+        beside = (
+            join(folder, name)
+            for name in self.tree.folder(folder)
+        )
+        close = self._close_to(absent, beside, self.close_paths)
+
+        return close and "/".join([close, *names[1:]])
+
+    @staticmethod
+    def _close_to(
+        name: str,
+        known: Iterable[str],
+        found: dict[str, str | None],
+    ) -> str | None:
+        """The first of the known names that `name` is close to, or None. Two
+        numbered ones, such as track-12 and track-13, are no misspelling of one
+        another. `found` holds the answers so far."""
+        if name not in found and len(found) < _MOST_SEARCHES:
+            digits = re.sub(r"\D", "", name)
+            found[name] = near(name, sorted(
+                other
+                for other in known
+                if re.sub(r"\D", "", other) == digits
+            ))
+
+        return found.get(name)
 
     def _refer_by_path(
         self,
@@ -480,9 +544,7 @@ class _Together:
 
     def _say_what_is_close(self, key: Key) -> str:
         """The end of a message about a key that no source has: the key of the
-        record that has it as its path, or one that is close to it. Two
-        numbered keys, such as track-12 and track-13, are no misspelling of one
-        another."""
+        record that has it as its path, or one that is close to it."""
         named = self.found.sources.get(key) or self._by_file.get(key)
 
         if named is not None and named.facts.key is not None:
@@ -494,15 +556,9 @@ class _Together:
                 f"{by_path if named.path == key else ''}"
             )
 
-        if key not in self.close and len(self.close) < _MOST_SEARCHES:
-            digits = re.sub(r"\D", "", key)
-            self.close[key] = close_to(key, [
-                other
-                for other in self.holders
-                if re.sub(r"\D", "", other) == digits
-            ])
+        close = self._close_to(key, self.holders, self.close_keys)
 
-        return self.close.get(key, "")
+        return f"; {close} is close" if close else ""
 
     def _resolve_statement(
         self,

@@ -306,7 +306,14 @@ managedBy: agencies/tamberly.yaml
 
 This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. The name of the field consists of letters from A to Z, digits and signs between them.
 
-A path that leads to no record is plain text and gives no error, also when a record has moved away from it. To have it checked, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
+A path that leads to no record is plain text and gives no error, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Two kinds look like a mistake and give a `BROKEN_PATH` warning:
+
+| Path | Warning |
+|---|---|
+| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml` |
+| No file has it, and it is that of another record with one slip in the name of the file or of a folder: a letter added, left out, changed or swapped | `no record has the path agencies/tamberley.yaml, so this field gives no relationship; agencies/tamberly.yaml is close` |
+
+The first stands in the plan that moves the record, and in none that starts after the move. To make every wrong path an error, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
 
 ### Nesting
 
@@ -365,7 +372,7 @@ A `matches` that calls `ctx.data()` on a file that cannot be read makes that fil
 
 - The modules run in the order of their paths. Each class at the top level counts, so every class needs a name of its own there.
 - A module declares at least one manifest or the `GraphRules`. An `__init__.py` can be empty.
-- A module can import the standard library, graphstage and installed packages. A relative import, and an import that Python would read from the working directory, are refused.
+- A module can import the standard library, graphstage and installed packages. A relative import, and an import that Python would read from the working directory, are refused. This holds for `importlib.import_module` too, and for a module that `importlib.util` makes of a file and that the manifest keeps under a top-level name.
 - To name a manifest of another module in a `target` or a `parent`, write `"regions"` or `Label("Region")`.
 - Modules share code under a name that the first of them registers:
 
@@ -499,7 +506,7 @@ A plan compares any two commits, in either direction. It has no ops when either 
 | A new record | Creates the node, its relationships, and those that waited for it |
 | An edited field | Sets the property. An edited reference deletes one relationship and creates another |
 | A removed field | Removes the property and the relationship it gave |
-| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule or a path reference depends on the path, or the parent changes |
+| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [path reference](#path-references) that names the old path gives no relationship, with a `BROKEN_PATH` warning |
 | An edited `id` | Deletes the node and creates another, with a `REIDENTIFICATION` warning. When the file moves as well, it is a deleted record and a new one |
 | A deleted record | Deletes the node and its relationships |
 | An edited manifest | Whatever the new rules change in the graph |
@@ -774,7 +781,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `gse apply plan.json` | Applies a plan file | Writes |
 | `gse load <ref>` | Plans and applies in one call | Writes |
 | `gse check <ref>` | Compares the graph with its commit. With a ref, the graph has to be at that commit | Reads |
-| `gse show <key or path> <ref>` | Prints what became of one record: its key, labels, each property with its place, relationships and errors | |
+| `gse show <key or path> <ref>` | Prints what became of one record: its key, labels, each property with its place, relationships, warnings and errors | |
 | `gse show <key or path> <from>..<to>` | Prints [what changed in one record](#a-record-in-two-commits) between two commits | |
 | `gse ledger` | Prints the commit that the graph is at | Reads |
 | `gse clear` | Removes the graph | Writes |
@@ -836,6 +843,7 @@ agency-tamberly-lands, 5d0c1f2 -> 91b3e07
 | `new`, `deleted` | Why one of the commits lacks the node: it has no such file, no manifest takes the file, or the record has another key there |
 | `+`, `-`, `~` | A label, a property or a relationship that came, went or has another value. After `from` comes the place in a file, the rule, or both, for `-` in the first commit |
 | `waiting for a node` | References that began (`+`) or ceased (`-`) to wait for their node |
+| `warnings` | The warnings of the plan between the two commits about the record |
 | `nothing changed in the graph` | The node and its relationships are the same, as after an edit of a comment or of a field in `ignore_fields`, or after a move |
 | `errors` | The errors of the record in either commit, and those that the plan between the two has for it |
 
@@ -875,13 +883,14 @@ with connect(resolve_settings()) as driver:
 
 ## 11. Error and warning codes
 
-An error leaves the plan without ops, and a warning does not. `gse show <path>` prints the errors of one record.
+An error leaves the plan without ops, and a warning does not. `gse show <path>` prints the errors and the warnings of one record.
 
 | Code | Kind | Cause | Fix |
 |---|---|---|---|
 | `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a key, a list of them is empty, or an entry lacks the field of `key_from` or `type_from` | Correct the value or the entry |
 | `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
 | `BLOCKED_DELETE` | Error | A node goes while records still refer to it, under `on_delete = "block"` | Change the references in the same commit |
+| `BROKEN_PATH` | Warning | A field holds a path that led to a record before, or that is one slip away from that of a record | Write the path that the message names, or take the field out when the record is gone |
 | `DANGLING_REF` | Error | No node has the key, or the one that has it lacks the labels of `target` | Correct the key, add the record, or use `on_missing="defer"` |
 | `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |
 | `EDGE_CONFLICT` | Error | One relationship gets two values for a property, or two entries of one field give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |

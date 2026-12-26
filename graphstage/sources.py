@@ -39,6 +39,20 @@ class Source:
         """The path of one of its files. "" stands for the source itself."""
         return join(self.path, file) if self.kind == "folder" and file else self.path
 
+    @property
+    def main(self) -> str:
+        """The path of the data file, or of the marker of the folder."""
+        return self.path_of(self.marker or "")
+
+
+def by_file(sources: Iterable[Source]) -> dict[str, Source]:
+    """The source of each file that one reads, by the path of the file."""
+    return {
+        source.path_of(name): source
+        for source in sources
+        for name, _ in source.files
+    }
+
 
 @dataclass
 class Found:

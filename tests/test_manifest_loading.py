@@ -2182,15 +2182,18 @@ BUILT_FOR_ANOTHER_COMPILE = (
     "class folder.<locals>.Folder in this one, with the rules of that commit; manifest "
     "modules share code under a second name, which an `import` statement reads"
 )
-READS_WITH_IMPORTLIB = '''\
+READS_ANOTHER_WAY = '''\
 import importlib
+import sys
 
-folder = importlib.import_module("shared_rules").folder
+folder = {module}.folder
 
 
 class Things(folder("Thing", "things/")):
     pass
 '''
+READS_THE_TABLE = READS_ANOTHER_WAY.format(module='sys.modules["shared_rules"]')
+READS_WITH_IMPORTLIB = READS_ANOTHER_WAY.format(module='importlib.import_module("shared_rules")')
 
 
 @pytest.fixture
@@ -2207,8 +2210,8 @@ def switching_often():
 
 @pytest.mark.parametrize(
     "register, uses",
-    [(EACH_TIME, USES), (ONCE, USES), (EACH_TIME, READS_WITH_IMPORTLIB)],
-    ids=["assigned", "set by default", "read with importlib"],
+    [(EACH_TIME, USES), (ONCE, USES), (EACH_TIME, READS_THE_TABLE)],
+    ids=["assigned", "set by default", "read from sys.modules"],
 )
 @pytest.mark.parametrize(
     "in_step, rounds",
@@ -2268,10 +2271,17 @@ def test_threads_that_share_code_under_one_name_get_their_own_commit_or_an_error
     assert "shared_rules" not in sys.modules
 
 
+@pytest.mark.parametrize(
+    "uses, detail",
+    [(READS_THE_TABLE, BUILT_FOR_ANOTHER_COMPILE), (READS_WITH_IMPORTLIB, NOT_SHARED[0])],
+    ids=["from sys.modules", "with importlib"],
+)
 def test_a_class_refused_in_one_compile_is_no_problem_of_the_other(
     tmp_path,
     monkeypatch,
     shared_rules,
+    uses,
+    detail,
 ):
     """A second compile begins while `shared.py` of the first runs, and calls
     its function. The class that it asks for is none that the first left
@@ -2281,14 +2291,14 @@ def test_a_class_refused_in_one_compile_is_no_problem_of_the_other(
     waits = "\nimport meeting\n\nmeeting.hook()\n"
     repo, first, second = graph_repo(
         tmp_path / "data",
-        {"manifests/things.py": READS_WITH_IMPORTLIB},
+        {"manifests/things.py": uses},
         parent_files={"manifests/shared.py": shares(EACH_TIME) + waits},
     )
     refused = []
     meeting.hook = lambda: refused.append(refusal(repo, second))
 
     assert dict(labelled(repo, first)) == {"shared.Parts": "Part"}
-    assert refused == [f"manifests/things.py: {BUILT_FOR_ANOTHER_COMPILE}"]
+    assert refused == [f"manifests/things.py: {detail}"]
 
 
 SHARES_A_PREFIX = '''\
@@ -3265,6 +3275,16 @@ def checked_out(dest: Path, files: dict[str, str]):
         ("import checked_out_rules.common", "'checked_out_rules'"),
         ("from checked_out_rules import common", "'checked_out_rules'"),
         ("from manifests import teams", "'manifests'"),
+        ('LABEL = __import__("checked_out_rules.common").common.LABEL', "'checked_out_rules'"),
+        ('from importlib import *\n\nLABEL = __import__("checked_out_rules").__name__', "'checked_out_rules'"),
+        (
+            'import importlib\n\nLABEL = importlib.import_module("checked_out_rules.common").LABEL',
+            "'checked_out_rules.common'",
+        ),
+        (
+            'from importlib import import_module\n\ncommon = import_module(".common", "checked_out_rules")',
+            "'checked_out_rules.common'",
+        ),
     ],
 )
 def test_an_import_served_from_the_working_directory_is_refused(
@@ -3326,8 +3346,15 @@ def test_an_import_of_another_manifest_says_how_to_name_its_classes(
     )
 
 
-def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
-    repo, head = checked_out_manifest(checkout, in_matches="import checked_out_rules.common")
+@pytest.mark.parametrize(
+    "in_matches",
+    ["import checked_out_rules", "import importlib; importlib.import_module('checked_out_rules')"],
+)
+def test_an_import_inside_matches_is_held_to_the_same_rule(
+    checkout,
+    in_matches,
+):
+    repo, head = checked_out_manifest(checkout, in_matches=in_matches)
     _, things = manifests_of(repo, head)
 
     with pytest.raises(ImportError) as refused:
@@ -3338,11 +3365,56 @@ def test_an_import_inside_matches_is_held_to_the_same_rule(checkout):
     )
 
 
-def test_a_module_python_has_already_imported_is_refused_again(checkout):
-    repo, head = checked_out_manifest(checkout, "import checked_out_rules.common")
+@pytest.mark.parametrize(
+    "statement",
+    ["import checked_out_rules.common", "import importlib; importlib.import_module('checked_out_rules.common')"],
+)
+def test_a_module_python_has_already_imported_is_refused_again(
+    checkout,
+    statement,
+):
+    repo, head = checked_out_manifest(checkout, statement)
 
     for _ in range(2):
         assert "would be read from the working directory" in refusal(repo, head)
+
+
+READS_A_FILE = '''\
+import importlib.util
+
+spec = importlib.util.spec_from_file_location("common", {path!r})
+common = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(common)
+'''
+
+
+def test_a_module_that_was_loaded_by_the_path_of_its_file_is_refused(
+    checkout,
+):
+    """The way around a refused import that comes to mind next."""
+    path = str(checkout / "checked_out_rules" / "common.py")
+    detail = refusal(*checked_out_manifest(checkout, READS_A_FILE.format(path=path)))
+
+    assert "'common' would be read from the working directory (checked_out_rules/common.py)" in detail
+
+
+USES_THE_REST_OF_IMPORTLIB = '''\
+import importlib
+import importlib.util
+from importlib import *
+from importlib import metadata, resources
+
+tool = importlib.import_module(".tool", package="json")
+
+assert (tool.__name__, importlib.import_module("json").__name__) == ("json.tool", "json")
+assert importlib.util.find_spec("json") and importlib.invalidate_caches and metadata.version and resources.files
+'''
+
+
+def test_importlib_gives_a_manifest_what_it_gives_any_module(checkout):
+    repo, head = checked_out_manifest(checkout, USES_THE_REST_OF_IMPORTLIB)
+
+    assert names(repo, head) == ["teams.Teams", "things.Things"]
 
 
 def test_a_manifest_imports_from_outside_the_repository(tmp_path, monkeypatch):

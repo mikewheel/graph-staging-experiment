@@ -8,7 +8,7 @@ moved by the files that it reads.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Container, Iterable, Iterator, Mapping
 from dataclasses import replace
 from itertools import chain
 from os.path import commonprefix
@@ -29,7 +29,7 @@ from .ops import (
     diff,
 )
 from .plan import Plan, Side
-from .sources import Source
+from .sources import Source, by_file
 from .values import Value, type_name
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -53,8 +53,16 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
 
         if old is not None:
             step = Step(old, new)
-            warnings += entries(CompileWarning, [*step.changed_keys(), *step.changed_parents()])
-            errors = entries(CompileError, [*step.refused_keys(), *step.blocked_deletes()])
+            blocked = [*step.blocked_deletes()]
+            errors = entries(CompileError, [*step.refused_keys(), *blocked])
+            broken = [*step.broken_paths(_places_of(blocked))]
+            told = _places_of(broken)  # Where the record is now says more than a path that is close.
+            warnings = tuple(
+                warning
+                for warning in warnings
+                if told.isdisjoint(warning.places)
+            )
+            warnings += entries(CompileWarning, [*broken, *step.changed_keys(), *step.changed_parents()])
 
     return Plan(
         source=old and _side(old),
@@ -83,6 +91,13 @@ def _of_side(
     )
 
 
+def _places_of(mistakes: Iterable[Mistake]) -> set[tuple[str, str]]:
+    return {
+        (mistake.path, mistake.place)
+        for mistake in mistakes
+    }
+
+
 # --- the sources of the two sides ---------------------------------------------
 
 
@@ -100,6 +115,7 @@ class Step:
         self.new = new
         self.old_keys = _by_key(old.sources)
         self.new_keys = _by_key(new.sources)
+        self.new_files = by_file(new.sources.values())
         self.now = self._found_again()
         self.rekeyed: list[tuple[Source, Source]] = []
         self.refused: list[tuple[Source, Source]] = []
@@ -221,6 +237,41 @@ class Step:
                 key=key,
             )
 
+    # --- paths that led to a record -------------------------------------------
+
+    def broken_paths(
+        self,
+        said: Container[tuple[str, str]],
+    ) -> Iterator[Mistake]:
+        """The path references to a file that was one of a record and is one of
+        none now, apart from those at the places in `said`, which have an error.
+        A record can keep the path of a file that it had itself."""
+        files = by_file(self.old.sources.values())
+
+        for source in self.new.sources.values():
+            for reference in source.facts.paths:
+                was = files.get(reference.path)
+                path = source.path_of(reference.file)
+
+                if was is None or reference.path in self.new_files or (path, reference.place) in said:
+                    continue
+
+                now = self.new_keys.get(was.facts.key) or self.now.get(was.path)
+
+                if now is source:
+                    continue
+
+                became = f"the record that had it is at {now.main}" if now else f"the record {was.facts.key} is gone"
+
+                yield Mistake(
+                    "BROKEN_PATH",
+                    path,
+                    reference.place,
+                    f"no record has the path {reference.path} any more, so this field gives no relationship; {became}",
+                    key=source.facts.key,
+                    group=now and _renamed(reference.path, now.main),
+                )
+
     # --- records that others still refer to -----------------------------------
 
     def blocked_deletes(self) -> Iterator[Mistake]:
@@ -286,22 +337,14 @@ class Step:
                 for path, place in edge.places:
                     yield gone, by, path, place
 
-        files = {
-            source.path_of(name): key
-            for key, source in going.items()
-            for name, _ in source.files
-        }
-
-        for source in self.new.sources.values():
-            for name, _ in source.files:
-                files.pop(source.path_of(name), None)
+        files = by_file(going.values())
 
         for source in self.new.sources.values():
             for reference in source.facts.paths:
-                if reference.path in files:
+                if reference.path in files and reference.path not in self.new_files:
                     path = source.path_of(reference.file)
 
-                    yield files[reference.path], source.facts.key, path, reference.place
+                    yield files[reference.path].facts.key, source.facts.key, path, reference.place
 
     def _why_it_goes(self, source: Source) -> str:
         now = self.now.get(source.path) or self.new.sources.get(source.path)

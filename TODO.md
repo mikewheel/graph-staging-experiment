@@ -99,13 +99,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
       - Cons: a misspelled key under `"defer"` never fails.
 
    Recommended: option 1, because it shows the mistake in the change that makes it.
-5. **Mistakes that a plan does not mention** (Claude). Finished when each has a warning or an error and a test:
-   - A file moves, and `mentor: refuges/fernhollow.yaml` in another record still names the old path. The relationship is deleted without a warning.
-   - A file is moved and its `id` edited in one plan. The node is replaced without the `REIDENTIFICATION` warning.
-   - `importlib.import_module("helper")` in a manifest reads a file of the working directory, which is no part of the commit.
-   - A path reference in a field named `größe` gets the type `GR_E`.
-
-   The other [smaller gaps](plans/data-model.md#smaller-gaps) of the data model need a decision first.
+5. **Mistakes that a plan does not mention** (Claude). When a file moves and its `id` is edited in one plan, the node is replaced without the `REIDENTIFICATION` warning that an edited `id` alone gives. Finished when a plan has the warning for a file that is otherwise the same, with a test. The [smaller gaps](plans/data-model.md#smaller-gaps) of the data model need a decision first.
 6. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
 
    Background:
@@ -197,6 +191,7 @@ Each waits for a change in how graphstage is used.
 
 ## Done recently
 
+- 2026-12-26: A plan warns with `BROKEN_PATH` when a field such as `mentor: refuges/fernhollow.yaml` leads to no record any more or misspells the path of one, `gse show` prints the warnings of a record, and `importlib.import_module` in a manifest follows the rules of an `import` statement.
 - 2026-12-26: `gse apply`, `gse load` and `gse clear` take `--timeout`, which ends a transaction that waits for the lock of another program.
 - 2026-12-26: A record that two manifests with an `identity` take gives a `SEVERAL_KINDS` warning, so that a `matches` that takes too much is seen.
 - 2026-12-26: A plan file ends with a digest, so that `gse apply` refuses one that was edited or cut off, and `gse plan` prints a plan of more than 1,000 ops in short, with every op under `--print-plan`.
