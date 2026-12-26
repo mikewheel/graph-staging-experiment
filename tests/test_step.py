@@ -795,6 +795,58 @@ def test_a_record_that_moves_to_the_place_of_another_one_takes_its_node(
     ]
 
 
+MOVED = "agencies/north/fern.yaml"
+
+
+@pytest.mark.parametrize(
+    ("others", "text", "is_seen"),
+    [
+        ({}, "id: agency-north\ncode: a-2\nname: Fern Trust\n", True),
+        ({}, "# Since May\nname: Fern Trust\ncode: a-2\nid: agency-north\n", True),
+        ({}, "id: agency-north\ncode: a-3\nname: Fern Trust\n", False),
+        ({}, "id: agency-north\n", False),
+        ({}, "id: agency-north\ncode: a-2\nname: Fern Trust\nnote: notes/reeds.yaml\n", False),
+        ({"agencies/dale.yaml": "id: agency-dale\ncode: a-2\nname: Fern Trust\n"}, None, False),
+    ],
+    ids=["another id", "another order", "another code", "an id alone", "another path", "a third one that says the same"],
+)
+def test_a_record_that_moves_and_gets_another_id_is_a_warning(
+    tmp_path,
+    others,
+    text,
+    is_seen,
+):
+    before = RESERVES | others
+    text = text or "id: agency-north\ncode: a-2\nname: Fern Trust\n"
+    plan = planned(tmp_path, before, without(before, "agencies/fern.yaml") | {MOVED: text})
+
+    assert (plan.deleted, plan.created) == (("agency-fern",), ("agency-north",))
+    assert listed(plan.warnings) == [
+        f"REIDENTIFICATION {MOVED}: agencies/fern.yaml moved here. The key was agency-fern and is agency-north: "
+        "the node agency-fern is deleted, and agency-north is created"
+    ] * is_seen
+
+
+def test_records_without_a_field_of_their_own_are_not_taken_for_one_another(
+    tmp_path,
+):
+    before = RESERVES | {"agencies/dale.yaml": "id: agency-dale\n"}
+    after = RESERVES | {"agencies/ash.yaml": "id: agency-ash\n"}
+
+    assert not planned(tmp_path, before, after).warnings
+
+
+def test_the_records_in_a_folder_that_moves_with_another_id_keep_their_parent(
+    tmp_path,
+):
+    after = {
+        path.replace("refuges/quillbrook", "refuges/marsh"): text.replace("refuge-quillbrook", "refuge-marsh")
+        for path, text in RESERVES.items()
+    }
+
+    assert codes(planned(tmp_path, RESERVES, after)) == [("REIDENTIFICATION", "refuges/marsh")]
+
+
 def test_a_record_that_stays_at_its_path_is_not_followed_to_its_old_text(
     tmp_path,
 ):

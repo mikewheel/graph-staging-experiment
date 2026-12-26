@@ -134,8 +134,9 @@ class Step:
     def _found_again(self) -> dict[str, Source]:
         """The records that both sides have. One with the same key and the
         same files is the same record at any path. Another one is the record
-        that had its path before. Last, a record that left its path is the
-        first one, in path order, that has its files now and had not before."""
+        that had its path before. A record that left its path is the first
+        one, in path order, that has its files now and had not before, and
+        else the one that gives the same apart from its key."""
         old, new = self.old.sources, self.new.sources
         found: dict[str, Source] = {}
         others: list[Source] = []
@@ -162,7 +163,48 @@ class Step:
             if path not in found and arrived.get(content_of(was)):
                 found[path] = arrived[content_of(was)].pop(0)
 
+        found.update(self._moved_with_another_key(found))
+
         return found
+
+    def _moved_with_another_key(
+        self,
+        found: Mapping[str, Source],
+    ) -> dict[str, Source]:
+        """The records that left their path and their key, by that path, with
+        the new record that gives the same apart from its key. One that says
+        no more than another record of its commit is not recognised."""
+        old, new = self.old.sources, self.new.sources
+        taken = {
+            now.path
+            for now in found.values()
+        }
+        left = {
+            _apart_from_the_key(was): was
+            for path, was in old.items()
+            if path not in found and was.facts.key not in self.new_keys
+        }
+        came = {
+            _apart_from_the_key(now): now
+            for path, now in new.items()
+            if path not in taken and now.facts.key not in self.old_keys
+        }
+        alike = left.keys() & came.keys() - {None}
+
+        if alike:
+            for sources in (old, new):
+                counts = Counter(map(_apart_from_the_key, sources.values()))
+                alike = {
+                    given
+                    for given in alike
+                    if counts[given] == 1
+                }
+
+        return {
+            was.path: came[given]
+            for given, was in left.items()
+            if given in alike
+        }
 
     # --- records with another key ---------------------------------------------
 
@@ -374,6 +416,31 @@ def content_of(source: Source) -> tuple:
         ("" if name == main else name, blob)
         for name, blob in source.files
     ))
+
+
+def _apart_from_the_key(source: Source) -> tuple[frozenset, frozenset] | None:
+    """The labels, and the properties and references without the key and what
+    comes from the folder. None when there are no such properties and
+    references."""
+    facts = source.facts
+    given = frozenset(chain(
+        (
+            (name, repr(value))  # 1, 1.0 and True are equal
+            for name, value in facts.props.items()
+            if value != facts.key
+        ),
+        (
+            (statement.type, statement.key, statement.incoming)
+            for statement in facts.statements
+            if not statement.nesting
+        ),
+        (
+            (reference.type, reference.path)
+            for reference in facts.paths
+        ),
+    ))
+
+    return (facts.labels, given) if given else None
 
 
 def _have_other_files(was: Source, now: Source) -> bool:

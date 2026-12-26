@@ -99,8 +99,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
       - Cons: a misspelled key under `"defer"` never fails.
 
    Recommended: option 1, because it shows the mistake in the change that makes it.
-5. **Mistakes that a plan does not mention** (Claude). When a file moves and its `id` is edited in one plan, the node is replaced without the `REIDENTIFICATION` warning that an edited `id` alone gives. Finished when a plan has the warning for a file that is otherwise the same, with a test. The [smaller gaps](plans/data-model.md#smaller-gaps) of the data model need a decision first.
-6. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
+4. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
 
    Background:
    - **`cypher-shell`**, the command line client of Neo4j, reads `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`.
@@ -162,7 +161,7 @@ Each waits for a change in how graphstage is used.
       - Cons: the relationships of other programs have to be added again.
    2. **Rename the node in place**, where a manifest says `on_rekey = "rename"`.
       - Pros: relationships stay. 1,000 changed ids with two relationships each are 1,000 ops in place of 6,000.
-      - Cons: a week or more. A file that is reused for another record renames the wrong node, and a file that moves and changes its id at once is missed.
+      - Cons: a week or more. A file that is reused for another record renames the wrong node, and a file that moves and changes its id and another field at once is missed.
    3. **Refuse an edited id**, where a manifest says `on_rekey = "refuse"`.
       - Pros: under a day, and no typing mistake replaces a node.
       - Cons: a wrong id can only be corrected by a new file and a deleted one.
@@ -207,10 +206,28 @@ Each waits for a change in how graphstage is used.
       - Cons: a week or more, two databases to test, and list properties need another form.
 
    Recommended: option 1, because nobody has a cluster and a use for it.
+4. **Two edits that `on_delete = "block"` lets through** (decide). Both take a relationship out of the graph while a record still asks for it, and only under a rule with `on_missing="defer"`. The plan lists the reference as pending. Finished with the chosen option.
+
+   Background:
+   - **`on_delete = "block"`** on a manifest makes a plan an error when it deletes a node of that kind and a record still refers to the node.
+   - **`on_missing="defer"`** on a rule lets a reference wait until its node arrives. Under the default, `"fail"`, both edits are errors.
+   - **A lost label.** A file moves from `refuges/` to `reserves/` and keeps its `id`, so its node stays and is no `Refuge` any more. A reference with `target=Label("Refuge")` waits from then on.
+   - **An exchange.** Two records exchange their ids, one of them moves to another path in the same commit, and the agency that it refers to is deleted. The plan takes the moved record for a new one, whose reference may wait.
+
+   Options:
+   1. **Leave both.**
+      - Pros: nothing to build, and the plan shows the pending reference and the deleted relationship.
+      - Cons: `"block"` promises a little more than it holds.
+   2. **An error for both.**
+      - Pros: `"block"` then holds after every edit.
+      - Cons: about a day. A record that changes its kind on purpose needs its references changed in the same commit.
+
+   Recommended: option 1, because both edits are rare and the plan shows them.
 
 ## Done recently
 
 - 2026-12-26: The cause of the driver's endless loop after a killed connection, with `just driver-loop` to show it and the releases that have it.
+- 2026-12-26: A record that moves to another path and gets another `id` in one plan has the `REIDENTIFICATION` warning, when it is otherwise the same.
 - 2026-12-26: A plan warns with `BROKEN_PATH` when a field such as `mentor: refuges/fernhollow.yaml` leads to no record any more or misspells the path of one, `gse show` prints the warnings of a record, and `importlib.import_module` in a manifest follows the rules of an `import` statement.
 - 2026-12-26: `gse apply`, `gse load` and `gse clear` take `--timeout`, which ends a transaction that waits for the lock of another program.
 - 2026-12-26: A record that two manifests with an `identity` take gives a `SEVERAL_KINDS` warning, so that a `matches` that takes too much is seen.

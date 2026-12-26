@@ -588,7 +588,7 @@ Then load it:
 | Change in the commit | What to know |
 |---|---|
 | A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write |
-| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning when the file stays at its path. Change the references to the old key in the same commit |
+| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
 | An edited rule | Applies to every record of the commit |
 | A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
