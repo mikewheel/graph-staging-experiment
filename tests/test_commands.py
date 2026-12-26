@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from graphstage.compiler import Compiler
 from graphstage.errors import ApplyError
 from graphstage.plan import read_plan, render_plan, write_plan
 from tests.support.commits import Moment, commit_all, without
-from tests.support.database import run
+from tests.support.database import contents, ledger_props, run
 from tests.support.repos import mini_repo, raw_repo
 
 pytestmark = pytest.mark.compiler
@@ -253,6 +254,8 @@ def test_every_command_explains_itself(gse):
         (["load", "--transaction-rows", "0"], "0 is below 1"),
         (["load", "--takeover-wait", "soon"], "invalid _seconds value"),
         (["load", "--takeover-wait", "nan"], "nan is no number of seconds"),
+        (["clear", "--timeout", "0"], "0 is no number of seconds above 0 and at most 1000000000"),
+        (["apply", "plan.json", "--timeout", "inf"], "inf is no number of seconds above 0 and at most 1000000000"),
         (["apply", "plan.json", "--foreign", "keep"], "invalid choice"),
     ],
 )
@@ -1397,7 +1400,7 @@ def test_a_refusal_that_can_pass_by_itself_says_to_run_the_command_again(
         raise ApplyError("the database refused the lock:\n\x1b[2J no lock", code="Neo.X", retryable=retryable)
 
     writer(clear)
-    again = "; the database reports the cause as temporary, so run the same command again"
+    again = "; this can pass by itself, so run the same command again"
 
     assert gse("clear").error() == f"the database refused the lock:\n  \\x1b[2J no lock{again if retryable else ''}"
 
@@ -1419,7 +1422,7 @@ def test_ctrl_c_is_held_while_a_command_writes(gse, writer):
     before = signal.getsignal(signal.SIGINT)
     asked = []
 
-    def clear(*args, stopped):
+    def clear(*args, stopped, **options):
         asked.append(stopped())
         signal.raise_signal(signal.SIGINT)
         asked.append(stopped())
@@ -1452,7 +1455,7 @@ def test_a_command_in_another_thread_gets_nothing_to_ask(gse, writer):
     """Signals reach the main thread alone."""
     asked = []
 
-    def clear(*args, stopped):
+    def clear(*args, stopped, **options):
         asked.append(stopped)
 
         return writing.Cleared(0, 0)
@@ -1831,6 +1834,86 @@ def test_a_wrong_password_is_reported_with_what_to_correct(
 
     assert "the server refused the user or the password; correct LOCAL_NEO4J_USER and" in message
     assert "\n" not in message and "'wrong'" not in message
+
+
+# --- a time limit -------------------------------------------------------------
+
+LEDGER = "MATCH (m:_StagingMeta) SET m.held = true"
+TRACK = "MATCH (n:_Staged {_key: 'track-otter-loop'}) SET n.held = true"
+OUT_OF_TIME = (
+    "the transaction ran longer than the 0.5 s of `--timeout`; another program may hold a lock that it waits for; "
+)
+
+
+@contextlib.contextmanager
+def held(db, statement: str) -> Iterator[None]:
+    """Hold the locks of a statement, as another program does. The database
+    takes them back after 20 seconds, so a command that waits for them without
+    a limit goes on and fails its test."""
+    with db.session() as session, session.begin_transaction(timeout=20) as other:
+        other.run(statement).consume()
+        yield
+        other.rollback()
+
+
+@pytest.mark.neo4j
+@pytest.mark.parametrize(
+    "command, lock, refused, left",
+    [
+        ("apply", LEDGER, "the lock on the ledger", "the graph and the ledger are unchanged"),
+        ("load", TRACK, "`~ (track-otter-loop) set: miles`", "the graph and the ledger are unchanged"),
+        ("clear", LEDGER, "the removal of the ledger", "run `gse clear` again to remove what is left of the graph"),
+        ("clear", TRACK, "the removal of the staged nodes", "run `gse clear` again to remove what is left of the graph"),
+    ],
+    ids=["apply, ledger", "load, node", "clear, ledger", "clear, node"],
+)
+def test_a_command_with_a_limit_gives_up_on_a_lock_and_passes_once_it_is_gone(
+    keep,
+    data,
+    db,
+    command,
+    lock,
+    refused,
+    left,
+):
+    """A clear removes the ledger in a transaction before those for the nodes."""
+    keep("load", data.first)
+    keep("plan", data.first, data.second)
+    before, ledger = contents(db), ledger_props(db)
+
+    with held(db, lock):
+        message = keep(*CONNECTING[command], "--timeout", 0.5).error()
+
+    assert message.endswith(
+        f"the database refused {refused}: {OUT_OF_TIME}{left}; this can pass by itself, so run the same command again"
+    )
+    assert contents(db) == before
+    assert ledger_props(db) == (None if (command, lock) == ("clear", TRACK) else ledger)
+
+    assert keep(*CONNECTING[command], "--timeout", 30).status == 0
+    assert keep("ledger").out == ("" if command == "clear" else f"{data.second}\n")
+
+
+@pytest.mark.neo4j
+def test_a_load_that_ran_out_of_time_part_of_the_way_is_finished_by_the_next_one(
+    keep,
+    data,
+    db,
+):
+    """The new refuge goes in before the change of the track."""
+    keep("load", data.first)
+
+    with held(db, TRACK):
+        message = keep("load", "--transaction-rows", 1, "--timeout", 0.5).err
+
+    assert (
+        f"the database refused `~ (track-otter-loop) set: miles`: {OUT_OF_TIME}this call stored 1 of 3 transactions, "
+        f"and a load from {data.first[:7]} to {data.second[:7]} has not ended; apply the same plan again, or run "
+        "`gse load`, to finish it"
+    ) in message
+
+    assert keep("load", "--takeover-wait", 3600).status == 0
+    assert keep("check", "HEAD").status == 0
 
 
 # --- a load that does not end -------------------------------------------------

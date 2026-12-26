@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pickle
 import threading
+from collections.abc import Callable
 
 import pytest
 
@@ -43,6 +44,7 @@ UNCHANGED = "; the graph and the ledger are unchanged"
 DEADLOCK = "Neo.TransientError.Transaction.DeadlockDetected"
 FORBIDDEN = "Neo.ClientError.Security.Forbidden"
 CONSTRAINT_FAILED = "Neo.ClientError.Schema.ConstraintValidationFailed"
+LOCK_CLIENT_STOPPED = "Neo.ClientError.Transaction.LockClientStopped"
 CREATE_NODES = "UNWIND $rows AS row\nMERGE (n:_Staged"
 
 
@@ -53,6 +55,22 @@ def waits(monkeypatch) -> list[float]:
     monkeypatch.setattr(transactions.time, "sleep", waited.append)
 
     return waited
+
+
+@pytest.fixture()
+def takes(monkeypatch) -> Callable[[ScriptedServer, str, float], None]:
+    """Say how many seconds a statement takes on a server. No other time
+    passes."""
+    now = [0.0]
+    monkeypatch.setattr(transactions.time, "monotonic", lambda: now[0])
+
+    def put(server: ScriptedServer, statement: str, seconds: float) -> None:
+        def pass_the_time() -> None:
+            now[0] += seconds
+
+        server.calls[statement] = pass_the_time
+
+    return put
 
 
 def one_node(name: str = "first") -> Plan:
@@ -88,7 +106,10 @@ def test_a_plan_with_errors_or_without_a_commit_reaches_no_database():
     assert server.sent == []
 
 
-@pytest.mark.parametrize("option", [{"foreign": "drop"}, {"transaction_rows": 0}])
+@pytest.mark.parametrize(
+    "option",
+    [{"foreign": "drop"}, {"transaction_rows": 0}, {"timeout": 0}, {"timeout": 1e300}],
+)
 def test_an_option_without_a_meaning_is_refused(option):
     with pytest.raises(ValueError, match=next(iter(option))):
         apply_plan(ScriptedServer(), first_plan(), **option)
@@ -192,24 +213,20 @@ def test_a_transaction_that_meets_a_temporary_error_is_run_again(
     assert server.sent.count("COMMIT") == 1
 
 
-def test_a_deadlock_that_comes_back_for_too_long_is_reported(
-    monkeypatch,
-    waits,
-):
-    """The time of the tries is what the clock says, here ten seconds for each
-    look at it."""
-    clock = iter(range(0, 1000, 10))
-    monkeypatch.setattr(transactions.time, "monotonic", lambda: next(clock))
+def test_a_deadlock_that_comes_back_for_too_long_is_reported(waits, takes):
+    """The first try ends after ten seconds, and the fourth one 30 seconds
+    later."""
     server = ScriptedServer(
         ledger_at("first"),
         errors={ledger.LOCK: [server_error(DEADLOCK)] * 9},
     )
+    takes(server, ledger.LOCK, 10)
 
     with pytest.raises(ApplyError) as refused:
         apply_plan(server, one_node())
 
     assert refused.value.retryable
-    assert len(waits) == 2
+    assert len(waits) == 3
 
 
 def test_an_apply_can_be_stopped_between_two_tries():
@@ -282,6 +299,69 @@ def test_a_batch_refused_for_another_reason_than_its_rows_is_not_sent_again():
         apply_plan(server, plan_between(("first", Snapshot()), ("second", tracks(1, 2, 3))))
 
     assert creations(server) == 1
+
+
+# --- a time limit -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        LOCK_CLIENT_STOPPED,
+        "Neo.ClientError.Transaction.TransactionTimedOut",
+        "Neo.ClientError.Transaction.TransactionTimedOutClientConfiguration",
+    ],
+)
+@pytest.mark.parametrize(
+    "plan, statement, step",
+    [
+        (one_node(), ledger.LOCK, "the lock on the ledger"),
+        (one_node(), CREATE_NODES, "`+ (track-00001 :Track)`"),
+        (one_node(), "COMMIT", "the commit"),
+        (first_plan(tracks(1)), ledger.CREATE, "the creation of the ledger"),
+    ],
+)
+def test_a_transaction_that_ran_out_of_time_is_reported_with_its_limit(
+    waits,
+    takes,
+    plan,
+    statement,
+    step,
+    code,
+):
+    """It is not run again, since the caller has set how long to wait."""
+    error = server_error(code)
+    server = ScriptedServer(
+        None if plan.source is None else ledger_at("first"),
+        errors={statement: [error]},
+    )
+    takes(server, statement, 2.5)
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(server, plan, timeout=2.5)
+
+    assert str(refused.value) == (
+        f"the database refused {step}: the transaction ran longer than the 2.5 s of `--timeout`; "
+        f"another program may hold a lock that it waits for{UNCHANGED}"
+    )
+    assert (refused.value.code, refused.value.retryable) == (code, True)
+    assert refused.value.__cause__ is error
+    assert waits == []
+
+
+@pytest.mark.parametrize("timeout", [None, 2.5])
+def test_a_transaction_that_an_operator_ended_keeps_the_reason_of_the_database(
+    takes,
+    timeout,
+):
+    server = ScriptedServer(ledger_at("first"), errors={ledger.LOCK: [server_error(LOCK_CLIENT_STOPPED)]})
+    takes(server, ledger.LOCK, 2)
+
+    with pytest.raises(ApplyError) as refused:
+        apply_plan(server, one_node(), timeout=timeout)
+
+    assert str(refused.value) == f"the database refused the lock on the ledger: the server's reason{UNCHANGED}"
+    assert not refused.value.retryable
 
 
 # --- a commit without a sure answer -------------------------------------------

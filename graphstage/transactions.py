@@ -28,6 +28,12 @@ _OUT_OF_MEMORY = {
     "TransactionMemoryLimit",
     "TransactionOutOfMemoryError",
 }
+LONGEST_TIMEOUT = 10**9  # seconds; the driver sends milliseconds, in 64 bits
+_ENDED = {
+    "LockClientStopped",  # during a wait for a lock, for whatever reason
+    "TransactionTimedOut",
+    "TransactionTimedOutClientConfiguration",
+}
 
 
 def stop_if_asked(stopped: Stopped) -> None:
@@ -83,10 +89,41 @@ def _reason(exc) -> str:
     return (exc.message or str(exc)).rstrip(". ")
 
 
+def check_timeout(timeout: float | None) -> None:
+    if timeout is not None and not 0 < timeout <= LONGEST_TIMEOUT:
+        raise ValueError(f"'timeout' must be above 0 and at most {LONGEST_TIMEOUT} seconds, not {timeout!r}")
+
+
 def is_out_of_memory(code: str | None) -> bool:
     """Whether the status code of a refusal says that a transaction was larger
     than the server has memory for."""
     return (code or "").rpartition(".")[2] in _OUT_OF_MEMORY
+
+
+def _ran_out_of_time(
+    exc: ApplyError,
+    began: float,
+    timeout: float | None,
+) -> bool:
+    """Whether the database ended a transaction for its time limit. Its answer
+    is the same when an operator ends a wait for a lock, so the clock decides."""
+    if timeout is None or (exc.code or "").rpartition(".")[2] not in _ENDED:
+        return False
+
+    return time.monotonic() - began >= timeout
+
+
+def _out_of_time(exc: ApplyError, timeout: float) -> ApplyError:
+    """The refusal with the limit as its reason, in place of the list of
+    possible ones that the database gives."""
+    refused = str(exc).removesuffix(_reason(exc.__cause__))
+
+    return ApplyError(
+        f"{refused}the transaction ran longer than the {timeout:g} s of `--timeout`; another program "
+        "may hold a lock that it waits for",
+        code=exc.code,
+        retryable=True,
+    )
 
 
 # --- transactions -------------------------------------------------------------
@@ -98,19 +135,30 @@ def write_transaction(
     work: Callable[[object], T],
     *,
     stopped: Stopped = None,
+    timeout: float | None = None,
 ) -> T:
     """What `work(tx)` returns, once its transaction is stored.
 
     A refusal that is retryable, such as a deadlock, runs the work again in a
     new transaction, for up to 30 seconds. Raises ApplyError for a refusal, and
     the driver's IncompleteCommit when nobody can tell whether the transaction
-    was stored."""
+    was stored.
+
+    The database ends a transaction that runs for longer than `timeout`
+    seconds, also while it waits for a lock, and that one is not run again. A
+    commit that has begun is carried out."""
+    check_timeout(timeout)
     wait, last_try = FIRST_WAIT, None
 
     while True:
+        began = time.monotonic()
+
         try:
-            return _stored(driver, database, work)
+            return _stored(driver, database, work, timeout)
         except ApplyError as exc:
+            if _ran_out_of_time(exc, began, timeout):
+                raise _out_of_time(exc, timeout) from exc.__cause__
+
             last_try = last_try or time.monotonic() + RETRY_SECONDS
 
             if not exc.retryable or time.monotonic() + wait > last_try:
@@ -125,9 +173,10 @@ def _stored(
     driver,
     database: str | None,
     work: Callable[[object], T],
+    timeout: float | None,
 ) -> T:
     with driver.session(database=database) as session:
-        with _transaction(session) as tx:
+        with _transaction(session, timeout) as tx:
             result = work(tx)
             _commit(tx)
 
@@ -187,9 +236,10 @@ def _unsettled(what_happened: str) -> Exception:
 
 def _is_refusal_of_commit(exc) -> bool:
     """Whether the database has rolled back after this error at the commit: an
-    error of the client, a temporary one of the transaction, such as a
-    deadlock, or a lack of memory. A cluster's NotALeader is another temporary
-    error, and the new leader can still store that commit."""
+    error of the client, such as a time limit that ran out, a temporary one of
+    the transaction, such as a deadlock, or a lack of memory. A cluster's
+    NotALeader is another temporary error, and the new leader can still store
+    that commit."""
     from neo4j.exceptions import ClientError
 
     return (
@@ -200,7 +250,10 @@ def _is_refusal_of_commit(exc) -> bool:
 
 
 @contextmanager
-def _transaction(session) -> Iterator[object]:
+def _transaction(
+    session,
+    timeout: float | None = None,
+) -> Iterator[object]:
     """A transaction of the session, rolled back when the block is left with an
     error that the database and the driver did not raise. The rollback gives
     up the lock on the ledger.
@@ -221,7 +274,7 @@ def _transaction(session) -> Iterator[object]:
     from neo4j.exceptions import DriverError, Neo4jError
 
     with refusals("the start of a transaction"):
-        tx = session.begin_transaction()
+        tx = session.begin_transaction(timeout=timeout)
 
     handled = sys.exception()
 

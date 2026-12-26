@@ -47,6 +47,7 @@ from .ops import CompileError, CompileWarning
 from .plan import FOREIGN_RELATIONSHIPS, Plan, describe_entry, read_plan, render_plan, write_plan
 from .show import absence, compare, describe, find
 from .text import visible, visible_block
+from .transactions import LONGEST_TIMEOUT, check_timeout
 
 DIFFERENT = 1
 FAILED = 2
@@ -358,6 +359,7 @@ def _apply(args: argparse.Namespace) -> int:
             foreign=args.foreign,
             transaction_rows=args.transaction_rows,
             takeover_wait=args.takeover_wait,
+            timeout=args.timeout,
             stopped=stopped,
             progress=_say_progress,
         )
@@ -412,6 +414,7 @@ def _load(args: argparse.Namespace) -> int:
             foreign=args.foreign,
             transaction_rows=args.transaction_rows,
             takeover_wait=args.takeover_wait,
+            timeout=args.timeout,
             stopped=stopped,
             planned=say_plan,
             progress=_say_progress,
@@ -604,7 +607,7 @@ def _clear(args: argparse.Namespace) -> int:
     with _database(args, writes=True) as (driver, stopped):
         from .db import clear_graph
 
-        cleared = clear_graph(driver, args.database, stopped=stopped)
+        cleared = clear_graph(driver, args.database, timeout=args.timeout, stopped=stopped)
 
     _say(
         f"cleared: {cleared.nodes} node(s), and with them {cleared.foreign_relationships} relationship(s) "
@@ -634,6 +637,19 @@ def _seconds(text: str) -> float:
 
     if not value >= 0:
         raise argparse.ArgumentTypeError(f"{text} is no number of seconds")
+
+    return value
+
+
+def _time_limit(text: str) -> float:
+    value = float(text)
+
+    try:
+        check_timeout(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{text} is no number of seconds above 0 and at most {LONGEST_TIMEOUT}"
+        ) from None
 
     return value
 
@@ -744,6 +760,13 @@ def _parser() -> argparse.ArgumentParser:
         "Relationships of other programs go with the nodes that they are on. Other nodes stay.",
     )
 
+    for writer in (apply, load, clear):
+        writer.add_argument(
+            "--timeout", metavar="seconds", type=_time_limit,
+            help="end a transaction that runs for longer, such as one that waits for a lock of another program "
+            "(the server's own limit)",
+        )
+
     for reader in (plan, load, check, show):
         reader.add_argument("--repo", metavar="path", default=".", help="the data repository (.)")
         reader.add_argument(
@@ -761,9 +784,9 @@ def _parser() -> argparse.ArgumentParser:
 
 """
 What the command adds to a refusal that can pass by itself, such as a deadlock
-or a wait for a lock that ran out.
+or a wait for a lock that ran out of time.
 """
-RUN_AGAIN = "; the database reports the cause as temporary, so run the same command again"
+RUN_AGAIN = "; this can pass by itself, so run the same command again"
 
 # What the errors of a commit or of a plan mean for each command that cannot carry on.
 WITH_ERRORS = {

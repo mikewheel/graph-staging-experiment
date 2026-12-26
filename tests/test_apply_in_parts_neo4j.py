@@ -460,6 +460,35 @@ def test_an_error_part_of_the_way_says_where_the_database_stands(db):
     assert contents(db) == contents_of(second)
 
 
+def test_a_load_that_runs_out_of_time_at_the_ledger_is_taken_over_by_the_next_one(
+    db,
+):
+    """The mark keeps the id of the call that stopped, since the removal of the
+    id needs the same lock. The database takes the lock back after 20 seconds."""
+    apply_plan(db, first_plan())
+
+    with db.session() as session, session.begin_transaction(timeout=20) as other:
+
+        def hold_the_ledger() -> None:
+            other.run("MATCH (m:_StagingMeta) SET m.held = true").consume()
+
+        with pytest.raises(ApplyError, match=f"the lock on the ledger.* this call stored 2 of {STEPS} "):
+            apply_plan(
+                db,
+                second_plan(),
+                transaction_rows=1,
+                timeout=0.5,
+                progress=after(2, hold_the_ledger),
+            )
+
+        assert read_ledger(db).loading.id is not None
+
+        other.rollback()
+
+    assert apply_plan(db, second_plan(), takeover_wait=0).resumed
+    assert contents(db) == contents_of(SECOND)
+
+
 def interrupt(driver, plan: Plan, step: int) -> ApplyInterrupted:
     """Stop an apply once it has stored `step` transactions of one row."""
     stored = []

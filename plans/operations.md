@@ -5,10 +5,9 @@
 | [A workflow for a data repository](#a-workflow-for-a-data-repository) | A page with a workflow to copy, in three jobs | S to write, M to prove |
 | [Plans that go back or delete much](#plans-that-go-back-or-delete-much) | The guards of `gse load` for `gse plan` and `gse apply` | S |
 | [Checking against a plan file](#checking-against-a-plan-file) | `gse check plan.json`, which runs no manifest | S |
-| [A time limit for a transaction](#a-time-limit-for-a-transaction) | A limit for each statement that waits | S |
 | [Names of the settings](#names-of-the-settings) | The names that `cypher-shell` reads, and one for the database | S |
 | [Amazon Neptune](#amazon-neptune) | Neo4j only, until somebody has a cluster and a use for it | S, then L |
-| [Smaller gaps](#smaller-gaps) | Three fixes | S each |
+| [Smaller gaps](#smaller-gaps) | Four fixes | S to M |
 
 ## A workflow for a data repository
 
@@ -113,32 +112,6 @@ B, once a workflow in three jobs is in use.
 2. `__main__.py`: a file name in place of a ref.
 3. Tests: equal, different, and a plan of another commit.
 
-## A time limit for a transaction
-
-### Today
-
-- A transaction that waits for a lock of another program waits as long as the server allows. Neo4j has no limit by default.
-- A deadlock is tried again for 30 seconds.
-- A transaction that is larger than the memory of the server is refused, and the message names `--transaction-rows`.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. As today | Ctrl-C ends a wait at the next statement, or at once when pressed twice | | A job that nobody watches |
-| B. `--timeout <seconds>` | The driver gives each transaction a limit. The database ends it, and nothing of it is stored | S | The right number: 5,000 rows take under a second on a laptop, and more on a busy server |
-| C. A smaller transaction after a refusal for lack of memory | The load cuts the rest in half and goes on | M | A server that lacks memory for other reasons |
-
-### Recommended
-
-B, without a limit by default. A limit of the server ends as a refusal today, with the code of the database. C when a load has to run on servers whose memory its operator does not know.
-
-### Steps
-
-1. `transactions.py`: the limit on `begin_transaction`, and the two codes for an expired one as a refusal that can be tried again.
-2. `__main__.py`: the option on `apply`, `load` and `clear`.
-3. Tests on Neo4j: a lock that another session holds.
-
 ## Names of the settings
 
 ### Today
@@ -201,4 +174,5 @@ A. B when somebody has a cluster and a use for it, and C only after the probe.
 |---|---|---|
 | Two releases of graphstage on one database | `gse load` of an older release finds a graph of a newer compiler, and plans from the graph back to what it compiles itself | A refusal unless `--allow-rewind` is given |
 | Relationships of other programs | They matter only when a load deletes a node, and nothing lists them before | `gse check --foreign` counts them by type |
+| A server with little memory | A transaction that is larger than its memory is refused, and the message names `--transaction-rows` | The load cuts the rest in half and goes on, as `gse clear` does |
 | What was applied | The ledger has the commit and the number of loads | The time, the commit before, and the `sha256` of the plan, printed by `gse ledger --verbose` |
