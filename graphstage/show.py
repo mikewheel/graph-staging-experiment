@@ -136,8 +136,8 @@ def _properties(
     origins: Mapping[str, str],
 ) -> list[str]:
     given = {
-        name: f"{visible(name)} = {written(value)}"
-        for name, value in props.items()
+        name: f"{visible(name)} = {written(props[name])}"
+        for name in origins
     }
     width = max(
         (

@@ -118,11 +118,12 @@ compiler = Compiler(sys.argv[1])
 
 for before, after in zip([None, *sys.argv[2:]], sys.argv[2:]):
     plan = compiler.plan(before, after)
-    sys.stdout.buffer.write((write_plan(plan) + render_plan(plan)).encode())
+    files = [source.files for source in compiler.compile(after).sources.values()]
+    sys.stdout.buffer.write(f"{write_plan(plan)}{render_plan(plan)}{files}".encode())
 """
 
 
-def test_a_plan_has_the_same_text_in_every_process(tmp_path):
+def test_plans_and_records_have_one_order_in_every_process(tmp_path):
     """Python gives the elements of a set another order in each process."""
     for seed in (5, 6, 7):  # histories with nodes of two labels
         repo, commits = commit_all(tmp_path / f"history-{seed}", history_of(seed, COMMITS))

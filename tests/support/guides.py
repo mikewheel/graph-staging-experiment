@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from graphstage import Compiled
+from graphstage.facts import Facts
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GSE = [sys.executable, "-m", "graphstage"]
@@ -68,7 +69,7 @@ def written_graph(compiled: Compiled) -> list[str]:
     and one for each relationship."""
     return [
         *(
-            f"({source.facts.key} :{':'.join(sorted(source.facts.labels))}{_props(source.facts.props)})"
+            f"({source.facts.key} :{':'.join(sorted(source.facts.labels))}{_props(_as_given(source.facts))})"
             for source in compiled.sources.values()
         ),
         *(
@@ -76,6 +77,15 @@ def written_graph(compiled: Compiled) -> list[str]:
             for (src, rel, dst), props in compiled.graph.edges.items()
         ),
     ]
+
+
+def _as_given(facts: Facts) -> dict[str, object]:
+    """The properties of a node in the order of its record, as `gse show`
+    prints them. A graph holds them by name."""
+    return {
+        name: facts.props[name]
+        for name in facts.origins
+    }
 
 
 def _props(props: Mapping[str, object]) -> str:

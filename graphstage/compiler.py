@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property, partial
 from itertools import chain
@@ -28,7 +28,7 @@ from .facts import Facts, declared_names, evaluate, signature
 from .gitio import TreeView
 from .loader import load_rules
 from .mistakes import Mistake, entries
-from .model import Edge, Key, NodeRecord, Snapshot
+from .model import Edge, Key, Snapshot
 from .ops import CompileError, CompileWarning, PendingEdge
 from .plan import Plan
 from .references import PathReference, Statement, type_problem
@@ -43,6 +43,14 @@ A number that is raised when a commit compiles to another graph than before. A
 graph that was loaded under another one is compared whole before it is changed.
 """
 COMPILE_VERSION = 1
+
+
+"""
+What a compile keeps. The first question that a rule asked stands under the
+signature, with a dict that holds the next question under each answer to it,
+and so on. The facts stand under the last answer.
+"""
+_Kept = dict[object, Facts | tuple[tuple[str, str], dict]]
 
 
 @dataclass(frozen=True)
@@ -74,13 +82,13 @@ class Compiler:
     """Compiles commits of one repository, given as a path or as a
     `pygit2.Repository`.
 
-    It keeps the facts of every source that it has evaluated, so a source that
-    two commits share is evaluated once. A new compiler starts without
-    them."""
+    It keeps the facts of the last two commits that it has compiled, so a
+    source that the next one shares with them is not evaluated again. A new
+    compiler starts without them."""
 
     def __init__(self, repo: pygit2.Repository | str | os.PathLike):
         self.repo = repo if isinstance(repo, pygit2.Repository) else pygit2.Repository(os.fspath(repo))
-        self._kept: dict[object, Facts | tuple[tuple[str, str], dict]] = {}
+        self._kept: tuple[_Kept, _Kept] = ({}, {})  # of the last commit, and of the one before it
 
     def compile(self, ref) -> Compiled:
         """The graph of a commit or of a tree. Raises RulesError when its
@@ -115,43 +123,66 @@ class Compiler:
         found = Found()
 
         if rules is not None:
-            found = find_sources(rules, tree, partial(self._facts_of, rules, tree))
+            kept: _Kept = {}
+            found = find_sources(rules, tree, partial(self._facts_of, kept, rules, tree))
+            self._kept = (kept, self._kept[0])
 
         return _put_together(tree, rules, found)
 
     def _facts_of(
         self,
+        kept: _Kept,
         rules: Rules,
         tree: TreeView,
         candidate: Candidate,
         parent: Parent | None,
     ) -> Facts:
-        """The facts of a candidate, evaluated or kept.
+        """The facts of a candidate, evaluated or kept. `kept` gets those of
+        the commit that is compiled.
 
         What the facts depend on beside the signature are the answers to the
-        questions that the rules asked. `_kept` holds the first question under
-        the signature, with a dict that holds the next question under each
-        answer to it, and so on. The facts stand under the last answer."""
+        questions that the rules asked."""
         digest = signature(rules, candidate, parent)
-        kept, reply = self._kept, digest
+        ask = partial(answer, candidate=candidate, parent=parent, tree=tree)
+        found = None
 
-        while isinstance(found := kept.get(reply), tuple):
-            question, kept = found
-            reply = answer(question, candidate, parent, tree)
+        for each in (kept, *self._kept):
+            found = found or _held(each, digest, ask)
 
-        if found is not None:
-            return found
+        found = found or evaluate(rules, candidate, parent, tree)
+        _hold(kept, digest, found)
 
-        facts = evaluate(rules, candidate, parent, tree)
-        kept, reply = self._kept, digest
+        return found
 
-        for question, next_reply in facts.asked:
-            _, kept = kept.setdefault(reply, (question, {}))
-            reply = next_reply
 
-        kept[reply] = facts
+def _held(
+    kept: _Kept,
+    digest: str,
+    ask: Callable[[tuple[str, str]], object],
+) -> Facts | None:
+    """The facts under a signature and the answers of today, if there are
+    any."""
+    reply = digest
 
-        return facts
+    while isinstance(found := kept.get(reply), tuple):
+        question, kept = found
+        reply = ask(question)
+
+    return found
+
+
+def _hold(
+    kept: _Kept,
+    digest: str,
+    facts: Facts,
+) -> None:
+    reply = digest
+
+    for question, next_reply in facts.asked:
+        _, kept = kept.setdefault(reply, (question, {}))
+        reply = next_reply
+
+    kept[reply] = facts
 
 
 def _put_together(
@@ -235,7 +266,7 @@ class _Together:
 
         self._refuse_shared_keys()
         self.nodes = {
-            key: NodeRecord(sources[0].facts.labels, sources[0].facts.props)
+            key: sources[0].facts.node
             for key, sources in self.holders.items()
             if self._is_sound(sources)
         }

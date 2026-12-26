@@ -298,6 +298,28 @@ def test_a_graph_does_not_change_after_it_is_made():
     assert graph == Snapshot({"k": refuge(tags=["reeds"])}, {("k", "NEAR", "k"): {"by": ["reeds"]}})
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda props: props.update(name="Otterbank"),
+        lambda props: props.setdefault("miles", 3),
+        lambda props: props.pop("name"),
+        lambda props: props.clear(),
+        lambda props: props.__setitem__("name", "Otterbank"),
+        lambda props: props.__delitem__("name"),
+        lambda props: props.__ior__({"miles": 3}),
+    ],
+)
+def test_the_properties_in_a_graph_cannot_be_changed(change):
+    """Graphs and plans of one process share them."""
+    props = refuge(name="Quillbrook").props
+
+    with pytest.raises(TypeError, match="make a dict of it first"):
+        change(props)
+
+    assert props == {"name": "Quillbrook"}
+
+
 def test_a_problem_at_a_file_name_that_is_no_unicode_can_still_be_written():
     """The name of a data file or of a manifest reaches every text of an entry,
     and half of a surrogate pair in one of them would stop the plan file."""

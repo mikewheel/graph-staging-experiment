@@ -19,13 +19,14 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from types import MappingProxyType
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
 from .gitio import TreeView
 from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
-from .model import frozen_props
+from .model import NodeRecord, frozen_props
 from .node import FieldRules, Findings, Node, Problem, how_to_take, take_the_fields
 from .references import (
     ABSENT,
@@ -70,6 +71,12 @@ class Facts:
     asked: tuple[tuple[tuple[str, str], object], ...]
     used: frozenset[str]
     tested: tuple[tuple[str, str], ...]
+
+    @cached_property
+    def node(self) -> NodeRecord:
+        """The node that they give. Each graph that holds it has this object,
+        so a comparison of two graphs passes over it."""
+        return NodeRecord(self.labels, self.props)
 
 
 def evaluate(
@@ -348,8 +355,8 @@ class _Evaluation:
             ),
             key=key,
             labels=frozenset(findings.labels.union(*declared)),
-            props=MappingProxyType(dict(findings.props)),  # copies, since a manifest can keep the node
-            origins=MappingProxyType(dict(findings.origins)),
+            props=frozen_props(findings.props),
+            origins=MappingProxyType(dict(findings.origins)),  # a copy, since a manifest can keep the node
             statements=tuple(findings.statements),
             paths=tuple(findings.paths),
             on_delete="cascade" if may_go else "block",
