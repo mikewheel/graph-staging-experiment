@@ -280,7 +280,7 @@ EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))
 (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
 ```
 
-A record without the field gives no relationship, and a field with one entry counts as a list of one. A field that `key_from` reads is no property of the node.
+A record without the field gives no relationship, and a field with one entry counts as a list of one. A rule takes the name of one field: a path such as `address.region` and a mark such as `managers[]` are refused. A field that `key_from` reads is no property of the node.
 
 | Argument | Meaning |
 |---|---|

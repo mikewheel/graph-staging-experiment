@@ -134,6 +134,27 @@ def test_a_mapping_gives_a_property_another_name_than_its_field():
             lambda: EdgeRule("links", "NEAR", key_from="to", props_from=("miles", "")),
             "props_from must be a tuple of names, got ('miles', '')",
         ),
+        (
+            lambda: EdgeRule("managers[]", "MANAGED_BY", key_from="agency"),
+            "field names the field 'managers[]'; write 'managers', also for a field that holds a list",
+        ),
+        (
+            lambda: EdgeRule("address.region", "IN_REGION"),
+            "field names the field 'address.region', and takes one name, where this is a path",
+        ),
+        (
+            lambda: EdgeRule("links", type_from="type", key_from="to.id"),
+            "key_from names the field 'to.id', and takes one name",
+        ),
+        (
+            lambda: EdgeRule("links", type_from="types[]", key_from="to"),
+            "type_from names the field 'types[]'; write 'types'",
+        ),
+        (
+            lambda: EdgeRule("links", "NEAR", key_from="to", props_from={"miles": "way.miles"}),
+            "props_from names the field 'way.miles', and takes one name",
+        ),
+        (lambda: FieldIdentity("meta.id"), "field names the field 'meta.id', and takes one name"),
         (lambda: EdgeRule("links", "NEAR", key_from=0), "key_from must be the name of a field"),
         (lambda: EdgeRule("links", "NEAR", key_from=""), "key_from must be the name of a field"),
         (
@@ -536,6 +557,8 @@ class Tracks(NodeManifest):
         ('parent_required = "yes"', "parent_required must be True, False or a method (self, ctx)"),
         ("parent_required = lambda self: True", "parent_required is called with (ctx), and takes"),
         ('flatten = "address"', "flatten must be a tuple of names, got the text 'address'"),
+        ('flatten = ("address.at",)', "flatten names the field 'address.at', and takes one name"),
+        ('flatten = {"stops[]": ""}', "flatten names the field 'stops[]'; write 'stops'"),
         ('flatten = {"address": None}', "flatten must give each field a prefix that is text"),
         ('ignore_fields = "notes"', "ignore_fields must be a tuple of names, got the text 'notes'"),
         (

@@ -76,6 +76,23 @@ def names_problem(value: object) -> str | None:
     return None if is_a_list_of_names else f"must be a tuple of names, got {shown(value)}"
 
 
+def field_problem(name: object) -> str | None:
+    """For the name of one field of a file or an entry. A path into a field,
+    which `ignore_fields` takes, would name nothing here."""
+    if not isinstance(name, str) or not name:
+        return f"must be the name of a field, got {shown(name)}"
+
+    listed = re.fullmatch(r"([^\[\].]+)\[\d*\]", name)
+
+    if listed:
+        return f"names the field {name!r}; write {listed[1]!r}, also for a field that holds a list"
+
+    if re.search(r"[\[\].]", name):
+        return f"names the field {name!r}, and takes one name, where this is a path into a field"
+
+    return None
+
+
 def call_problem(function: object, *arguments: str) -> str | None:
     """For a value that is called with the named arguments. A function whose
     parameters Python cannot tell passes."""
@@ -436,12 +453,7 @@ class EdgeRule:
     incoming: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.field, str) or not self.field:
-            raise ValueError(
-                'EdgeRule: field must be the name of a field, such as "region", got '
-                f"{shown(self.field)}"
-            )
-
+        _require("EdgeRule", "field", field_problem(self.field))
         owner = f'EdgeRule("{self.field}")'
         self._check_the_type(owner)
         self._check_the_entry(owner)
@@ -474,8 +486,8 @@ class EdgeRule:
         for name in ("type_from", "key_from"):
             value = getattr(self, name)
 
-            if value is not None and not (isinstance(value, str) and value):
-                raise ValueError(f"{owner}: {name} must be the name of a field, got {shown(value)}")
+            if value is not None:
+                _require(owner, name, field_problem(value))
 
         fields = self.props_from
 
@@ -489,7 +501,8 @@ class EdgeRule:
                 for name in fields
             )
 
-        for name, _ in pairs:
+        for name, read in pairs:
+            _require(owner, "props_from", field_problem(read))
             _require(owner, "props_from", property_problem(name))
 
         for name, given in (("type_from", self.type_from), ("props_from", pairs)):
@@ -579,11 +592,7 @@ class FieldIdentity:
     field: str
 
     def __post_init__(self) -> None:
-        if not isinstance(self.field, str) or not self.field:
-            raise ValueError(
-                'FieldIdentity: field must be the name of a field, such as "id", got '
-                f"{shown(self.field)}"
-            )
+        _require("FieldIdentity", "field", field_problem(self.field))
 
     def describe(self) -> str:
         return f'FieldIdentity("{self.field}")'

@@ -27,6 +27,7 @@ from .manifest import (
     PathIdentity,
     call_problem,
     choice_problem,
+    field_problem,
     gate_problem,
     is_abstract,
     is_plain_name,
@@ -343,15 +344,19 @@ def _list_of(kind: type) -> Callable[[object], tuple]:
 
 
 def _prefixes(value: object) -> Mapping[str, str]:
-    if not isinstance(value, Mapping):
+    is_a_mapping = isinstance(value, Mapping)
+    _refuse(names_problem(list(value) if is_a_mapping else value))
+
+    for name in value:
+        _refuse(field_problem(name))
+
+    if not is_a_mapping:
         return types.MappingProxyType({
             name: f"{name}_"
-            for name in _names(value)
+            for name in value
         })
 
-    _refuse(names_problem(list(value)))
-
-    for name, prefix in value.items():
+    for prefix in value.values():
         if not isinstance(prefix, str):
             raise _Refused(f"must give each field a prefix that is text, got {shown(value)}")
 
