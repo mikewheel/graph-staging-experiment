@@ -1,8 +1,8 @@
-"""AGENTS.md: its commands, its example and its check script work as written.
+"""AGENTS.md: its examples, its commands and the output that it quotes.
 
-The guide is followed by agents with nobody watching, so the tests take the
-code out of the file itself: the example repository is compiled, each `gse`
-command is parsed, and the check script is run against a database.
+An agent follows the guide with nobody watching, so the tests take the code
+out of the file itself. The examples are compiled, and the procedure is run in
+an empty folder and against a database.
 """
 
 from __future__ import annotations
@@ -10,487 +10,407 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
-import shlex
 import subprocess
 import sys
+from datetime import date, datetime, time
 from pathlib import Path
 
-import pygit2
 import pytest
+import yaml
 
-from graphstage import build_plan, materialize, render_plan
-from graphstage.__main__ import _parser
-from graphstage.db import init_ledger
-from tests.support.compiler_harness import mini_repo
+import graphstage
+from graphstage import (
+    Compiler,
+    DocumentError,
+    EdgeRule,
+    Label,
+    NodeManifest,
+    __version__,
+    read_document,
+    render_plan,
+)
+from graphstage.node import CODES
+from tests.support.database import run
+from tests.support.guides import GSE, REPO_ROOT, Block, blocks_of, files_of, masked, written_graph
+from tests.support.repos import mini_repo
 
 pytestmark = pytest.mark.compiler
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
 GUIDE = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-BLOCKS = re.findall(r"^```(\w*)\n(.*?)^```$", GUIDE, flags=re.S | re.M)
-FILE_HEADER = re.compile(r"# ([\w./-]+\.(?:py|ya?ml|json))")
-COMMIT_ID = re.compile(r"\b[0-9a-f]{40}\b|\b[0-9a-f]{7}\b")
-SETUP_FILES = {".gitignore": ".env\n.venv/\nplan.json\nplan.txt\n"}
+BLOCKS = blocks_of("AGENTS.md")
+RULES = "manifests/graph.py"
 
 
-def block_starting(text: str) -> str:
-    """The one code block of the guide that starts with `text`."""
-    (found,) = [
-        body
-        for _, body in BLOCKS
-        if body.startswith(text)
+def blocks_in(section: str) -> list[Block]:
+    found = [
+        block
+        for block in BLOCKS
+        if block.section == section
     ]
+    assert found, f"AGENTS.md has no code block under {section!r}"
 
     return found
 
 
-def example_files() -> dict[str, str]:
-    """The manifests and data files the guide gives, by the path each block
-    names in its first line."""
-    files = {}
-
-    for _, body in BLOCKS:
-        named = FILE_HEADER.fullmatch(body.splitlines()[0])
-
-        if named:
-            files[named.group(1)] = body
-
-    return files
+def section_of(heading: str) -> str:
+    """The text under a heading, up to the next one."""
+    return re.split(r"^#+ ", GUIDE.split(f"# {heading}\n", 1)[1], maxsplit=1, flags=re.M)[0]
 
 
-def gse_commands() -> list[str]:
-    """Every `gse` command in a shell block, without its redirection."""
-    lines = [
+EXAMPLE = files_of(blocks_in("An example"))
+
+
+def compiled(tmp_path: Path, files: dict[str, str]):
+    repo, _, head = mini_repo(tmp_path / "graph", files)
+
+    return Compiler(repo).compile(head)
+
+
+def with_the_classes_of(rules: str, classes: str) -> str:
+    """The module with each of these classes in the place of the one that has
+    its name, or at the end, and with every name of graphstage."""
+    for body in re.split(r"\n\n\n(?=class )", classes.strip()):
+        name = re.match(r"class (\w+)", body)[1]
+        parts = re.split(r"\n\n\n(?=class )", rules.strip())
+        kept = [
+            body if part.startswith(f"class {name}(") else part
+            for part in parts
+        ]
+        rules = "\n\n\n".join(kept if body in kept else [*kept, body])
+
+    return re.sub(r"^from graphstage import .*$", "from graphstage import *", rules, flags=re.M)
+
+
+# --- the examples -------------------------------------------------------------
+
+
+def test_the_example_gives_the_graph_that_the_guide_shows(tmp_path):
+    result = compiled(tmp_path, EXAMPLE)
+
+    assert result.errors == result.warnings == result.unused == ()
+    assert sorted(written_graph(result)) == sorted(blocks_in("An example")[-1].text.splitlines())
+
+
+MODELS = list(dict.fromkeys(
+    block.section
+    for block in BLOCKS
+    if block.text.startswith("(") and block.section != "An example"
+))
+PLACES = {
+    "refuge": "refuges/{}/refuge.yaml",
+    "region": "regions/{}.yaml",
+    "agency": "agencies/{}.yaml",
+}
+
+
+@pytest.mark.parametrize("section", MODELS)
+def test_a_model_gives_the_graph_that_the_guide_shows(tmp_path, section):
+    """The classes of the section stand in for those of the example. A node
+    that its result names and that has no file gets one with a key alone."""
+    blocks = blocks_in(section)
+    (classes,) = [
+        block.text
+        for block in blocks
+        if block.language == "python"
+    ]
+    shown = blocks[-1].text.splitlines()
+    files = files_of(blocks)
+    keys = re.findall(r"^id: (\S+)$", "\n".join(files.values()), flags=re.M)
+
+    for kind, name in re.findall(r"\((\w+)-([\w-]+)\)", blocks[-1].text):
+        if f"{kind}-{name}" not in keys:
+            files[PLACES[kind].format(name)] = f"id: {kind}-{name}\n"
+
+    files[RULES] = with_the_classes_of(EXAMPLE[RULES], classes)
+    result = compiled(tmp_path, files)
+    given = [
         line
-        for language, body in BLOCKS
-        if language == "bash"
-        for line in body.splitlines()
+        for line in written_graph(result)
+        if line.startswith(tuple(f"({key})" for key in keys))
     ]
 
-    return [
-        re.split(r" > |;", line.split(".venv/bin/gse ", 1)[1])[0]
-        for line in lines
-        if ".venv/bin/gse " in line
-    ]
+    assert (result.errors, result.warnings) == ((), ())
+    assert set(shown) <= set(written_graph(result))
+
+    if "]->(" in blocks[-1].text:
+        assert given == shown
 
 
-CHECK_SCRIPT = block_starting('"""Compare the Neo4j database')
-
-
-def load_layout_tool():
-    spec = importlib.util.spec_from_file_location(
-        "check_layout",
-        REPO_ROOT / "tools" / "check_layout.py",
-    )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-
-    return module
-
-
-# --- without a database -------------------------------------------------------
-
-
-def test_the_example_compiles_to_the_plan_the_guide_quotes(tmp_path):
-    files = example_files()
-    repo, empty, head = mini_repo(tmp_path / "graph", {**SETUP_FILES, **files}, parent_files=SETUP_FILES)
-
-    plan = build_plan(repo, empty, head)
-
-    assert sorted(files) == [
-        "manifests/people.py",
-        "manifests/teams.py",
-        "people/alice.yaml",
-        "teams/analytics.yaml",
-    ]
-    assert render_plan(plan).splitlines()[1:] == block_starting("Phase 1").splitlines()
-
-
-def test_the_two_models_compile_as_written(tmp_path):
-    """The numbered authors of a paper, and the label that two types share."""
+def test_the_modules_of_the_guide_share_a_base_class(tmp_path):
     files = {
-        **SETUP_FILES,
-        **example_files(),
-        "manifests/papers.py": block_starting("# manifests/papers.py"),
-        "manifests/entities.py": block_starting("# manifests/entities.py"),
-        "papers/first.yaml": "id: paper-first\nauthor_1: person-alice\n",
+        "manifests/graph.py": "from graphstage import GraphRules\n\n\nclass Graph(GraphRules):\n    pass\n",
+        "regions/harbor.yaml": EXAMPLE["regions/harbor.yaml"],
+        **files_of(blocks_in("Several modules")),
     }
-    repo, _, head = mini_repo(tmp_path / "graph", files, parent_files=SETUP_FILES)
+    result = compiled(tmp_path, files)
 
-    graph = materialize(repo, head)
+    assert result.errors == result.warnings == result.unused == ()
+    assert written_graph(result) == ['(region-harbor :Region {id: "region-harbor", name: "Harbor Region"})']
 
-    assert ("paper-first", "WRITTEN_BY", "person-alice") in graph.edges
-    assert graph.nodes["person-alice"].labels == {"Entity", "Person"}
 
-
-def test_every_gse_command_in_the_guide_parses():
-    commands = gse_commands()
-    parsed = []
-
-    for command in commands:
-        if command.strip() == "--help":
-            continue
-
-        arguments = shlex.split(re.sub(r'"\$\([^)]*\)"', "LEDGER", command))
-        parsed.append(vars(_parser().parse_args(arguments)))
-
-    assert len(commands) >= 5
-    assert {"command": "plan", "from_ref": "empty", "to_ref": "HEAD", "repo": ".", "out": "plan.json"} in parsed
-    assert {"command": "plan", "from_ref": "LEDGER", "to_ref": "HEAD", "repo": ".", "out": "plan.json"} in parsed
-    assert {"command": "apply", "plan_file": None, "init": "HEAD", "repo": "."} in parsed
-    assert {"command": "apply", "plan_file": "plan.json", "init": None, "repo": "."} in parsed
-
-
-def test_the_guide_lists_the_error_codes_of_the_reference():
-    """The codes of the guide's error table are those of SPEC §4, and each
-    is one the compiler can report."""
-
-    def codes(text: str) -> set[str]:
-        return set(re.findall(r"^\| `([A-Z][A-Z_]+)` \|", text, flags=re.M))
-
-    reference = (REPO_ROOT / "SPEC.md").read_text(encoding="utf-8")
-    compiler = (REPO_ROOT / "graphstage" / "compile.py").read_text(encoding="utf-8")
-    errors = codes(GUIDE.split("## Errors")[1].split("## Limits")[0])
-    warnings = {"REIDENTIFICATION", "NO_MANIFESTS"}
-
-    assert len(errors) == 8
-    assert errors == codes(reference.split("## 4. Ops")[1].split("## 5. Ordering")[0]) - warnings
-
-    for code in errors:
-        assert f'"{code}"' in compiler
-
-
-def test_the_check_script_follows_the_layout_rules():
-    compile(CHECK_SCRIPT, "check_graph.py", "exec")
-
-    assert load_layout_tool().check("check_graph.py", CHECK_SCRIPT) == []
-
-
-def test_the_check_script_has_every_mode_the_guide_names():
-    modes = set(re.findall(r"check_graph\.py (--[a-z]+)", GUIDE))
-
-    assert modes == {"--ledger", "--reset"}
-
-    for mode in modes:
-        assert f'"{mode}" in sys.argv' in CHECK_SCRIPT
-
-
-# --- against a database -------------------------------------------------------
-
-
-@pytest.fixture()
-def db(neo4j_driver):
-    """The driver, with the database wiped before and after each test."""
-
-    def wipe():
-        with neo4j_driver.session() as session:
-            session.run("MATCH (n) DETACH DELETE n")
-
-    wipe()
-    yield neo4j_driver
-    wipe()
-
-
-@pytest.fixture()
-def loaded(db, tmp_path):
-    """The guide's example repository with its check script, loaded into the
-    database. Gives the folder and the id of the loaded commit."""
-    folder = tmp_path / "graph"
-    repo, _, head = mini_repo(folder, {**SETUP_FILES, **example_files()}, parent_files=SETUP_FILES)
-    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
-    init_ledger(db, repo, head)
-
-    return folder, str(head)
-
-
-def run_check(folder: Path, *arguments: str) -> subprocess.CompletedProcess:
-    """Run the check script from the repository root, as the guide says to.
-    The driver fixture has put the database settings into the environment."""
-    return subprocess.run(
-        [sys.executable, "check_graph.py", *arguments],
-        capture_output=True,
-        text=True,
-        cwd=folder,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
-    )
-
-
-@pytest.mark.neo4j
-def test_the_check_passes_on_a_loaded_database_as_the_guide_quotes(loaded):
-    folder, head = loaded
-
-    result = run_check(folder)
-    quoted = block_starting("ledger initialized at").splitlines()[1:-1]
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.splitlines()[0] == f"ledger  {head}"
-    assert COMMIT_ID.sub("COMMIT", result.stdout).splitlines() == [
-        COMMIT_ID.sub("COMMIT", line)
-        for line in quoted
-    ]
-
-
-@pytest.mark.neo4j
-def test_the_check_prints_the_commit_the_database_is_at(loaded):
-    folder, head = loaded
-
-    result = run_check(folder, "--ledger")
-
-    assert (result.returncode, result.stdout) == (0, f"{head}\n")
-
-
-@pytest.mark.neo4j
-def test_the_check_reports_what_was_changed_by_hand(loaded, db):
-    folder, _ = loaded
-    db.execute_query("MATCH (n:_Staged {_key: 'person-alice'}) SET n.name = 'Changed', n.age = 1")
-    db.execute_query("MATCH (:_Staged {_key: 'person-alice'})-[r:MEMBER_OF]->() DELETE r")
-    db.execute_query("CREATE (:_Staged:Person {_key: 'person-stray', id: 'person-stray'})")
-
-    result = run_check(folder)
-
-    assert result.returncode == 1
-    failures = [
-        line
-        for line in result.stdout.splitlines()
-        if line.startswith("FAIL")
-    ]
-
-    assert failures == [
-        "FAIL: node 'person-stray' is in the database and not in the commit",
-        "FAIL: node 'person-alice': age is 1, the commit gives absent; "
-        "name is 'Changed', the commit gives 'Alice Nguyen'",
-        "FAIL: edge ('person-alice', 'MEMBER_OF', 'team-analytics') is missing from the database",
-    ]
-
-
-@pytest.mark.neo4j
-def test_the_check_counts_a_relationship_that_is_there_twice(loaded, db):
-    folder, _ = loaded
-    db.execute_query(
-        "MATCH (a:_Staged {_key: 'person-alice'}), (b:_Staged {_key: 'team-analytics'}) "
-        "CREATE (a)-[:MEMBER_OF]->(b)"
-    )
-
-    result = run_check(folder)
-
-    assert result.returncode == 1
-    assert "edges   2 in the database, 1 in the commit" in result.stdout
-    assert (
-        "FAIL: edge ('person-alice', 'MEMBER_OF', 'team-analytics') is in the database 2 times"
-        in result.stdout
-    )
-
-
-@pytest.mark.neo4j
-def test_the_check_counts_a_node_key_that_is_there_twice(loaded, db):
-    """The constraint of a first load rules it out, until someone drops it."""
-    folder, _ = loaded
-    db.execute_query("DROP CONSTRAINT graphstage_staged_key")
-    db.execute_query(
-        "MATCH (n:_Staged {_key: 'person-alice'}) CREATE (twin:_Staged:Person) SET twin = properties(n)"
-    )
-
-    result = run_check(folder)
-
-    assert result.returncode == 1
-    assert "nodes   3 in the database, 2 in the commit" in result.stdout
-    assert "FAIL: node 'person-alice' is in the database 2 times" in result.stdout
-
-
-@pytest.mark.neo4j
-def test_the_check_reports_what_no_file_gives(loaded, db):
-    """One node has no key, and a label was added to a node of the graph."""
-    folder, _ = loaded
-    db.execute_query(
-        "CREATE (:_Staged {id: 'x'})-[:KNOWS]->(:_Staged {_key: 'b'})-[:KNOWS]->(:_Staged {_key: 'c'})"
-    )
-    db.execute_query("MATCH (n:_Staged {_key: 'person-alice'}) SET n:Boss")
-    db.execute_query("MATCH (n:_Staged {_key: 'team-analytics'}) DETACH DELETE n")
-
-    result = run_check(folder)
-
-    assert result.returncode == 1, result.stderr
-    assert result.stdout.splitlines()[4:] == [
-        "FAIL: node 'team-analytics' is missing from the database",
-        "FAIL: node None is in the database and not in the commit",
-        "FAIL: node 'b' is in the database and not in the commit",
-        "FAIL: node 'c' is in the database and not in the commit",
-        "FAIL: node 'person-alice': labels are ['Boss', 'Person'], the commit gives ['Person']",
-        "FAIL: edge ('person-alice', 'MEMBER_OF', 'team-analytics') is missing from the database",
-        "FAIL: edge ('b', 'KNOWS', 'c') is in the database and not in the commit",
-        "FAIL: edge (None, 'KNOWS', 'b') is in the database and not in the commit",
-    ]
-
-
-@pytest.mark.neo4j
-@pytest.mark.parametrize("arguments", [[], ["--ledger"]])
-@pytest.mark.parametrize(
-    "by_hand, found",
-    [
-        ("MATCH (m:_StagingMeta) REMOVE m.applied_ref", "1: [None]"),
-        ("MATCH (m:_StagingMeta) SET m.applied_ref = ''", "1: ['']"),
-        ("CREATE (:_StagingMeta)", "2: ["),
-    ],
-    ids=["no commit", "an empty commit", "a second node"],
-)
-def test_the_check_refuses_a_ledger_that_no_plan_can_start_from(
-    loaded,
-    db,
-    by_hand,
-    found,
-    arguments,
-):
-    folder, _ = loaded
-    db.execute_query(by_hand)
-
-    result = run_check(folder, *arguments)
-
-    assert (result.returncode, result.stdout) == (1, "")
-    assert f"one ledger node with a commit, and this database has {found}" in result.stderr
-
-
-@pytest.mark.neo4j
-@pytest.mark.parametrize(
-    "in_the_clone, problem",
-    [
-        (False, "does not name a commit in this repository"),
-        (True, "compile failed: PARSE_ERROR(people/bob.yaml)"),
-    ],
-)
-def test_the_check_says_why_it_cannot_build_the_graph(
-    db,
-    tmp_path,
-    in_the_clone,
-    problem,
-):
-    """The clone lacks the commit, or an earlier release loaded one that this
-    release refuses."""
-    folder = tmp_path / "graph"
-    files = {**SETUP_FILES, **example_files()}
-    broken = {**files, "people/bob.yaml": "id: person-bob\nid: person-bob\n"}
-    repo, old, new = mini_repo(folder, broken, parent_files=files)
-    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
-    init_ledger(db, repo, old)
-    db.execute_query(
-        "MATCH (m:_StagingMeta) SET m.applied_ref = $ref",
-        ref=str(new) if in_the_clone else "1" * 40,
-    )
-
-    result = run_check(folder)
-    (line,) = result.stderr.splitlines()
-
-    assert (result.returncode, result.stdout) == (1, "")
-    assert line.startswith("FAIL: cannot build the graph of the commit the database is at: ")
-    assert line.endswith(problem)
-
-
-@pytest.mark.neo4j
-@pytest.mark.parametrize("compiles", [True, False])
-def test_a_rebuild_deletes_nothing_unless_head_compiles(
-    db,
-    tmp_path,
-    compiles,
-):
-    """Step 11, run as it stands in the guide."""
-    folder = tmp_path / "graph"
-    files = {**SETUP_FILES, **example_files()}
-    bob = "id: person-bob\n" if compiles else "id: person-bob\nid: person-bob\n"
-    repo, old, new = mini_repo(folder, {**files, "people/bob.yaml": bob}, parent_files=files)
-    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
-    init_ledger(db, repo, old)
-    python = shlex.quote(sys.executable)
-    commands = block_starting(".venv/bin/gse plan HEAD HEAD")
-    commands = commands.replace(".venv/bin/gse", f"{python} -m graphstage")
-    commands = commands.replace(".venv/bin/python", python)
-
-    result = subprocess.run(
-        ["sh", "-c", commands],
-        capture_output=True,
-        text=True,
-        cwd=folder,
-        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
-    )
-    left = db.execute_query("MATCH (n:_Staged) RETURN count(n) AS nodes").records[0]["nodes"]
-
-    assert run_check(folder, "--ledger").stdout == f"{new if compiles else old}\n"
-    assert left == (3 if compiles else 2)
-    assert ("deleted the graph" in result.stdout) is compiles
-    assert ("exit status 0" in result.stdout) is compiles
-
-
-@pytest.mark.neo4j
-def test_the_check_tells_an_integer_from_a_float(db, tmp_path):
-    folder = tmp_path / "graph"
-    files = {
-        **SETUP_FILES,
-        **example_files(),
-        "teams/analytics.yaml": "id: team-analytics\nname: Analytics\nfloor: 3\n",
+def test_every_declaration_of_the_table_is_one_of_graphstage():
+    names = {
+        **vars(graphstage),
+        "Agencies": Label("Agency"),
+        "Refuges": Label("Refuge"),
     }
-    repo, _, head = mini_repo(folder, files, parent_files=SETUP_FILES)
-    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
-    init_ledger(db, repo, head)
-    db.execute_query("MATCH (n:_Staged {_key: 'team-analytics'}) SET n.floor = 3.0")
+    column = [
+        row.split(" | ")[1]
+        for row in section_of("From the data to a declaration").splitlines()
+        if row.startswith("| ")
+    ]
+    codes = [
+        cell.strip("`")
+        for cell in column
+        if cell.startswith("`")
+    ]
+    known = {*vars(NodeManifest), *EdgeRule.__dataclass_fields__}
 
-    result = run_check(folder)
+    assert len(codes) == 11
 
-    assert result.returncode == 1
-    assert "FAIL: node 'team-analytics': floor is 3.0, the commit gives 3" in result.stdout
+    for code in codes:
+        given = eval(f"dict({code})" if re.match(r"\w+ ?=", code) else f"dict(edges={code})", names)
+
+        assert given.keys() <= known
+
+        if given.keys() <= EdgeRule.__dataclass_fields__.keys():
+            EdgeRule("near", **{"type": None if "type_from" in given else "NEAR", "key_from": "to", **given})
 
 
-@pytest.mark.neo4j
-def test_the_check_says_when_the_database_is_behind_head(loaded):
-    folder, head = loaded
-    subprocess.run(
-        [
-            "git", "-c", "user.name=guide", "-c", "user.email=guide@graph-staging.local",
-            "commit", "--quiet", "--allow-empty", "-m", "later",
+def test_the_guide_has_the_models_it_is_meant_to_have():
+    """A section whose blocks are written in another form would be passed over."""
+    assert len(MODELS) == 4
+
+
+def test_the_python_blocks_follow_the_layout_of_the_repository():
+    spec = importlib.util.spec_from_file_location("check_layout", REPO_ROOT / "tools" / "check_layout.py")
+    layout = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = layout
+    spec.loader.exec_module(layout)
+
+    for block in BLOCKS:
+        if block.language == "python":
+            assert layout.check(block.section, block.text) == []
+
+
+# --- what is not loaded, and rules that apply to nothing ----------------------
+
+
+def test_the_quoted_warning_is_that_of_a_misspelled_marker(tmp_path):
+    files = EXAMPLE | {"refuges/fernhollow/refuge.yml": "id: refuge-fernhollow\n"}
+    repo, _, head = mini_repo(tmp_path / "graph", files)
+
+    assert blocks_in("Unclaimed files")[0].text in render_plan(Compiler(repo).plan(None, head))
+
+
+def test_the_quoted_ignore_paths_cover_the_files_of_other_tools(tmp_path):
+    rules = with_the_classes_of(EXAMPLE[RULES], blocks_in("Unclaimed files")[1].text)
+    others = {".github/workflows/load.yaml": "on: push\n", "lookups/names/short.yaml": "a: b\n"}
+
+    assert len(compiled(tmp_path / "before", EXAMPLE | others).warnings) == 2
+    assert compiled(tmp_path / "after", EXAMPLE | others | {RULES: rules}).warnings == ()
+
+
+def test_a_misspelled_field_shows_among_the_unused_rules_alone(tmp_path):
+    rules = EXAMPLE[RULES].replace('"region", "IN_REGION"', '"regoin", "IN_REGION"')
+    repo, _, head = mini_repo(tmp_path / "graph", EXAMPLE | {RULES: rules})
+    plan = Compiler(repo).plan(None, head)
+
+    assert blocks_in("Unused rules")[0].text in render_plan(plan)
+    assert (plan.warnings, plan.errors, plan.pending) == ((), (), ())
+
+
+def test_every_code_of_the_guide_is_one_of_graphstage():
+    named = set(re.findall(r"`([A-Z]+(?:_[A-Z]+)+)`", GUIDE)) - {"HAS_TRACK", "PARENT_OF"}
+
+    assert "UNCLAIMED_FILE" in GUIDE
+    assert named and named <= CODES
+
+
+# --- data files ---------------------------------------------------------------
+
+READ_AS = {
+    "A number": (int, float),
+    "A truth value": bool,
+    "A date": date,
+    "A date with a time": datetime,
+    "A time of day": time,
+}
+
+
+def test_text_without_quotes_is_read_as_the_guide_says():
+    rows = re.findall(r"^\| (`.*) \| (An? [^|]*) \|$", section_of("Text without quotes in YAML"), flags=re.M)
+
+    assert {said for _, said in rows} == {*READ_AS, "An error that says what to write"}
+
+    for written, said in rows:
+        for text in re.findall(r"`([^`]+)`", written):
+            data = f"field: {text}\n".encode()
+
+            if said not in READ_AS:
+                with pytest.raises(DocumentError):
+                    read_document(data, ".yaml")
+
+                continue
+
+            value = read_document(data, ".yaml")["field"]
+
+            assert isinstance(value, READ_AS[said]), text
+            assert isinstance(value, datetime) == (said == "A date with a time")
+            assert isinstance(value, bool) == (said == "A truth value")
+            assert read_document(f'field: "{text}"\n'.encode(), ".yaml") == {"field": text}
+
+
+@pytest.fixture(scope="module")
+def dumper():
+    """The class of the guide, as a program gets it that copies the block."""
+    names: dict[str, object] = {}
+    exec(compile(blocks_in("Many files")[0].text, "dumper.py", "exec"), names)
+
+    return names["Dumper"]
+
+
+def test_the_dumper_writes_every_value_so_that_it_is_read_back(dumper):
+    record = {
+        "id": "refuge-quillbrook",
+        "gate": time(9, 30),
+        "gates": [time(6, 5), time(18, 45, 30, 250_000)],
+        "opened": date(1987, 5, 2),
+        "counted": datetime(2026, 11, 2, 9, 0),
+        "size": 12,
+        "share": 1e16,
+        "guided": False,
+        "texts": [
+            "09:30", "6:30", "09:30:15.5", "2026-11-02", "2026-11-02T09:00", "2026-1-2", "01849", "1e3", "0o17",
+            "-.5", "12", "1.10", "yes", "null", "~", "", " lot #4", "a: b", "two\nlines", "a\u2028b", "caf\u00e9",
         ],
+    }
+    written = yaml.dump(record, Dumper=dumper, sort_keys=False, allow_unicode=True)
+
+    assert read_document(written.encode(), ".yaml") == record
+    assert written.startswith("id: refuge-quillbrook\ngate: 09:30:00\n")
+
+
+def test_safe_dump_alone_turns_a_text_into_a_time():
+    """The reason for the class of the guide."""
+    written = yaml.safe_dump({"gate": "09:30"})
+
+    assert read_document(written.encode(), ".yaml") == {"gate": time(9, 30)}
+
+
+# --- the commands -------------------------------------------------------------
+
+
+def test_the_link_for_a_copy_of_the_guide_leads_to_the_reference_of_this_version():
+    assert f"https://github.com/mikewheel/graph-staging-experiment/blob/v{__version__}/SPEC.md" in GUIDE
+
+
+@pytest.fixture()
+def folder(tmp_path) -> Path:
+    """The data repository after steps 1 to 3 of the procedure: the lines of
+    step 1 that install nothing, and the files of the example."""
+    folder = tmp_path / "my-graph"
+    folder.mkdir()
+    (setup,) = blocks_in("1. Create the repository")
+
+    for line in setup.text.splitlines():
+        if line.startswith(("git ", "printf ")):
+            follow(line, folder)
+
+    for path, text in EXAMPLE.items():
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_text(text, encoding="utf-8")
+
+    return folder
+
+
+def follow(commands: str, folder: Path) -> str:
+    """What the lines of a shell block print, with this checkout as the
+    installed graphstage."""
+    git = {
+        f"GIT_{role}_{what}": value
+        for role in ("AUTHOR", "COMMITTER")
+        for what, value in (("NAME", "guide"), ("EMAIL", "guide@graph-staging.local"))
+    }
+    ran = subprocess.run(
+        ["sh", "-c", commands.replace(".venv/bin/gse", " ".join(map(quoted, GSE)))],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
         cwd=folder,
-        check=True,
+        env={**os.environ, **git, "PYTHONPATH": str(REPO_ROOT), "PYTHONIOENCODING": "utf-8"},
     )
 
-    result = run_check(folder)
-
-    assert result.returncode == 1
-    assert f"FAIL: the database is at {head[:7]} and HEAD is " in result.stdout
+    return ran.stdout
 
 
-@pytest.mark.neo4j
-def test_the_check_lists_a_file_no_manifest_matches(db, tmp_path):
-    folder = tmp_path / "graph"
-    files = {**SETUP_FILES, **example_files(), "places/oslo.yaml": "id: place-oslo\n"}
-    repo, _, head = mini_repo(folder, files, parent_files=SETUP_FILES)
-    (folder / "check_graph.py").write_text(CHECK_SCRIPT, encoding="utf-8")
-    init_ledger(db, repo, head)
+def quoted(word: str) -> str:
+    return f"'{word}'"
 
-    result = run_check(folder)
 
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.splitlines()[3:] == [
-        "files   3 data files, 1 matched by no manifest",
-        "  not in the graph: places/oslo.yaml",
-    ]
+def test_the_first_plan_prints_what_the_guide_quotes(folder):
+    commands, shown = blocks_in("4. Commit and plan")
+
+    assert masked(follow(commands.text, folder)) == masked(shown.text)
 
 
 @pytest.mark.neo4j
-def test_a_reset_removes_the_graph_and_leaves_other_data(loaded, db):
-    folder, head = loaded
-    db.execute_query("CREATE (:Note {text: 'kept'})")
+def test_the_procedure_leads_to_a_graph_that_equals_the_commit(db, folder):
+    follow(blocks_in("4. Commit and plan")[0].text, folder)
+    commands, shown = blocks_in("5. Load and check")
 
-    result = run_check(folder, "--reset")
-    left = db.execute_query("MATCH (n) RETURN labels(n) AS labels").records
+    assert masked(follow(commands.text, folder)) == masked(shown.text)
 
-    assert (result.returncode, result.stdout) == (0, "deleted the graph and its ledger\n")
-    assert [record["labels"] for record in left] == [["Note"]]
+    marker = folder / "refuges" / "quillbrook" / "refuge.yaml"
+    marker.write_text(marker.read_text(encoding="utf-8").replace("role: owner", "role: partner"), encoding="utf-8")
+    review, load = blocks_in("Changing the graph")
+    printed = follow(review.text, folder)
 
-    unloaded = run_check(folder, "--ledger")
+    assert "exit status 0\n" in printed
+    assert "Summary: 1 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)\n" in printed
+    assert "set: role" in (folder / "plan.txt").read_text(encoding="utf-8")
+    assert follow(load.text, folder).endswith(": 4 node(s), 3 relationship(s)\nexit status 0\n")
+    assert follow("git status --short", folder) == ""
+    assert follow(".venv/bin/gse check HEAD; echo $?", folder).endswith("\n0\n")
 
-    assert unloaded.returncode == 1
-    assert unloaded.stdout == ""
-    assert "and this database has 0: []" in unloaded.stderr
 
-    init_ledger(db, pygit2.Repository(str(folder)), head)
+@pytest.mark.neo4j
+def test_a_plan_from_the_graph_removes_drift_and_leaves_what_others_added(
+    db,
+    folder,
+):
+    follow(blocks_in("4. Commit and plan")[0].text, folder)
+    follow(blocks_in("5. Load and check")[0].text, folder)
+    run(db, "MATCH (n {_key: 'refuge-quillbrook'}) SET n.name = 'Quill', n:Popular")
+    run(db, "MATCH (n {_key: 'refuge-quillbrook'}) CREATE (:Note {text: 'kept'})-[:ABOUT]->(n)")
 
-    assert run_check(folder).returncode == 0
+    assert follow(".venv/bin/gse check; echo $?", folder).endswith("\n1\n")
 
+    repair, look = blocks_in("A graph that differs from its commit")
+
+    assert follow(repair.text, folder).endswith(": 4 node(s), 3 relationship(s)\nexit status 0\n")
+    assert len(run(db, "MATCH (:Note)-[:ABOUT]->(:Refuge {name: 'Quillbrook Preserve'}) RETURN 1")) == 1
+
+    run(
+        db,
+        "MATCH (a {_key: 'track-otter-loop'}), (b {_key: 'region-harbor'}) CREATE (a)-[:IN_REGION]->(b)",
+    )
+
+    assert follow(".venv/bin/gse check; echo $?", folder).endswith("\n0\n")
+    assert [
+        list(row.values())
+        for row in run(db, look.text)
+    ] == [["track-otter-loop", "IN_REGION", "region-harbor"]]
+
+
+@pytest.mark.neo4j
+def test_the_query_of_the_guide_reads_the_graph_of_the_example(db, folder):
+    follow(blocks_in("4. Commit and plan")[0].text, folder)
+    follow(blocks_in("5. Load and check")[0].text, folder)
+    (command,) = blocks_in("Querying the graph")
+    (query,) = re.findall(r'"(MATCH .*)"', command.text)
+
+    assert [
+        list(row.values())
+        for row in run(db, query)
+    ] == [["Quillbrook Preserve", "owner", "Tamberly Lands"]]

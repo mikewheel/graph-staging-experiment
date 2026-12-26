@@ -1,233 +1,525 @@
 # Tutorial
 
-A walk through the demo repository: a small set of people and teams whose history has one behaviour per commit. The commit ids are the same on every machine, so the output below is what the commands print.
+A walk through the demo repository, which holds people, teams and projects. Each commit of its history shows one behaviour. The commit ids are the same on every computer, so the commands print what is quoted here.
 
 ## Before starting
 
+The [README](../README.md) describes the setup, with the `.env` for the database. On the computer:
+
 ```bash
-just build          # once: builds the dev image
-just fixture        # builds the demo repositories under fixtures/
-just shell          # a shell inside the container
+just neo4j          # an empty database, for the last steps
+just fixture        # builds the demo repository
+just shell          # opens a shell in the container
 ```
 
-Inside the container:
+In that shell:
 
 ```bash
 cd fixtures/people-and-teams
 alias gse="python -m graphstage"
 ```
 
-## 1. The repository
+## 1. The history
 
 ```
-$ git log --oneline main
-9b3dd74 F2: people.py switches identity to email — mass re-identification
-41aa24c F1: add manifests/contractors.py — schema change, zero data files
-3577758 E1: delete teams/analytics.yaml — cascade
-2e0a503 D2: frank loses employee_no — a label comes off
-678ac64 D1: frank has email and employee_no — labels stack
-6187f86 C4: carol's mentor moves to people/robert.yaml — edge churn
-4b56006 C3: add erin — dave's auto-edge can now land
-b43cf94 C2: dave's buddy names a file that does not exist
-1957588 C1: carol's mentor names people/alice.yaml — an auto-edge
-88480e1 B2: alice's id becomes alicia in place — the identity trap
-a556a6c B1: rename bob.yaml to robert.yaml, same id inside
-747d650 A4: change alice's name — a property update, nothing else
-f944a7f A3: add teams/mna.yaml — the pending edge can now land
-773115c A2: add bob, whose team mna does not exist yet
-6ca9758 A1: add alice and analytics — two nodes, one declared edge
-f678f65 A0: manifests only — empty graph
+$ git log --oneline --reverse main
+68cd52a A0: the rules for people and teams
+b266d81 A1: add alice and the analytics team
+39eaf21 A2: add bob, whose team has no file yet
+f10fdf1 A3: add the team of bob
+257482a A4: change the name of alice
+ea99c6d B1: rename bob.yaml to robert.yaml
+cd39f69 B2: change the id of alice to alicia
+2ff2464 C1: add carol, whose mentor is the path of alice.yaml
+e94e963 C2: add dave, whose buddy is a path without a file
+d852d45 C3: add the buddy of dave
+e57e1d1 C4: change the mentor of carol
+553b1f8 D1: add frank and heidi, and a label for employees
+053fc25 D2: remove the employee number of frank
+7e18bcb E1: delete the analytics team
+1d7626b E2: alice joins the team of bob
+d76ec17 F1: add the project atlas, which is a folder
+02fd1f5 F2: list the members of atlas
+8f80747 F3: add two milestones in the folder of atlas
+b6e04e2 F4: name the relationship between a project and a milestone
+a3827ae F5: add links that name their own type
+92e03a2 F6: move the folder of atlas
+f82fdbe F7: add the project borealis, with a slip in the name of its file
+4f97412 F8: correct the name of the file
+e93aab4 G1: add a label for people who come from an agency
+1dde8ce G2: take the name of a milestone as its key
 ```
 
-The repository holds two kinds of file:
+Data files lie under `people/`, `teams/` and `projects/`, and the rules under `manifests/`. The first commit has the rules for people and teams, and no data.
 
-| Kind | Where | Role |
-|---|---|---|
-| Data | `people/*.yaml`, `teams/*.yaml` | One file is one node, and its fields are the node's properties |
-| Manifests | `manifests/*.py` | Python classes that say which files become which nodes, what a node's key is and which fields refer to other nodes |
+## 2. Files become nodes
 
-![Two data files and two manifests on the left compile to two nodes and an edge on the right](diagrams/files-to-graph.svg)
-
-## 2. A first plan
-
-Commit A0 holds the manifests and A1 adds alice and her team.
+A1 adds a person and a team:
 
 ```
-$ gse plan f678f65 6ca9758
-Plan: f678f65 -> 6ca9758
+$ git show b266d81:people/alice.yaml
+id: alice
+name: Alice Nguyen
+team: analytics
+$ git show b266d81:teams/analytics.yaml
+id: analytics
+name: Analytics
+```
+
+The rules for people are one class:
+
+```
+$ git show b266d81:manifests/people.py
+from graphstage import EdgeRule, FieldIdentity, NodeManifest
+
+
+class People(NodeManifest):
+    label = "Person"
+    identity = FieldIdentity("id")
+    edges = [EdgeRule("team", "MEMBER_OF", target="teams", on_missing="defer")]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("people/")
+```
+
+The plan from the commit before:
+
+```
+$ gse plan 68cd52a b266d81
+Plan: 68cd52a -> b266d81
 Phase 1 — create nodes:
-  + (alice :Person) props: email, id, name, team
+  + (alice :Person) props: id, name, team
   + (analytics :Team) props: id, name
-Phase 3 — create edges:
+Phase 3 — create edges / set edge props:
   + (alice)-[MEMBER_OF]->(analytics)
-Summary: 3 op(s), 0 pending, 0 warning(s), 0 error(s)
+New names:
+  label Person: 1 node(s)
+  label Team: 1 node(s)
+  relationship type MEMBER_OF: 1 relationship(s)
+  property id: 2 node(s)
+  property name: 2 node(s)
+  property team: 1 node(s)
+Summary: 3 op(s), 0 pending, 6 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
 
-| Line | Reason |
-|---|---|
-| `(alice :Person)` | `manifests/people.py` matches the file and declares `label = "Person"` and `identity = FieldIdentity("id")` |
-| `(alice)-[MEMBER_OF]->(analytics)` | The same manifest declares `EdgeRule(field="team", type="MEMBER_OF", target="teams")`, and alice's file has `team: analytics` |
-| Phases 1 and 3 | A plan runs in five phases: create nodes, set properties and labels, create edges, delete edges, delete nodes |
+![Two data files and the manifests on the left compile to two nodes and a relationship on the right](diagrams/files-to-graph.svg)
 
-`plan.json` holds the same plan with the Cypher statements it runs. Compiling the same two commits again writes the same bytes.
+- `matches` takes every file under `people/`, and `identity` says that its key is in the field `id`.
+- Each field of the file is a property of the node.
+- The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it.
+- `New names` lists what the graph did not have before. A misspelled label or field shows there.
 
-## 3. A reference whose target arrives later
+`plan.json` holds the same plan, for `gse apply plan.json`. The same two commits always give the same file.
 
-A2 adds bob, whose file says `team: mna`. No file defines that team yet, and the rule was declared with `on_missing="defer"`.
+## 3. A reference to a record that comes later
+
+The next commit adds bob, whose file says `team: mna`. No file has that key yet.
 
 ```
-$ gse plan 6ca9758 773115c
-Plan: 6ca9758 -> 773115c
+$ gse plan b266d81 39eaf21
+Plan: b266d81 -> 39eaf21
 Phase 1 — create nodes:
-  + (bob :Person) props: email, id, name, team
-Pending obligations (visible, not applied):
-  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
-Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
+  + (bob :Person) props: id, name, team
+Pending references (each waits for a record):
+  ? (bob)-[MEMBER_OF]->(mna)  [no source has the key mna]
+Summary: 1 op(s), 1 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
 
-Bob's node is created and the edge waits. With the default, `on_missing="fail"`, the plan would hold a `DANGLING_REF` error.
-
-A3 adds `teams/mna.yaml` and changes no other file.
+The rule for `team` says `on_missing="defer"`, so the relationship waits, and every plan lists it until the team is there. Without that argument the plan would hold an error. The next commit adds the team and leaves the file of bob alone:
 
 ```
-$ gse plan 773115c f944a7f
-Plan: 773115c -> f944a7f
+$ gse plan 39eaf21 f10fdf1
+Plan: 39eaf21 -> f10fdf1
 Phase 1 — create nodes:
   + (mna :Team) props: id, name
-Phase 3 — create edges:
+Phase 3 — create edges / set edge props:
   + (bob)-[MEMBER_OF]->(mna)
-Summary: 2 op(s), 0 pending, 0 warning(s), 0 error(s)
+Summary: 2 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
 
-Bob's edge is created although bob's file is not in the diff: every compile resolves the references of every file.
+## 4. Another file name, and another key
 
-## 4. A rename
-
-B1 renames `people/bob.yaml` to `people/robert.yaml` and leaves its content alone.
+B1 renames `people/bob.yaml` to `people/robert.yaml`. The key is a field of the file, so the node stays the same:
 
 ```
-$ gse plan 747d650 a556a6c
-Plan: 747d650 -> a556a6c
+$ gse plan 257482a ea99c6d
+Plan: 257482a -> ea99c6d
   (no state changes)
-Summary: 0 op(s), 0 pending, 0 warning(s), 0 error(s)
+Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
 
-People are keyed by their `id` field, so the node is the same node at any path. In the second demo repository, `fixtures/people-and-teams-path-identity`, people are keyed by path and the same rename deletes one node and creates another.
-
-## 5. An edited key
-
-B2 changes alice's `id` from `alice` to `alicia`.
+B2 changes the `id` of alice to `alicia`, which makes another node:
 
 ```
-$ gse plan a556a6c 88480e1
-Plan: a556a6c -> 88480e1
+$ gse plan ea99c6d cd39f69
+Plan: ea99c6d -> cd39f69
 Phase 1 — create nodes:
-  + (alicia :Person) props: email, id, name, team
-Phase 3 — create edges:
+  + (alicia :Person) props: id, name, team
+Phase 3 — create edges / set edge props:
   + (alicia)-[MEMBER_OF]->(analytics)
 Phase 4 — delete edges:
   - (alice)-[MEMBER_OF]->(analytics)
 Phase 5 — delete nodes:
   - (alice)
 Warnings:
-  ! REIDENTIFICATION people/alice.yaml: identity key edited in place: 'alice' -> 'alicia'; the node keyed 'alice' is destroyed and 'alicia' created
-Summary: 4 op(s), 0 pending, 1 warning(s), 0 error(s)
+  ! REIDENTIFICATION people/alice.yaml: The key was alice and is alicia: the node alice is deleted, and alicia is created
+Summary: 4 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)
 
 wrote plan.json
 ```
 
-The plan deletes the node with the old key and creates one with the new key. It warns because a property that another program added to the old node is lost, and a relationship that it added stops the apply.
+The warning is there because anything that other programs added to the node `alice` goes with it.
 
-## 6. A refused delete
+## 5. A folder as one record
 
-On the branch `e2-block`, the teams manifest changes to `on_delete = "block"` and the next commit deletes `teams/analytics.yaml` while alicia's file still names it.
+F1 adds a project, which has its data in two files:
 
 ```
-$ gse plan 247ca62 1782eae
-Plan: 247ca62 -> 1782eae
+$ git show d76ec17:projects/atlas/project.yaml
+id: atlas
+name: Atlas
+starts: 2026-03-02
+$ git show d76ec17:projects/atlas/budget.yaml
+budget_eur: 120000
+approved: 2026-02-10
+$ git show d76ec17:manifests/projects.py
+from graphstage import FieldIdentity, Folder, NodeManifest, Part
+
+
+class Projects(NodeManifest):
+    label = "Project"
+    identity = FieldIdentity("id")
+    layout = Folder("project.yaml", Part("budget.yaml", optional=True))
+```
+
+A folder with a `project.yaml` is a project, and the fields of its `budget.yaml` join it:
+
+```
+$ gse plan 1d7626b d76ec17
+Plan: 1d7626b -> d76ec17
+Phase 1 — create nodes:
+  + (atlas :Project) props: approved, budget_eur, id, name, starts
+New names:
+  label Project: 1 node(s)
+  property approved: 1 node(s)
+  property budget_eur: 1 node(s)
+  property starts: 1 node(s)
+Summary: 1 op(s), 0 pending, 4 new name(s), 0 warning(s), 0 error(s)
+
+wrote plan.json
+```
+
+`2026-03-02` and `2026-02-10` stand without quotes, so `starts` and `approved` are dates in the database. In quotes they would be text.
+
+## 6. Relationships with properties
+
+F2 lists the members of the project, each with a role and a date:
+
+```
+$ git show 02fd1f5:projects/atlas/project.yaml
+id: atlas
+name: Atlas
+starts: 2026-03-02
+members:
+  - person: bob
+    role: lead
+    since: 2026-03-02
+  - person: carol
+    role: engineer
+    since: 2026-04-13
+$ git show 02fd1f5:manifests/projects.py
+from graphstage import EdgeRule, FieldIdentity, Folder, NodeManifest, Part
+
+
+class Projects(NodeManifest):
+    label = "Project"
+    identity = FieldIdentity("id")
+    layout = Folder("project.yaml", Part("budget.yaml", optional=True))
+    edges = [
+        EdgeRule(
+            "members",
+            "HAS_MEMBER",
+            target="people",
+            key_from="person",
+            props_from=("role", "since"),
+        ),
+    ]
+```
+
+`key_from` names the field of an entry that holds the key of the person. `props_from` names the fields that become properties of the relationship:
+
+```
+$ gse plan d76ec17 02fd1f5
+Plan: d76ec17 -> 02fd1f5
+Phase 3 — create edges / set edge props:
+  + (atlas)-[HAS_MEMBER]->(bob) props: role, since
+  + (atlas)-[HAS_MEMBER]->(carol) props: role, since
+New names:
+  relationship type HAS_MEMBER: 2 relationship(s)
+  relationship property role: 2 relationship(s)
+  relationship property since: 2 relationship(s)
+Summary: 2 op(s), 0 pending, 3 new name(s), 0 warning(s), 0 error(s)
+
+wrote plan.json
+```
+
+## 7. Records in the folder of another record
+
+F3 adds two milestones in the folder of the project:
+
+```
+$ git show 8f80747:projects/atlas/milestones/beta.yaml
+id: atlas-beta
+name: Public beta
+due: 2026-06-30
+```
+
+A record that lies in the folder of another one gets a relationship with it. As no rule names it, its type is `PARENT_OF`:
+
+```
+$ gse plan 02fd1f5 8f80747
+Plan: 02fd1f5 -> 8f80747
+Phase 1 — create nodes:
+  + (atlas-beta :Milestone) props: due, id, name
+  + (atlas-launch :Milestone) props: due, id, name
+Phase 3 — create edges / set edge props:
+  + (atlas)-[PARENT_OF]->(atlas-beta)
+  + (atlas)-[PARENT_OF]->(atlas-launch)
+New names:
+  label Milestone: 2 node(s)
+  relationship type PARENT_OF: 2 relationship(s)
+  property due: 2 node(s)
+Summary: 4 op(s), 0 pending, 3 new name(s), 0 warning(s), 0 error(s)
+
+wrote plan.json
+```
+
+F4 names it with a `ParentEdge` in the rules for milestones. No data file changes:
+
+```
+$ git show b6e04e2:manifests/milestones.py
+from graphstage import FieldIdentity, NodeManifest, ParentEdge
+
+
+class Milestones(NodeManifest):
+    label = "Milestone"
+    identity = FieldIdentity("id")
+    parent_edges = [ParentEdge("HAS_MILESTONE", parent="projects", start="parent")]
+
+    def matches(self, ctx):
+        return "/milestones/" in ctx.path
+$ gse plan 8f80747 b6e04e2
+Plan: 8f80747 -> b6e04e2
+Phase 3 — create edges / set edge props:
+  + (atlas)-[HAS_MILESTONE]->(atlas-beta)
+  + (atlas)-[HAS_MILESTONE]->(atlas-launch)
+Phase 4 — delete edges:
+  - (atlas)-[PARENT_OF]->(atlas-beta)
+  - (atlas)-[PARENT_OF]->(atlas-launch)
+New names:
+  relationship type HAS_MILESTONE: 2 relationship(s)
+Summary: 4 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
+
+wrote plan.json
+```
+
+## 8. A moved folder, and a file that no rule takes
+
+F6 moves the project to `projects/2026/atlas`, with its milestones. All keys are fields, so nothing changes in the graph:
+
+```
+$ gse plan a3827ae 92e03a2
+Plan: a3827ae -> 92e03a2
   (no state changes)
-Pending obligations (visible, not applied):
-  ? (alicia)-[MEMBER_OF]->(analytics)  [unresolved]
-Errors (plan is UNAPPLIABLE):
-  x BLOCKED_DELETE analytics: teams/analytics.yaml: on_delete=block refuses the delete; dependent edges: (alicia)-[MEMBER_OF]->(analytics)
-Summary: 0 op(s), 1 pending, 0 warning(s), 1 error(s)
+Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
-plan is UNAPPLIABLE: fix the errors above and re-plan
+```
+
+F7 adds a second project and misspells the name of its file:
+
+```
+$ gse plan 92e03a2 f82fdbe
+Plan: 92e03a2 -> f82fdbe
+  (no state changes)
+Warnings:
+  ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
+Summary: 0 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)
+
+wrote plan.json
+```
+
+The file is not in the graph, and every plan says so until its name is corrected or `ignore_paths` in the rules covers it. `gse show <path>` gives the reason for one file or folder:
+
+```
+$ gse show projects/2026/borealis f82fdbe
+error: projects/2026/borealis is not in the graph
+  ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
 $ echo $?
 2
 ```
 
-A plan with an error has no ops, and `gse apply` refuses it. On `main`, commit E1 deletes the same file under `on_delete = "cascade"`, and that plan deletes the team and the edge into it.
+## 9. A refused delete
 
-## 7. Apply to a database
-
-Start a database and name it in `.env` as the [README](../README.md) describes. If you ran the example there, the bundled database already holds a commit: replace it with `just neo4j-down` and `just neo4j`. Then open a new shell with `just shell` and repeat the `cd` and the `alias` of [Before starting](#before-starting). `gse apply --init` starts an empty database at a commit:
+The branch `e1-block` sets `on_delete = "block"` for teams, and its last commit deletes a team that alicia still refers to:
 
 ```
-$ gse apply --init 6ca9758
-ledger initialized at 6ca9758; cold start applied: 2 node(s), 1 edge(s)
+$ gse plan 3fe8208 67deb47
+Plan: 3fe8208 -> 67deb47
+Pending references (each waits for a record):
+  ? (alicia)-[MEMBER_OF]->(analytics)  [no source has the key analytics]
+Errors (plan is UNAPPLIABLE):
+  x BLOCKED_DELETE people/alice.yaml: team: still refers to analytics. The node goes, because teams/analytics.yaml is no record any more, and its manifest says on_delete = "block". Change the reference in the same commit, or set on_delete = "cascade" in a commit that is loaded before this one
+Summary: 0 op(s), 1 pending, 0 new name(s), 0 warning(s), 1 error(s)
+
+wrote plan.json
+plan.json holds errors, so it cannot be applied; correct them, commit and plan again
+$ echo $?
+2
 ```
 
-Plan the next commit and apply it:
+A plan with an error holds no changes and cannot be applied. On `main` the teams have `on_delete = "cascade"`, so E1 deletes the same team.
+
+## 10. The database
+
+`gse load` brings the database to a commit. When the database holds a graph from an earlier try, run `gse clear` first. An empty one gets the whole graph:
 
 ```
-$ gse plan 6ca9758 773115c --out plan-a2.json
-Plan: 6ca9758 -> 773115c
-Phase 1 — create nodes:
-  + (bob :Person) props: email, id, name, team
-Pending obligations (visible, not applied):
-  ? (bob)-[MEMBER_OF]->(mna)  [unresolved]
-Summary: 1 op(s), 1 pending, 0 warning(s), 0 error(s)
-
-wrote plan-a2.json
-$ gse apply plan-a2.json
-applied: ledger moved 6ca9758 -> 773115c
+$ gse load f82fdbe
+target: neo4j://neo4j:7687, the default database, user neo4j
+Plan: ∅ -> f82fdbe
+  11 node(s) created, 0 changed, 0 deleted
+  ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
+Summary: 21 op(s), 0 pending, 26 new name(s), 1 warning(s), 0 error(s)
+loaded: the graph is at f82fdbe
+$ gse check
+the graph equals f82fdbe: 11 node(s), 10 relationship(s)
 ```
 
-An apply is one transaction. The database holds a ledger node with the commit its graph reflects, and an apply first checks that the plan starts from that commit. Applying the same plan again fails the check:
+Dates can be compared in Cypher. In the Neo4j browser at http://localhost:7474, this returns Bob Okafor with the role lead:
 
-```
-$ gse apply plan-a2.json
-error: the ledger is at 773115c and this plan starts from 6ca9758, so the graph has moved since the plan was compiled; re-plan from 773115c1ab0ec893064bd518967df2c5524cf844
-```
-
-In the Neo4j browser, every node graphstage manages has the label `_Staged` and its key in the property `_key`:
-
-```
-MATCH (n:_Staged) RETURN n._key, labels(n);
-MATCH (m:_StagingMeta) RETURN m.applied_ref;
+```cypher
+MATCH (:Project {name: "Atlas"})-[member:HAS_MEMBER]->(person:Person)
+WHERE member.since < date("2026-04-01")
+RETURN person.name, member.role
 ```
 
-## 8. The other commits
+Other programs can add nodes and relationships of their own around those of graphstage. A change to a node of graphstage is drift. This does both:
 
-| Commit | Plan |
+```cypher
+MATCH (atlas:Project {name: "Atlas"})
+CREATE (:Note {text: "Ask about the budget"})-[:ABOUT]->(atlas)
+SET atlas.name = "Atlas 2"
+```
+
+`gse check` reports the drift and leaves the note out:
+
+```
+$ gse check
+the graph differs from f82fdbe in 1 place(s):
+  (atlas) name: "Atlas 2" in the database, "Atlas" in the commit
+`gse plan --from-graph f82fdbe` and `gse apply plan.json` bring the graph back to f82fdbe
+$ echo $?
+1
+```
+
+A plan from the graph puts the name back:
+
+```
+$ gse plan --from-graph f82fdbe
+Plan: the graph as read -> f82fdbe
+Phase 2 — set props / flip labels:
+  ~ (atlas) set: name
+Warnings:
+  ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
+Summary: 1 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)
+
+wrote plan.json
+$ gse apply plan.json
+target: neo4j://neo4j:7687, the default database, user neo4j
+applied: the graph is at f82fdbe
+```
+
+The next load starts from the commit that the database is at:
+
+```
+$ gse load e93aab4
+target: neo4j://neo4j:7687, the default database, user neo4j
+Plan: f82fdbe -> e93aab4
+  1 node(s) created, 2 changed, 0 deleted
+Summary: 3 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
+loaded: the graph is at e93aab4
+```
+
+`gse show <key>` prints what became of one record, with the place that each property comes from:
+
+```
+$ gse show atlas e93aab4
+projects/2026/atlas
+  key: atlas
+  labels: Project
+  manifests: projects.Projects
+  files: budget.yaml, project.yaml
+  properties:
+    id = "atlas"           from project.yaml: id
+    name = "Atlas"         from project.yaml: name
+    starts = 2026-03-02    from project.yaml: starts
+    budget_eur = 120000    from budget.yaml: budget_eur
+    approved = 2026-02-10  from budget.yaml: approved
+  relationships:
+    -[HAS_MEMBER]-> bob  (role = "lead", since = 2026-03-02)
+    -[HAS_MEMBER]-> carol  (role = "engineer", since = 2026-04-13)
+    -[HAS_MILESTONE]-> atlas-beta
+    -[HAS_MILESTONE]-> atlas-launch
+    -[REVIEWED_BY]-> heidi
+    -[SPONSORED_BY]-> mna  (share = 0.5)
+```
+
+The last commit takes the name of a milestone as its key in place of the `id`. New keys for all milestones would mean new nodes, so the load is refused:
+
+```
+$ gse load
+target: neo4j://neo4j:7687, the default database, user neo4j
+error: HEAD cannot be loaded; correct these errors and commit:
+  x REIDENTIFICATION_UNSUPPORTED projects/2026/atlas/milestones/beta.yaml: the manifests give this record the key Public beta in place of atlas-beta, and its files did not change. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again
+      rule: milestones.Milestones
+      2 places: projects/2026/atlas/milestones/beta.yaml, projects/2026/atlas/milestones/launch.yaml
+$ echo $?
+2
+```
+
+`gse clear` removes the graph, and the next `gse load` writes that commit from nothing.
+
+## 11. The other commits
+
+| Commit | Shows |
 |---|---|
-| A4 | A changed name is one `SetProps` |
-| C1 | carol's field `mentor: people/alice.yaml` is the path of a data file, so it becomes a `MENTOR` edge with no rule declared |
-| C2 | dave's `buddy` names a path with no file: no edge, no pending edge |
-| C3 | erin's file arrives at that path and dave's `BUDDY` edge is created |
-| C4 | carol's `mentor` changes: one edge deleted, one created |
-| D1 | frank's file matches two manifests and gets both labels, `Person` and `Employee` |
-| D2 | frank loses the field `employee_no`, and the `Employee` label with it |
-| E1 | A team is deleted under `on_delete = "cascade"` |
-| F1 | A new manifest, `contractors.py`, adds the label `Contractor` to two existing nodes. No data file changed |
-| F2 | `people.py` changes its identity field, which would re-key every person. Refused with `REIDENTIFICATION_UNSUPPORTED` |
-| `b3-conflict` | Two manifests give one file different keys: `IDENTITY_CONFLICT` |
-| `b4-duplicate-key` | Two files resolve to one key: `DUPLICATE_KEY` |
+| A4 | A changed name sets one property |
+| C1 | `mentor: people/alice.yaml` is the path of a record, which gives a `MENTOR` relationship without a rule |
+| C2, C3 | A path without a file is plain text. The relationship comes with the file |
+| C4 | Another mentor: one relationship is created and one deleted |
+| D1 | Two manifests take the file of frank, so its node has the labels `Person` and `Employee` |
+| D2 | Without the field `employee_no` the label `Employee` goes |
+| E2 | alicia joins another team |
+| F5 | `links` names the type of each relationship in its entries, with `type_from` |
+| F8 | The corrected file name brings the second project |
+| G1 | A new manifest gives two people the label `Contractor` |
+| `b3-conflict` | Two manifests that give one file different keys: `IDENTITY_CONFLICT` |
+| `b3-agree` | Two manifests that agree on the key: one node with both labels |
+| `b4-duplicate-key` | Two files with one key: `DUPLICATE_KEY` |
 
 ## Next
 
 | For | Read |
 |---|---|
-| Every rule the compiler applies | [SPEC.md](../SPEC.md) |
-| The code, module by module | [graphstage/README.md](../graphstage/README.md) |
-| The terms used here | [glossary.md](glossary.md) |
+| A graph of your own | [AGENTS.md](../AGENTS.md) |
+| Every rule, command and error | [SPEC.md](../SPEC.md) |
+| The terms | [Glossary](glossary.md) |

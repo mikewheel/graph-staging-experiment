@@ -1,7 +1,9 @@
-"""The output that the tutorial and the README quote is what the commands print.
+"""The guides quote what the commands print.
 
-Each ``$ gse ...`` line of a code block is run in the demo repository, and the
-lines under it are compared with what it prints.
+Each `$` line of a code block is run, and the lines under it are compared with
+what it prints: those of the tutorial in the demo repository, and those of the
+README in a repository of the files that the README gives. Every `gse` command
+and every `just` recipe that a guide names has to exist.
 """
 
 from __future__ import annotations
@@ -10,54 +12,47 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
+from graphstage import Compiler
+from graphstage.__main__ import _parser
+from tests.support.database import run
+from tests.support.fixture_repo import COMMITS
+from tests.support.guides import GSE, REPO_ROOT, Block, blocks_of, files_of, masked, written_graph
+from tests.support.repos import mini_repo
+
 pytestmark = pytest.mark.compiler
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+README, TUTORIAL = "README.md", "docs/tutorial.md"
+GUIDES = [README, "AGENTS.md", TUTORIAL, "docs/glossary.md"]
 
 
-def sessions(page: str) -> list[list[tuple[str, str]]]:
-    """The code blocks of a page that start with a `$` prompt, each as its
-    commands with the output quoted under them."""
-    text = (REPO_ROOT / page).read_text(encoding="utf-8")
-    found = []
-
-    for block in re.findall(r"^```\w*\n(\$ .*?)^```$", text, flags=re.S | re.M):
-        commands = re.split(r"^\$ ", block, flags=re.M)[1:]
-        found.append(
-            [
-                tuple(command.split("\n", 1))
-                for command in commands
-            ]
-        )
-
-    return found
+def text_of(page: str) -> str:
+    return (REPO_ROOT / page).read_text(encoding="utf-8")
 
 
-def replay(
-    session: list[tuple[str, str]],
-    repository: Path,
-    folder: Path,
-) -> list[tuple[str, str]]:
-    """The session with what each command really prints, to one stream as in a
+def replay(block: Block, repository: Path, folder: Path) -> str:
+    """The block with what its commands really print, to one stream as in a
     terminal. Plan files are written to `folder`."""
     status = 0
     printed = []
 
-    for command, _ in session:
+    for command in re.findall(r"^\$ (.*)$", block.text, flags=re.M):
+        program, *arguments = shlex.split(command)
+
         if command == "echo $?":
-            printed.append((command, f"{status}\n"))
+            printed.append(f"$ {command}\n{status}\n")
             continue
 
-        program, *arguments = shlex.split(command)
-        assert program == "gse"
+        if program == "gse":
+            line = [*GSE, *arguments, *(["--repo", str(repository)] if arguments[0] != "apply" else [])]
+        else:
+            line = ["git", "-C", str(repository), *arguments]
 
         ran = subprocess.run(
-            [sys.executable, "-m", "graphstage", *arguments, "--repo", str(repository)],
+            line,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             encoding="utf-8",
@@ -65,94 +60,135 @@ def replay(
             env={**os.environ, "PYTHONPATH": str(REPO_ROOT), "PYTHONIOENCODING": "utf-8"},
         )
         status = ran.returncode
-        printed.append((command, ran.stdout))
+        printed.append(f"$ {command}\n{ran.stdout}")
 
-    return printed
-
-
-def named(session: list[tuple[str, str]], word: str) -> bool:
-    return any(
-        command.startswith(f"gse {word}")
-        for command, _ in session
-    )
+    return "".join(printed)
 
 
-PAGES = ["docs/tutorial.md", "README.md"]
-PLANS = [
-    (page, session)
-    for page in PAGES
-    for session in sessions(page)
-    if named(session, "plan") and not named(session, "apply")
+# --- the tutorial -------------------------------------------------------------
+
+DATABASE = "10. The database"
+SESSIONS = [
+    block
+    for block in blocks_of(TUTORIAL)
+    if block.text.startswith("$ ") and block.section != DATABASE
 ]
 
 
 @pytest.mark.parametrize(
-    "page, session",
-    PLANS,
+    "block",
+    SESSIONS,
     ids=[
-        f"{page}: {session[0][0]}"
-        for page, session in PLANS
+        block.text.partition("\n")[0]
+        for block in SESSIONS
     ],
 )
-def test_a_quoted_plan_is_what_gse_prints(
-    page,
-    session,
+def test_the_tutorial_quotes_what_a_command_prints(
+    block,
     fixture_repo,
     tmp_path,
 ):
-    assert replay(session, fixture_repo.path, tmp_path) == session
-
-
-@pytest.mark.parametrize("page", PAGES)
-def test_every_command_at_a_prompt_is_in_a_session(page):
-    """One that `sessions` passes over would be compared with nothing."""
-    text = (REPO_ROOT / page).read_text(encoding="utf-8")
-    commands = [
-        command
-        for session in sessions(page)
-        for command, _ in session
-    ]
-
-    assert commands == re.findall(r"^\s*\$ (.*)$", text, flags=re.M)
-
-
-def test_the_quoted_history_is_that_of_the_demo_repository(fixture_repo):
-    (log,) = [
-        session
-        for session in sessions("docs/tutorial.md")
-        if session[0][0].startswith("git log")
-    ]
-    repo = fixture_repo.repo
-    history = [
-        f"{str(commit.id)[:7]} {commit.message.splitlines()[0]}"
-        for commit in repo.walk(repo.branches["main"].target)
-    ]
-
-    assert log == [("git log --oneline main", "\n".join(history) + "\n")]
+    assert replay(block, fixture_repo.path, tmp_path) == block.text
 
 
 @pytest.mark.neo4j
-def test_the_quoted_applies_are_what_gse_prints(
-    neo4j_driver,
+def test_the_tutorial_quotes_what_the_commands_of_the_database_print(
+    db,
     fixture_repo,
     tmp_path,
 ):
-    """The apply blocks of the tutorial are one session: each starts where
-    the one before it left the database."""
-    applies = [
-        session
-        for session in sessions("docs/tutorial.md")
-        if named(session, "apply")
+    """The blocks are one session: each starts where the one before it left
+    the database. The statements between them are run as in the browser."""
+    blocks = [
+        block
+        for block in blocks_of(TUTORIAL)
+        if block.section == DATABASE
     ]
-    neo4j_driver.execute_query("MATCH (n) DETACH DELETE n")
+    returned = []
 
-    try:
-        printed = [
-            replay(session, fixture_repo.path, tmp_path)
-            for session in applies
-        ]
-    finally:
-        neo4j_driver.execute_query("MATCH (n) DETACH DELETE n")
+    for block in blocks:
+        if block.language == "cypher":
+            returned += [
+                row.values()
+                for row in run(db, block.text)
+            ]
+        else:
+            assert masked(replay(block, fixture_repo.path, tmp_path)) == masked(block.text)
 
-    assert len(applies) == 3
-    assert printed == applies
+    assert returned == [["Bob Okafor", "lead"]]
+    assert "returns Bob Okafor with the role lead" in text_of(TUTORIAL)
+
+
+# --- the README ---------------------------------------------------------------
+
+EDIT = ("role: owner", "role: partner")
+
+
+def test_the_example_of_the_readme_gives_the_graph_and_the_plan_that_it_shows(
+    tmp_path,
+):
+    blocks = blocks_of(README)
+    files = files_of(blocks)
+    (graph,) = [
+        block.text
+        for block in blocks
+        if block.text.startswith("(")
+    ]
+    (plan,) = [
+        block
+        for block in blocks
+        if block.text.startswith("$ ")
+    ]
+    edited = {
+        path: text.replace(*EDIT)
+        for path, text in files.items()
+    }
+    repo, first, _ = mini_repo(tmp_path / "graph", edited, parent_files=files)
+
+    assert "changes `{}` to `{}`".format(*EDIT) in text_of(README)
+    assert edited != files
+    assert written_graph(Compiler(repo).compile(first)) == graph.splitlines()
+    assert masked(replay(plan, tmp_path / "graph", tmp_path)) == masked(plan.text)
+
+
+def test_the_glossary_counts_the_commits_of_the_demo_repository():
+    assert f"Each of its {len(COMMITS)} commits" in text_of("docs/glossary.md")
+
+
+# --- every guide --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("page", GUIDES)
+def test_every_gse_command_that_a_guide_names_parses(page):
+    """Those in the text too, with a word for each `<placeholder>`."""
+    text = re.sub(r'"\$\([^)]*\)"|<[^<>\n]*>', "WORD", text_of(page))
+    commands = re.findall(r"(?:`|^\$ |^\.venv/bin/)gse ([^`\n;>]*)", text, flags=re.M)
+
+    assert commands
+
+    for command in commands:
+        _parser().parse_args(shlex.split(command))
+
+
+@pytest.mark.parametrize("page", GUIDES)
+def test_every_just_recipe_that_a_guide_names_exists(page):
+    recipes = re.findall(r"^([a-z][a-z0-9-]*)[^\n:]*:(?!=)", text_of("justfile"), flags=re.M)
+    named = re.findall(r"(?:`|^)just ([a-z][a-z0-9-]*)", text_of(page), flags=re.M)
+
+    assert set(named) <= set(recipes)
+    assert named or page != README
+
+
+@pytest.mark.parametrize("page", GUIDES)
+def test_every_command_at_a_prompt_is_run_by_a_test(page):
+    """A `$` line in another place than at the start of a block, or in another
+    page, would be compared with nothing."""
+    quoted = [
+        command
+        for block in blocks_of(page)
+        if block.text.startswith("$ ")
+        for command in re.findall(r"^\$ (.*)$", block.text, flags=re.M)
+    ]
+
+    assert quoted == re.findall(r"^\s*\$ (.*)$", text_of(page), flags=re.M)
+    assert page in (README, TUTORIAL) or not quoted
