@@ -93,7 +93,7 @@ class TreeView:
         if isinstance(found, pygit2.Tree):
             self.commit, tree = None, found
         else:
-            commit = resolve_commit(repo, found)
+            commit = resolve_commit(repo, ref)
             self.commit, tree = str(commit.id), self._tree_of(commit)
 
         self.id = str(tree.id)

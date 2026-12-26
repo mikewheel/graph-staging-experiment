@@ -1,0 +1,882 @@
+"""A commit as a whole: keys, references and relationships between its
+records, the lists that go with its graph, and what a compiler keeps between
+two compiles."""
+
+from __future__ import annotations
+
+from datetime import date
+from unittest.mock import ANY
+
+import pytest
+
+from graphstage import compiler as compiler_module
+from graphstage.compiler import COMPILE_VERSION, Compiler
+from graphstage.errors import MissingObjectError, RulesError
+from graphstage.facts import evaluate
+from graphstage.gitio import TreeView
+from graphstage.model import NodeRecord
+from tests.support.commits import Files, compiled, listed, with_imports, without
+from tests.support.repos import GRAPH, LINK, graph_repo, mini_repo, raw_repo, with_graph_rules
+from tests.support.sources import IMPORTS
+
+pytestmark = pytest.mark.compiler
+
+RULES = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml", Part("contact.yaml", optional=True))
+    edges = [
+        EdgeRule("region", "IN_REGION", target=Label("Region")),
+        EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role",), target=Label("Agency")),
+        EdgeRule("near", "NEAR", target=Label("Refuge"), on_missing="defer"),
+    ]
+
+
+class Agencies(NodeManifest):
+    label = "Agency"
+    identity = FieldIdentity("id")
+    edges = [
+        EdgeRule("looks_after", "MANAGED_BY", key_from="refuge", props_from=("since", "role"), incoming=True),
+    ]
+
+    def matches(self, ctx):
+        return ctx.path.startswith("agencies/")
+
+
+class Regions(NodeManifest):
+    label = "Region"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("regions/")
+
+
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = FieldIdentity("id")
+    layout = Folder("track.yaml")
+    parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]
+"""
+MANIFESTS = {"manifests/reserves.py": RULES}
+QUILLBROOK = "refuges/quillbrook/refuge.yaml"
+TAMBERLY = "agencies/tamberly.yaml"
+HARBOR = "regions/harbor.yaml"
+RESERVES: Files = MANIFESTS | {
+    QUILLBROOK: "id: refuge-quillbrook\nregion: regions/harbor.yaml\nopened: 1987-05-02\n",
+    "refuges/quillbrook/contact.yaml": "phone: '555'\n",
+    "refuges/quillbrook/tracks/otter/track.yaml": "id: track-otter-loop\n",
+    TAMBERLY: "id: agency-tamberly-lands\n",
+    HARBOR: "name: Harbor\n",
+}
+
+
+# --- the graph ----------------------------------------------------------------
+
+
+def test_a_commit_compiles_to_the_nodes_and_relationships_of_its_records(
+    tmp_path,
+):
+    managed = RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands, role: owner}]\n"
+    found = compiled(tmp_path, RESERVES | {QUILLBROOK: managed})
+
+    assert listed(found.errors) == []
+    assert dict(found.graph.nodes) == {
+        "refuge-quillbrook": NodeRecord(
+            frozenset({"Refuge"}),
+            {
+                "id": "refuge-quillbrook",
+                "region": "regions/harbor.yaml",
+                "opened": date(1987, 5, 2),
+                "phone": "555",
+            },
+        ),
+        "track-otter-loop": NodeRecord(frozenset({"Track"}), {"id": "track-otter-loop"}),
+        "agency-tamberly-lands": NodeRecord(frozenset({"Agency"}), {"id": "agency-tamberly-lands"}),
+        "regions/harbor.yaml": NodeRecord(frozenset({"Region"}), {"name": "Harbor"}),
+    }
+    assert found.graph.edges == {
+        ("refuge-quillbrook", "IN_REGION", "regions/harbor.yaml"): {},
+        ("refuge-quillbrook", "MANAGED_BY", "agency-tamberly-lands"): {"role": "owner"},
+        ("refuge-quillbrook", "HAS_TRACK", "track-otter-loop"): {},
+    }
+    assert found.compile_version == COMPILE_VERSION
+    assert found.foreign_relationships == "fail"
+
+
+def test_a_plan_says_what_a_load_does_with_relationships_of_other_programs(
+    tmp_path,
+):
+    detach = '\nclass Graph(GraphRules):\n    foreign_relationships = "detach"\n'
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES | {"manifests/reserves.py": RULES + detach})
+
+    assert compiler.plan(old, new).foreign_relationships == "detach"
+    assert compiler.plan(new, old).foreign_relationships == "fail"
+
+
+def test_a_commit_without_data_and_manifests_has_an_empty_graph(tmp_path):
+    """A repository can start from it: the plan to the first records creates
+    them all."""
+    repo, empty, head = mini_repo(
+        tmp_path / "data",
+        with_graph_rules(with_imports(RESERVES)),
+        parent_files={"README.md": "Reserves\n"},
+    )
+    compiler = Compiler(repo)
+    found = compiler.compile(empty)
+
+    assert found.rules is None
+    assert not found.graph.nodes and not found.errors and not found.warnings
+    assert compiler.plan(empty, head).ops == compiler.plan(None, head).ops
+
+
+# --- keys ---------------------------------------------------------------------
+
+
+def test_a_key_that_two_records_have_is_one_error_with_both_places(tmp_path):
+    """A reference to the key is no second mistake."""
+    found = compiled(
+        tmp_path,
+        RESERVES | {
+            "agencies/tamberly-2.yaml": "id: agency-tamberly-lands\n",
+            QUILLBROOK: RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands, role: owner}]\n",
+        },
+    )
+
+    [error] = found.errors
+    assert listed([error]) == [
+        "DUPLICATE_KEY agencies/tamberly-2.yaml: 2 sources have the key agency-tamberly-lands, and a key "
+        "is that of one node"
+    ]
+    assert error.places == (("agencies/tamberly-2.yaml", ""), (TAMBERLY, ""))
+    assert "agency-tamberly-lands" not in found.graph.nodes
+    assert "refuge-quillbrook" in found.graph.nodes
+
+
+# --- references ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("key", "message"),
+    [
+        ("agency-tamberley", "no source has the key agency-tamberley"),
+        ("track-otter-loop", "track-otter-loop is no Agency; its labels are Track, Walk"),
+    ],
+)
+def test_a_reference_without_its_node_is_an_error_at_its_place(
+    tmp_path,
+    key,
+    message,
+):
+    text = RESERVES[QUILLBROOK] + f"managers:\n- {{agency: agency-tamberly-lands}}\n- {{agency: {key}}}\n"
+    rules = RULES.replace('label = "Track"', 'labels = ("Walk", "Track")')
+    found = compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules, QUILLBROOK: text})
+
+    [error] = found.errors
+    assert (error.code, error.file, error.place) == ("DANGLING_REF", QUILLBROOK, "managers[1]")
+    assert error.detail == f"managers[1]: {message}"
+    assert error.key == "refuge-quillbrook"
+    assert error.rule == "manifests/reserves.py: Refuges.edges[1] (managers MANAGED_BY)"
+
+
+def test_a_reference_that_one_of_two_rules_refuses_is_an_error(tmp_path):
+    """The other rule of the field gives the same relationship."""
+    region = 'EdgeRule("region", "IN_REGION", target=Label("Region")),'
+    rules = RULES.replace(region, region + ' EdgeRule("region", "IN_REGION", target=Label("Agency")),')
+    [error] = compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules}).errors
+
+    assert (error.code, error.place) == ("DANGLING_REF", "region")
+
+
+def test_a_reference_that_may_wait_is_pending_until_its_node_is_there(
+    tmp_path,
+):
+    near = RESERVES[QUILLBROOK] + "near: [refuge-fernhollow, track-otter-loop]\n"
+    found = compiled(tmp_path, RESERVES | {QUILLBROOK: near})
+
+    assert not found.errors
+    assert [
+        (edge.dst, edge.missing, edge.reason, edge.gate, edge.places)
+        for edge in found.pending
+    ] == [
+        ("refuge-fernhollow", "dst", "no_source", "", ((QUILLBROOK, "near[0]"),)),
+        ("track-otter-loop", "dst", "gate", "Refuge", ((QUILLBROOK, "near[1]"),)),
+    ]
+    arrived = compiled(
+        tmp_path,
+        RESERVES | {QUILLBROOK: near, "refuges/fernhollow/refuge.yaml": "id: refuge-fernhollow\n"},
+    )
+    assert [edge.dst for edge in arrived.pending] == ["track-otter-loop"]
+    assert ("refuge-quillbrook", "NEAR", "refuge-fernhollow") in arrived.graph.edges
+
+
+def test_the_references_that_wait_are_in_the_order_of_their_places(tmp_path):
+    rules = RULES.replace('target=Label("Region")', 'target=Label("Region"), on_missing="defer"')
+    text = "id: refuge-quillbrook\nregion: regions/marsh.yaml\nnear: [refuge-fernhollow]\n"
+    found = compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules, QUILLBROOK: text})
+
+    assert [
+        place
+        for edge in found.pending
+        for _, place in edge.places
+    ] == ["near[0]", "region"]
+
+
+def test_a_record_with_a_mistake_has_no_pending_references(tmp_path):
+    text = RESERVES[QUILLBROOK] + "near: [refuge-fernhollow]\nphones: {office: '555'}\n"
+    found = compiled(tmp_path, RESERVES | {QUILLBROOK: text})
+
+    assert found.errors and not found.pending
+
+
+def test_a_pending_relationship_has_the_properties_that_it_will_have(tmp_path):
+    rules = RULES.replace('incoming=True', 'incoming=True, on_missing="defer"')
+    looks_after = "looks_after: [{refuge: refuge-fernhollow, since: 2019-04-01, role: owner}]\n"
+    found = compiled(
+        tmp_path,
+        RESERVES | {"manifests/reserves.py": rules, TAMBERLY: RESERVES[TAMBERLY] + looks_after},
+    )
+
+    [edge] = found.pending
+    assert (edge.src, edge.type, edge.dst) == ("refuge-fernhollow", "MANAGED_BY", "agency-tamberly-lands")
+    assert edge.missing == "src"
+    assert edge.props == {"since": date(2019, 4, 1), "role": "owner"}
+
+
+@pytest.mark.parametrize("on_missing", ["fail", "defer"])
+def test_a_reference_to_a_record_with_a_mistake_is_no_second_mistake(
+    tmp_path,
+    on_missing,
+):
+    rules = RULES.replace('target=Label("Agency")', f'target=Label("Agency"), on_missing="{on_missing}"')
+    text = RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands}]\n"
+    broken = RESERVES[TAMBERLY] + "phones: {office: '555'}\n"
+    found = compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules, QUILLBROOK: text, TAMBERLY: broken})
+
+    assert [
+        (error.code, error.file)
+        for error in found.errors
+    ] == [("BAD_VALUE", TAMBERLY)]
+    assert not found.pending
+    assert not [
+        edge
+        for edge in found.graph.edges
+        if edge[1] == "MANAGED_BY"
+    ]
+
+
+@pytest.mark.parametrize("on_missing", ["fail", "defer"])
+@pytest.mark.parametrize(
+    ("broken", "code"),
+    [
+        ("id: [refuge-fernhollow\n", "PARSE_ERROR"),
+        ("name: refuge-fernhollow\n", "MISSING_IDENTITY_FIELD"),
+        ("id: refuge-fernhollow\nseason: 5\n", "RULE_ERROR"),
+    ],
+    ids=["a file that is no YAML", "no key", "a slip in matches"],
+)
+def test_a_reference_to_a_record_whose_key_is_not_known_yet_is_no_second_mistake(
+    tmp_path,
+    broken,
+    code,
+    on_missing,
+):
+    """Nor is one to a record in its folder, which nobody looked at. A key
+    that is in none of these files is missing."""
+    rules = f"""
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml")
+    edges = [EdgeRule("near", "NEAR", on_missing="{on_missing}")]
+
+    def matches(self, ctx):
+        return ctx.data().get("season", "").strip() != "closed"
+
+
+class Graph(GraphRules):
+    nesting = "ignore"
+"""
+    found = compiled(
+        tmp_path,
+        {
+            "manifests/refuges.py": rules,
+            "refuges/fernhollow/refuge.yaml": broken + "near: [refuge-marsh]\n",
+            "refuges/fernhollow/islands/reed/refuge.yaml": "id: refuge-reed\n",
+            "refuges/marsh/refuge.yaml": "id: refuge-marsh\n",
+            QUILLBROOK: "id: refuge-quillbrook\n"
+            "near: [refuge-fernhollow, refuge-reed, refuge-dale, refuge-marsh]\n"
+            "2nd guide: refuges/fernhollow/refuge.yaml\n",
+        },
+    )
+    missing = [("DANGLING_REF", "near[2]")] if on_missing == "fail" else []
+
+    assert [
+        (error.code, error.place)
+        for error in found.errors
+    ] == [(code, ANY), *missing]
+    assert [edge.dst for edge in found.pending] == (["refuge-dale"] if on_missing == "defer" else [])
+    assert list(found.graph.edges) == [("refuge-quillbrook", "NEAR", "refuge-marsh")]
+
+
+def test_a_reference_to_a_key_that_two_records_have_is_no_second_mistake(
+    tmp_path,
+):
+    """Also when one of the two has not the label that the rule asks for."""
+    files = {
+        QUILLBROOK: RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands}]\n",
+        "a/track.yaml": RESERVES[TAMBERLY],
+    }
+
+    assert [
+        error.code
+        for error in compiled(tmp_path, RESERVES | files).errors
+    ] == ["DUPLICATE_KEY"]
+
+
+@pytest.mark.parametrize(
+    ("key", "file"),
+    [(HARBOR, HARBOR), ("regions/marsh", "regions/marsh/region.yaml")],
+    ids=["a file", "a folder"],
+)
+def test_the_path_of_a_record_that_is_no_yaml_is_no_missing_key(
+    tmp_path,
+    key,
+    file,
+):
+    """The records have their path as their key."""
+    layout = 'identity = PathIdentity()\n    layout = any_of(File(), Folder("region.yaml"))'
+    files = {
+        "manifests/reserves.py": RULES.replace('label = "Region"', f'label = "Region"\n    {layout}'),
+        QUILLBROOK: f"id: refuge-quillbrook\nregion: {key}\n",
+        file: "name: [\n",
+    }
+
+    assert [
+        error.code
+        for error in compiled(tmp_path, RESERVES | files).errors
+    ] == ["PARSE_ERROR"]
+
+
+def test_a_marker_that_is_a_link_is_an_error_beside_the_others(tmp_path):
+    repo, _, head = raw_repo(
+        tmp_path / "data",
+        {
+            b"manifests": {b"graph.py": GRAPH.encode(), b"reserves.py": (IMPORTS + RULES).encode()},
+            b"fernhollow": {b"refuge.yaml": (LINK, b"../quillbrook/refuge.yaml")},
+            b"quillbrook": {b"refuge.yaml": b"id: refuge-quillbrook\nmanagers: [{agency: agency-x}]\n"},
+        },
+    )
+
+    assert [
+        (error.code, error.file)
+        for error in Compiler(repo).compile(head).errors
+    ] == [("PARSE_ERROR", "fernhollow/refuge.yaml"), ("DANGLING_REF", "quillbrook/refuge.yaml")]
+
+
+# --- relationships that several rules state -----------------------------------
+
+
+def test_a_relationship_that_both_records_state_is_one_with_the_properties_of_both(
+    tmp_path,
+):
+    found = compiled(
+        tmp_path,
+        RESERVES | {
+            QUILLBROOK: RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands, role: owner}]\n",
+            TAMBERLY: RESERVES[TAMBERLY] + "looks_after: [{refuge: refuge-quillbrook, since: 2019-04-01}]\n",
+        },
+    )
+
+    assert not found.errors
+    assert found.graph.edges["refuge-quillbrook", "MANAGED_BY", "agency-tamberly-lands"] == {
+        "role": "owner",
+        "since": date(2019, 4, 1),
+    }
+
+
+def test_two_values_for_a_property_of_one_relationship_are_an_error(tmp_path):
+    found = compiled(
+        tmp_path,
+        RESERVES | {
+            QUILLBROOK: RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands, role: owner}]\n",
+            TAMBERLY: RESERVES[TAMBERLY] + "looks_after: [{refuge: refuge-quillbrook, role: warden}]\n",
+        },
+    )
+
+    assert listed(found.errors) == [
+        f"EDGE_CONFLICT {QUILLBROOK}: managers[0]: "
+        "(refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands) is stated twice; role is 'owner' here "
+        f"and 'warden' in {TAMBERLY}: looks_after[0]"
+    ]
+    assert not [
+        edge
+        for edge in found.graph.edges
+        if edge[1] == "MANAGED_BY"
+    ]
+
+
+def test_one_record_that_gives_two_values_for_a_property_is_an_error(tmp_path):
+    managers = "".join(
+        f"- {{agency: agency-tamberly-lands, role: {role}}}\n"
+        for role in ("owner", "ranger")
+    )
+    files = RESERVES | {QUILLBROOK: f"{RESERVES[QUILLBROOK]}managers:\n{managers}"}
+
+    assert listed(compiled(tmp_path, files).errors) == [
+        f"EDGE_CONFLICT {QUILLBROOK}: managers[1]: (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands) "
+        f"is stated twice; role is 'ranger' here and 'owner' in {QUILLBROOK}: managers[0]"
+    ]
+
+
+def test_the_places_of_a_relationship_that_no_field_gives_are_the_paths_of_its_records(
+    tmp_path,
+):
+    rules = RULES.replace('start="parent")', 'start="parent", props={"state": "open"})') + """
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.refer("HAS_TRACK", ctx.parent.key, incoming=True, props={"state": "closed"})
+"""
+
+    assert listed(compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules}).errors) == [
+        "EDGE_CONFLICT refuges/quillbrook/tracks/otter: "
+        "(refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop) is stated twice; state is 'open' here and "
+        "'closed' in refuges/quillbrook/tracks/otter"
+    ]
+
+
+def test_the_relationships_of_a_copied_record_are_no_second_mistake(tmp_path):
+    """Both records have the key and give the relationship, one with another
+    role."""
+    text = RESERVES[QUILLBROOK] + "managers: [{agency: agency-tamberly-lands, role: owner}]\n"
+    found = compiled(
+        tmp_path,
+        RESERVES | {QUILLBROOK: text, "refuges/marsh/refuge.yaml": text.replace("owner", "warden")},
+    )
+
+    assert [error.code for error in found.errors] == ["DUPLICATE_KEY"]
+
+
+# --- references by path -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "key"),
+    [
+        (TAMBERLY, "agency-tamberly-lands"),
+        (QUILLBROOK, "refuge-quillbrook"),
+        ("refuges/quillbrook/contact.yaml", "refuge-quillbrook"),
+    ],
+)
+def test_the_path_of_a_file_refers_to_the_record_that_reads_it(
+    tmp_path,
+    path,
+    key,
+):
+    found = compiled(tmp_path, RESERVES | {HARBOR: f"mainOffice: {path}\n"})
+
+    assert ("regions/harbor.yaml", "MAIN_OFFICE", key) in found.graph.edges
+    assert found.graph.nodes["regions/harbor.yaml"].props == {"mainOffice": path}
+
+
+def test_a_path_refers_only_when_it_is_written_as_it_is_in_the_tree(tmp_path):
+    office = "agencies/Fernhollow (north) é [1].yaml"
+    fields = {
+        "office": office,
+        "dotted": f"./{office}",
+        "rooted": f"/{office}",
+        "folder": "agencies",
+        "padded": f"{office} ",
+    }
+    text = "".join(
+        f"{name}: '{path}'\n"
+        for name, path in fields.items()
+    )
+    found = compiled(tmp_path, RESERVES | {office: "id: agency-fernhollow\n", HARBOR: text})
+
+    assert [
+        edge
+        for edge in found.graph.edges
+        if edge[0] == HARBOR
+    ] == [(HARBOR, "OFFICE", "agency-fernhollow")]
+    assert found.graph.nodes[HARBOR].props == fields
+
+
+def test_a_path_that_no_record_reads_is_a_plain_value(tmp_path):
+    found = compiled(
+        tmp_path,
+        RESERVES | {HARBOR: "map: regions/harbor.png\nlease: lookups/lease.yaml\n", "regions/harbor.png": ""},
+    )
+
+    assert not found.errors
+    assert not [
+        edge
+        for edge in found.graph.edges
+        if edge[0] == "regions/harbor.yaml"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "type_", "code"),
+    [("office", "OFFICE", "UNLISTED_TYPE"), ("2nd office", "2ND_OFFICE", "BAD_VALUE")],
+)
+def test_the_name_of_a_field_with_a_path_has_to_give_a_type_that_the_graph_allows(
+    tmp_path,
+    field,
+    type_,
+    code,
+):
+    graph = """
+class Graph(GraphRules):
+    relationship_types = ("IN_REGION", "MANAGED_BY", "NEAR", "HAS_TRACK")
+    nesting = "ignore"
+"""
+    files = RESERVES | {"manifests/reserves.py": RULES + graph, HARBOR: f"{field}: {TAMBERLY}\n"}
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.file, error.place) == (code, HARBOR, field)
+    assert error.detail.startswith(
+        f"{field}: holds the path of agency-tamberly-lands, and {type_}, from the name of the field, "
+    )
+
+
+# --- mistakes -----------------------------------------------------------------
+
+
+def test_a_commit_with_ten_mistakes_lists_them_all_in_one_run(tmp_path):
+    rules = RULES + """
+class Notes(NodeManifest):
+    label = "Note"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("notes/")
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.set("pages", len(ctx.data().get("pages")))
+"""
+    files = RESERVES | {
+        "manifests/reserves.py": rules,
+        "agencies/a.yaml": "id: [\n",
+        "agencies/b.yaml": "name: Bellwether Lands\n",
+        "agencies/c.yaml": "id: agency-tamberly-lands\n",
+        "agencies/d.yaml": "id: agency-d\nphones: {office: '555'}\n",
+        "refuges/e/refuge.yaml": "id: refuge-e\nregion: regions/harbour.yaml\n",
+        "refuges/f/refuge.yaml": "id: refuge-f\nregion: track-otter-loop\n",
+        "refuges/g/refuge.yaml": "id: refuge-g\nphone: '555'\n",
+        "refuges/g/contact.yaml": "phone: '556'\n",
+        "refuges/h/refuge.yaml": "id: refuge-h\n",
+        "refuges/h/track.yaml": "id: track-h\n",
+        "refuges/i/refuge.yaml": "id: refuge-i\nmanagers: [{agency: agency-j, role: owner}]\n",
+        "agencies/j.yaml": "id: agency-j\nlooks_after: [{refuge: refuge-i, role: warden}]\n",
+        "notes/k.yaml": "title: Reeds\n",
+    }
+    found = compiled(tmp_path, files)
+
+    assert [
+        (error.code, error.subject)
+        for error in found.errors
+    ] == [
+        ("PARSE_ERROR", "agencies/a.yaml"),
+        ("MISSING_IDENTITY_FIELD", "agencies/b.yaml"),
+        ("DUPLICATE_KEY", "agencies/c.yaml"),
+        ("BAD_VALUE", "agencies/d.yaml"),
+        ("RULE_ERROR", "notes/k.yaml"),
+        ("DANGLING_REF", "refuges/e/refuge.yaml"),
+        ("DANGLING_REF", "refuges/f/refuge.yaml"),
+        ("PART_CONFLICT", "refuges/g/contact.yaml"),
+        ("MARKER_CONFLICT", "refuges/h"),
+        ("EDGE_CONFLICT", "refuges/i/refuge.yaml"),
+    ]
+    assert all(
+        error.count == 1 or error.code == "DUPLICATE_KEY"
+        for error in found.errors
+    )
+
+
+def test_one_mistake_in_many_records_is_one_error(tmp_path):
+    """The record and the position in a list make no other mistake, and
+    another key does."""
+    files = MANIFESTS | {
+        f"refuges/{name}/refuge.yaml": f"id: refuge-{name}\nmanagers: [{{agency: agency-x}}, {{agency: {other}}}]\n"
+        for name, other in (("a", "agency-y"), ("b", "agency-x"))
+    }
+    found = compiled(tmp_path, files)
+
+    assert [
+        (error.detail, error.count)
+        for error in found.errors
+    ] == [
+        ("managers[0]: no source has the key agency-x", 3),
+        ("managers[1]: no source has the key agency-y", 1),
+    ]
+    assert found.errors[0].places == (
+        ("refuges/a/refuge.yaml", "managers[0]"),
+        ("refuges/b/refuge.yaml", "managers[0]"),
+        ("refuges/b/refuge.yaml", "managers[1]"),
+    )
+
+
+def test_two_mistakes_of_one_kind_are_two_errors(tmp_path):
+    files = {"agencies/a.yaml": "id: [\n", "agencies/b.yaml": "id: agency-b\nid: agency-c\n"}
+    found = compiled(tmp_path, RESERVES | files)
+
+    assert [
+        (error.code, error.file, error.count)
+        for error in found.errors
+    ] == [("PARSE_ERROR", "agencies/a.yaml", 1), ("PARSE_ERROR", "agencies/b.yaml", 1)]
+
+
+def test_a_rule_that_raises_for_many_records_is_one_error(tmp_path):
+    """The messages differ, and the line of the rule is the same."""
+    rules = RULES + """
+class Notes(NodeManifest):
+    label = "Note"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("notes/")
+
+    def project(self, ctx, node):
+        node.set("pages", int(ctx.data()["pages"]))
+"""
+    notes = {
+        f"notes/{number}.yaml": f"pages: about {number}\n"
+        for number in range(1200)
+    }
+    [error] = compiled(tmp_path, RESERVES | {"manifests/reserves.py": rules} | notes).errors
+
+    assert (error.code, error.count) == ("RULE_ERROR", 1200)
+    assert "about 0" in error.detail
+    assert len(error.places) == 1000
+
+
+# --- rules that applied to nothing --------------------------------------------
+
+
+def test_a_rule_that_applied_to_no_source_is_listed(tmp_path):
+    ignoring = '\nclass Graph(GraphRules):\n    ignore_paths = ("lookups/**",)\n'
+    files = without(RESERVES, "agencies/") | {"manifests/reserves.py": RULES + ignoring}
+
+    assert compiled(tmp_path, files).unused == (
+        "manifests/reserves.py: Refuges.edges[1] (managers MANAGED_BY) applied to no source",
+        "manifests/reserves.py: Refuges.edges[2] (near NEAR) applied to no source",
+        "manifests/reserves.py: Agencies takes no source",
+        'GraphRules.ignore_paths: "lookups/**" covers no data file',
+    )
+
+
+def test_a_pattern_is_unused_when_it_covers_no_data_file(tmp_path):
+    ignoring = '\nclass Graph(GraphRules):\n    ignore_paths = ("lookups/**", "maps/**")\n'
+    files = RESERVES | {
+        "manifests/reserves.py": RULES + ignoring,
+        "lookups/closed.txt": "",
+        "maps/harbor.json": "{}",
+    }
+
+    assert [
+        line
+        for line in compiled(tmp_path, files).unused
+        if "ignore_paths" in line
+    ] == ['GraphRules.ignore_paths: "lookups/**" covers no data file']
+
+
+def test_no_rule_is_listed_as_unused_beside_an_error(tmp_path):
+    found = compiled(tmp_path, RESERVES | {TAMBERLY: "id: [\n"})
+
+    assert found.errors and not found.unused
+
+
+# --- what a compiler keeps ----------------------------------------------------
+
+
+@pytest.fixture
+def evaluated(monkeypatch):
+    """The paths of the candidates that were evaluated, in order."""
+    paths = []
+
+    def noted(rules, candidate, parent, tree):
+        paths.append(candidate.path)
+
+        return evaluate(rules, candidate, parent, tree)
+
+    monkeypatch.setattr(compiler_module, "evaluate", noted)
+
+    return paths
+
+
+def two_commits(tmp_path, before: Files, after: Files):
+    repo, old, new = graph_repo(tmp_path / "data", with_imports(after), parent_files=with_imports(before))
+
+    return Compiler(repo), old, new
+
+
+def test_a_plan_evaluates_an_unchanged_source_once(tmp_path, evaluated):
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES | {TAMBERLY: RESERVES[TAMBERLY] + "village: Quill\n"})
+    compiler.plan(old, new)
+
+    assert sorted(evaluated) == [
+        TAMBERLY,
+        TAMBERLY,
+        "refuges/quillbrook",
+        "refuges/quillbrook/tracks/otter",
+        HARBOR,
+    ]
+
+
+def test_another_key_of_the_parent_evaluates_what_lies_in_it(
+    tmp_path,
+    evaluated,
+):
+    renamed = RESERVES[QUILLBROOK].replace("refuge-quillbrook", "refuge-quillbrook-marsh")
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES | {QUILLBROOK: renamed})
+    compiler.compile(old)
+    evaluated.clear()
+    compiler.compile(new)
+
+    assert evaluated == ["refuges/quillbrook", "refuges/quillbrook/tracks/otter"]
+
+
+ASKING = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml")
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.set("asked", {question})
+"""
+
+
+@pytest.mark.parametrize(
+    ("question", "change", "before", "after"),
+    [
+        ("ctx.path", {}, "refuges/quillbrook", "reserves/quillbrook"),
+        ('ctx.exists("closed.txt")', {"closed.txt": ""}, False, True),
+        ('len(ctx.children("notes"))', {"notes/b.txt": ""}, 1, 2),
+    ],
+)
+def test_a_rule_that_asks_about_the_tree_is_asked_again_when_the_answer_differs(
+    tmp_path,
+    question,
+    change,
+    before,
+    after,
+):
+    """The files of the record are the same in both commits."""
+    files = {"manifests/refuges.py": ASKING.format(question=question), "notes/a.txt": ""}
+    text = "id: refuge-quillbrook\n"
+    place = after if question == "ctx.path" else "refuges/quillbrook"
+    compiler, old, new = two_commits(
+        tmp_path,
+        files | {QUILLBROOK: text},
+        files | change | {f"{place}/refuge.yaml": text},
+    )
+
+    for ref, answer in ((old, before), (new, after), (old, before)):
+        assert compiler.compile(ref).graph.nodes["refuge-quillbrook"].props["asked"] == answer
+
+
+def test_a_moved_folder_keeps_its_facts_when_no_rule_looked_at_its_path(
+    tmp_path,
+    evaluated,
+):
+    moved = without(RESERVES, "refuges/") | {
+        path.replace("refuges/", "reserves/north/"): text
+        for path, text in RESERVES.items()
+        if path.startswith("refuges/")
+    }
+    compiler, old, new = two_commits(tmp_path, RESERVES, moved)
+    compiler.compile(old)
+    evaluated.clear()
+
+    assert compiler.compile(new).graph == compiler.compile(old).graph
+    assert not evaluated
+
+
+def test_a_plan_between_equal_trees_is_empty_and_looks_at_no_source(
+    tmp_path,
+    evaluated,
+):
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES)
+    plan = compiler.plan(old, new)
+
+    assert plan.is_empty and not plan.errors
+    assert (plan.source.commit, plan.target.commit) == (str(old), str(new))
+    assert plan.source.rules == plan.target.rules and plan.target.rules
+    assert not evaluated
+
+
+# --- what a side of a plan can be ---------------------------------------------
+
+
+def test_a_side_of_a_plan_can_be_a_compiled_commit_or_a_bare_tree(
+    tmp_path,
+    evaluated,
+):
+    compiler, old, new = two_commits(tmp_path, RESERVES, RESERVES | {TAMBERLY: RESERVES[TAMBERLY] + "village: Quill\n"})
+    expected = compiler.plan(old, new)
+    before, after = compiler.compile(old), compiler.compile(new)
+    evaluated.clear()
+
+    assert compiler.plan(before, after) == expected
+    assert not evaluated
+
+    bare = compiler.plan(before, compiler.repo[new].tree.id)
+    assert bare.ops == expected.ops
+    assert (bare.target.commit, bare.target.tree) == (None, expected.target.tree)
+
+
+def test_a_compiler_takes_the_path_of_a_repository(tmp_path):
+    repo, _, head = graph_repo(tmp_path / "data", with_imports(RESERVES))
+
+    assert Compiler(tmp_path / "data").compile("main") == Compiler(repo).compile(head)
+
+
+@pytest.mark.parametrize("side", ["from", "to"])
+def test_manifests_that_do_not_load_are_the_errors_of_their_side(
+    tmp_path,
+    side,
+):
+    """The other side is compiled too, so a plan lists what is wrong with
+    both."""
+    broken = RESERVES | {"manifests/reserves.py": RULES.replace('label = "Track"', "")}
+    dangling = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\nregion: regions/harbour.yaml\n"}
+    sides = (broken, dangling) if side == "from" else (dangling, broken)
+    compiler, old, new = two_commits(tmp_path, *sides)
+    plan = compiler.plan(old, new)
+    other = "to" if side == "from" else "from"
+
+    assert {
+        (error.side, error.code)
+        for error in plan.errors
+    } == {
+        (side, "MANIFEST_LOAD_ERROR"),
+        (other, "DANGLING_REF"),
+    }
+    assert not plan.ops
+
+    with pytest.raises(RulesError, match="Tracks"):
+        compiler.compile(old if side == "from" else new)
+
+
+def test_manifests_that_do_not_load_are_reported_for_equal_trees_too(tmp_path):
+    broken = RESERVES | {"manifests/reserves.py": RULES.replace('label = "Track"', "")}
+    compiler, old, new = two_commits(tmp_path, broken, broken)
+
+    assert [
+        (error.side, error.code)
+        for error in compiler.plan(old, new).errors
+    ] == [
+        ("to", "MANIFEST_LOAD_ERROR")
+    ]
+
+
+def test_an_object_that_the_repository_lacks_ends_the_compile(tmp_path):
+    """It says that the clone is damaged or partial, which no edit of a
+    record would mend."""
+    repo, _, head = graph_repo(tmp_path / "data", with_imports(RESERVES))
+    blob = TreeView(repo, head).entry(TAMBERLY).oid
+    (tmp_path / "data/.git/objects" / blob[:2] / blob[2:]).unlink()
+
+    with pytest.raises(MissingObjectError, match=TAMBERLY):
+        Compiler(str(tmp_path / "data")).compile(head)
