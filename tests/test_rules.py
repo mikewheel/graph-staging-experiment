@@ -682,25 +682,13 @@ def test_an_attribute_that_cannot_work_is_refused(tmp_path, body, message):
 
 
 @pytest.mark.parametrize(
-    "path, meant",
-    [("tags[]", "tags"), ("sources[].tags[]", "sources[].tags"), ("grid[][]", "grid")],
-)
-def test_a_path_to_the_entries_of_a_list_is_refused_with_that_of_the_list(
-    tmp_path,
-    path,
-    meant,
-):
-    assert refusals(tmp_path, manifest(f'ignore_fields = ("notes", "{path}")')) == [
-        f"manifests/tracks.py: Tracks.ignore_fields holds '{path}'; write '{meant}', also for a field that holds a list"
-    ]
-
-
-@pytest.mark.parametrize(
     "record, path",
     [
         ({"p.m.": {"from": "13:00"}}, "p.m."),
         ({"length [km]": {"up": 3, "down": 5}}, "length [km]"),
         ({"length[1]": {"up": 3, "down": 5}}, "length[1]"),
+        ({"tags[]": [{"text": "closed"}]}, "tags[]"),
+        ({"the `gate`": {"phone": "5550134"}}, "the `gate`"),
         ({"contact": {"near": "track-fern", "Tel.": "5550134"}}, "contact.Tel."),
         ({"contact": {"near": "track-fern", ".htaccess": "none"}}, "contact..htaccess"),
         ({"links": [{"to": "track-fern", "way.info": "wet"}]}, "links[].way.info"),

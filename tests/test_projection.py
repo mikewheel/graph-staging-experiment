@@ -391,6 +391,16 @@ def test_the_lines_for_a_group_that_no_declaration_can_name_read_any_group(
     )
 
 
+def test_a_group_with_a_name_that_no_property_can_have_gets_no_lines(tmp_path):
+    """The properties that `flatten` and the lines give start with that name."""
+    [problem] = track(tmp_path, "the `gate`: {phone: 555 0142}\n").problems
+
+    assert problem.message == (
+        "is a mapping, and a property holds one value or a list of values. "
+        '`project` can make properties of it, and ignore_fields = ("the `gate`",) leaves it out'
+    )
+
+
 @pytest.mark.parametrize("body", ["", 'edges = [EdgeRule("tamberly.example/walks.lane", "NEAR")]'])
 def test_a_field_with_a_dot_in_its_name_gets_no_advice_that_cannot_work(
     tmp_path,
@@ -675,6 +685,29 @@ def project(self, ctx, node):
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        'node.set("where", place)',
+        'node.set("where", place, at="place")',
+        'node.set("where", [place])',
+        'node.refer("STANDS_AT", place)',
+        'node.refer("STANDS_AT", "track-heron", props={"where": place})',
+    ],
+)
+def test_a_mapping_that_a_rule_hands_on_is_one_problem(tmp_path, call):
+    """The fields in it count as read."""
+    body = f"""
+def project(self, ctx, node):
+    super().project(ctx, node)
+    place = ctx.data()["place"]
+    {call}
+"""
+    [problem] = track(tmp_path, "place: {lane: Otter Lane, side: left}\n", body).problems
+
+    assert "a mapping" in problem.message
+
+
+@pytest.mark.parametrize(
     ("lines", "problem"),
     [
         (
@@ -895,6 +928,9 @@ def project(self, ctx, node):
     if record["length_km"] <= 0:
         node.problem("a track has a length above zero", at="length_km")
 
+    if not isinstance(record["length_km"], float):
+        node.problem("a track has a length with one decimal", at="length_km")
+
     if record["opened"].year < 1900:
         node.problem("is before the first refuge", at="opened", code="BAD_YEAR")
 
@@ -904,6 +940,7 @@ def project(self, ctx, node):
 
     assert problems(facts) == [
         "REFUSED otter.yaml: length_km: a track has a length above zero",
+        "REFUSED otter.yaml: length_km: a track has a length with one decimal",
         "BAD_YEAR otter.yaml: opened: is before the first refuge",
     ]
     assert facts.props == {"id": "track-otter-loop"}

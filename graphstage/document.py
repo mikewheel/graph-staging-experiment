@@ -261,12 +261,14 @@ class Reads:
     """What the rules read of one record.
 
     `log` holds a pair of a mapping and a name for each read of a rule, in
-    their order. `taken` holds the places that the default projection reads,
-    with everything below them. The log is left out of the `repr`, because
-    that of a mapping adds to it."""
+    their order. `taken` holds each value that the default projection reads,
+    with everything below it, by the names that lead to it: `contact.phone` is
+    the place of a value in `contact`, and also that of a field whose own name
+    holds the dot. The log is left out of the `repr`, because that of a mapping
+    adds to it."""
 
     log: list[tuple[Document, object]] = field(default_factory=list, repr=False)
-    taken: set[str] = field(default_factory=set)
+    taken: set[tuple[str, ...]] = field(default_factory=set)
 
     def note_entries(
         self,
@@ -296,19 +298,18 @@ class Reads:
         document: Document,
         ignored: Collection[str],
         faulty: Collection[str] = (),
-    ) -> Iterator[tuple[Document, str, str | None]]:
-        """Each field that nothing read: the mapping that holds it, its name,
-        and a close name that a rule looked for beside it and did not find, or
-        None. What lies below an unread field is left out.
+    ) -> Iterator[tuple[Document, tuple[str, ...], str | None]]:
+        """Each field that nothing read: the mapping that holds it, the names
+        that lead to it, and a close name that a rule looked for beside it and
+        did not find, or None. What lies below an unread field is left out.
 
         `faulty` holds the places that have a problem already. The fields in
         such a value are left out, at any depth, because the problem can be
         the reason that nothing read them. In the document itself, only those
         with a close name are left out."""
         names = names_read(self.log)
-        skipped = self.taken.union(ignored)
 
-        for mapping, name, close in _unread(document, names, skipped):
+        for mapping, path, close in _unread(document, (), names, self.taken, ignored):
             place = mapping._place
 
             if place == "":
@@ -320,7 +321,7 @@ class Reads:
                 )
 
             if not is_explained:
-                yield mapping, name, close
+                yield mapping, path, close
 
 
 def names_read(log: list[tuple[Document, object]]) -> dict[str, set[object]]:
@@ -335,29 +336,34 @@ def names_read(log: list[tuple[Document, object]]) -> dict[str, set[object]]:
 
 def _unread(
     mapping: Document,
+    path: tuple[str, ...],
     names: Mapping[str, set[object]],
-    skipped: Collection[str],
-) -> Iterator[tuple[Document, str, str | None]]:
+    taken: Collection[tuple[str, ...]],
+    ignored: Collection[str],
+) -> Iterator[tuple[Document, tuple[str, ...], str | None]]:
+    """The unread fields of a mapping, to which `path` leads."""
     read = names.get(mapping._shape, set())
 
     if EVERYTHING in read:
         return
 
     for name, value in dict.items(mapping):
-        if below(mapping._shape, name) in skipped:
+        inner = (*path, name)
+
+        if inner in taken or (ignored and below(mapping._shape, name) in ignored):
             continue
 
         if name in read or EVERY_NAME in read:
-            for inner in _mappings_in(value):
-                yield from _unread(inner, names, skipped)
-        elif not all_ignored(value, skipped):
+            for each in _mappings_in(value):
+                yield from _unread(each, inner, names, taken, ignored)
+        elif not all_ignored(value, ignored):
             missed = sorted(
                 other
                 for other in read
                 if isinstance(other, str) and not dict.__contains__(mapping, other)
             )
 
-            yield mapping, name, near(name, missed)
+            yield mapping, inner, near(name, missed)
 
 
 def _mappings_in(value: object) -> Iterator[Document]:
@@ -368,6 +374,16 @@ def _mappings_in(value: object) -> Iterator[Document]:
     elif type(value) is DocumentList:
         for inner in value:
             yield from _mappings_in(inner)
+
+
+def note_whole(value: object) -> None:
+    """Note a value that a rule hands on as read, with everything in it. The
+    rule can have put mappings of the document into a list of its own."""
+    if type(value) is Document:
+        value._log.append((value, EVERYTHING))
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            note_whole(inner)
 
 
 def all_ignored(value: object, ignored: Collection[str]) -> bool:
@@ -429,11 +445,6 @@ class SourceDocument:
 
         return self.files[names[0]] if names else self.main, place[:end]
 
-    def names_to(self, place: str) -> tuple[str, ...]:
-        """The names that lead to a place of the document, without the
-        positions in lists."""
-        return _furthest(self.fields, place)[1]
-
     def names_of(self, field: str) -> list[str]:
         """The names that lead to the field of a rule, which can lie in a
         mapping, as `contact.agency` does. A field of the record whose own name
@@ -441,15 +452,20 @@ class SourceDocument:
         return [field] if field in self.files else field.split(".")
 
     def has(self, place: str) -> bool:
-        """Whether the document has a place without positions, such as
-        `sources[].url`. It has none with a position, such as
-        `sources[0].url`, unless that is the own name of a field."""
+        """Whether the document has a field at a place, such as
+        `sources[].url`. It has none at the entries of a list, as in
+        `sources[]`, and none at a position, as in `sources[0].url`, unless
+        that is the own name of a field."""
         if place in self.files:
             return True
 
         end, names = _furthest(self.fields, place)
 
-        return end == len(place) and ".".join(names) == place.replace("[]", "")
+        return (
+            end == len(place)
+            and place.endswith(names[-1])
+            and ".".join(names).replace("[]", "") == place.replace("[]", "")
+        )
 
 
 def _furthest(

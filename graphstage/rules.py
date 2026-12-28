@@ -274,21 +274,6 @@ def _names(value: object) -> tuple[str, ...]:
     return tuple(map(str.__str__, value))
 
 
-def _paths(value: object) -> tuple[str, ...]:
-    """Names of fields, and paths such as `sources[].url`, in which `[]` leads
-    to a field of each entry. A path with a dot too many passes, because the
-    own name of a field can end with one, as in `contact.Tel.`."""
-    paths = _names(value)
-
-    for path in paths:
-        listed = re.fullmatch(r"(.+?)(?:\[\])+", path)
-
-        if listed:
-            raise _Refused(f"holds {path!r}; write {listed[1]!r}, also for a field that holds a list")
-
-    return paths
-
-
 def _patterns(value: object) -> tuple[str, ...]:
     """A pattern has to be able to cover a data file by its path from the root
     of the repository. One in the style of a `.gitignore` covers none."""
@@ -790,7 +775,7 @@ def _loaded(
         parent_edges=read("parent_edges", _list_of(ParentEdge)) or (),
         parent_required=read("parent_required", _yes_no_or_method),
         flatten=read("flatten", _prefixes),
-        ignore_fields=read("ignore_fields", _paths),
+        ignore_fields=read("ignore_fields", _names),
         projects=getattr(project, "__func__", None) is not NodeManifest.project,
         holders=types.MappingProxyType({
             attribute: ": ".join(declaration.holder(attribute))
