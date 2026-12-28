@@ -777,7 +777,11 @@ def _unused(
 
     In a commit that is not sound, a rule can be left out because the rules of
     a source with a mistake did not all run, and a manifest because sources
-    wait below one."""
+    wait below one.
+
+    A manifest that takes data files alone may have been meant to add its label
+    to folders. Where a folder is a record, its line says what to leave out for
+    that, also for a kind that has no record yet."""
     facts = [
         source.facts
         for source in found.sources.values()
@@ -788,11 +792,22 @@ def _unused(
 
     for loaded in rules.manifests:
         if loaded.qualname not in matched and not found.waiting:
-            why = (
-                "; it adds its label to the records of other manifests, and an identity makes it a kind of its own"
-                if loaded.follows
-                else ""
-            )
+            why = ""
+
+            if loaded.follows:
+                why = (
+                    "; it adds its label to the records of other manifests, and an identity makes it a kind of its "
+                    "own"
+                )
+            elif loaded.folder is None and any(
+                source.kind == "folder"
+                for source in found.sources.values()
+            ):
+                why = (
+                    "; its records are data files, and without an identity and a layout it adds its label to the "
+                    "records of other manifests"
+                )
+
             lines.append(f"{loaded.path}: {loaded.name} takes no source{why}")
         elif loaded.qualname in matched and is_sound:
             lines += [

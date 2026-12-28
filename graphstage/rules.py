@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from .gitio import MANIFESTS, is_data_name
 from .manifest import (
+    NO_BACKTICK,
     PLAIN_NAME,
     AnyOf,
     EdgeRule,
@@ -32,6 +33,7 @@ from .manifest import (
     is_abstract,
     is_plain_name,
     names_problem,
+    property_problem,
 )
 from .ops import CompileError
 from .text import close_to, failure, near, shown
@@ -272,6 +274,21 @@ def _names(value: object) -> tuple[str, ...]:
     return tuple(map(str.__str__, value))
 
 
+def _paths(value: object) -> tuple[str, ...]:
+    """Names of fields, and paths such as `sources[].url`, in which `[]` leads
+    to a field of each entry. A path with a dot too many passes, because the
+    own name of a field can end with one, as in `contact.Tel.`."""
+    paths = _names(value)
+
+    for path in paths:
+        listed = re.fullmatch(r"(.+?)(?:\[\])+", path)
+
+        if listed:
+            raise _Refused(f"holds {path!r}; write {listed[1]!r}, also for a field that holds a list")
+
+    return paths
+
+
 def _patterns(value: object) -> tuple[str, ...]:
     """A pattern has to be able to cover a data file by its path from the root
     of the repository. One in the style of a `.gitignore` covers none."""
@@ -370,27 +387,30 @@ def _prefixes(value: object) -> Mapping[str, str]:
     names = _names(list(value) if is_a_mapping else value)
 
     for name in names:
-        outer = name.partition(".")[0]
+        outer = re.split(r"\.|\[\d*\]", name)[0]  # of a path into a field
 
-        if outer and outer != name and "[" not in name:
+        if outer and outer != name:
             raise _Refused(
-                f"names the field {name!r}; write {outer!r}, which takes each mapping in it too. `project` reads a "
-                "field whose own name holds a dot"
+                f"names the field {name!r}; write {outer!r}, which takes each mapping in it too. For a mapping in the "
+                "entries of a list, write its values as fields of the entry, such as since_year, and name them in "
+                "props_from. `project` reads a field whose own name holds a dot or a bracket"
             )
 
         _refuse(field_problem(name))
 
-    if not is_a_mapping:
-        return types.MappingProxyType({
-            name: f"{name}_"
-            for name in names
-        })
+    prefixes = list(value.values()) if is_a_mapping else [
+        f"{name}_"
+        for name in names
+    ]
 
-    for prefix in value.values():
+    for name, prefix in zip(names, prefixes):
         if not isinstance(prefix, str):
             raise _Refused(f"must give each field a prefix that is text, got {shown(value)}")
 
-    return types.MappingProxyType(dict(zip(names, map(str.__str__, value.values()))))
+        if property_problem(f"{prefix}x") is not None:
+            raise _Refused(f"gives the values in {name!r} the prefix {prefix!r}, and {NO_BACKTICK}")
+
+    return types.MappingProxyType(dict(zip(names, map(str.__str__, prefixes))))
 
 
 def _nesting(value: object) -> ParentEdge | str:
@@ -482,6 +502,7 @@ class _Declaration:
         self.cls = cls
         self.declared = declared
         self.sound = True
+        self.refused: set[str] = set()  # attributes with a problem
         self.instance = None
 
         try:
@@ -517,10 +538,12 @@ class _Declaration:
         extends it."""
         self.declared.refuse_attribute(*self.holder(attribute), attribute, problem)
         self.sound = False
+        self.refused.add(attribute)
 
     def lacks(self, problem: str, *attributes: str) -> None:
-        """Note that the class sets none of these attributes. When it has one
-        of them under a misspelled name, that is noted already."""
+        """Note that the class lacks the first of these attributes, unless
+        that can follow from a mistake in one of them that is noted already: a
+        misspelled name, or a value that was refused."""
         misspelled = {
             meant
             for base in self.cls.__mro__
@@ -528,7 +551,7 @@ class _Declaration:
         }
         self.sound = False
 
-        if misspelled.isdisjoint(attributes):
+        if self.refused.union(misspelled).isdisjoint(attributes):
             self.refuse(attributes[0], problem)
 
     def holder(self, attribute: str) -> tuple[str, str]:
@@ -752,7 +775,8 @@ def _loaded(
     matches = read("matches", _method("matches", "ctx"))
     project = read("project", _method("project", "ctx", "node"))
     identity = read("identity", _identity)
-    takes_a_file, folder = read("layout", _layout) or (identity is not None, None)
+    layout = read("layout", _layout)
+    takes_a_file, folder = layout or (identity is not None, None)
     found = Loaded(
         dataset=dataset_of(path),
         name=name,
@@ -766,7 +790,7 @@ def _loaded(
         parent_edges=read("parent_edges", _list_of(ParentEdge)) or (),
         parent_required=read("parent_required", _yes_no_or_method),
         flatten=read("flatten", _prefixes),
-        ignore_fields=read("ignore_fields", _names),
+        ignore_fields=read("ignore_fields", _paths),
         projects=getattr(project, "__func__", None) is not NodeManifest.project,
         holders=types.MappingProxyType({
             attribute: ": ".join(declaration.holder(attribute))
@@ -775,23 +799,44 @@ def _loaded(
     )
 
     if getattr(matches, "__func__", None) is NodeManifest.matches:
-        if takes_a_file:
-            declaration.lacks(
-                "is missing, and a manifest whose layout takes a data file says which files are "
-                "its records, such as `def matches(self, ctx)` with "
-                '`return ctx.path.startswith("refuges/")`',
-                "matches",
-            )
-        elif found.follows:
-            declaration.lacks(
-                "is missing, and a manifest without an identity and a layout says which records of other "
-                "manifests get its label, such as `def matches(self, ctx)` with "
-                '`return "season" in ctx.data()`. A kind of node of its own has an identity, such as '
-                'FieldIdentity("id")',
-                "matches",
-            )
+        _require_matches(declaration, found, has_a_layout=layout is not None)
 
     return found if labels else None
+
+
+_BY_ITS_PATH = '`def matches(self, ctx)` with `return ctx.path.startswith("refuges/")`'
+
+
+def _require_matches(
+    declaration: _Declaration,
+    loaded: Loaded,
+    has_a_layout: bool,
+) -> None:
+    """Note a missing `matches`, which every manifest needs apart from one
+    whose records are all folders."""
+    if loaded.file and has_a_layout:
+        declaration.lacks(
+            "is missing, and a manifest whose layout takes a data file says which files are its records, such as "
+            f"{_BY_ITS_PATH}",
+            "matches",
+        )
+    elif loaded.file:
+        declaration.lacks(
+            "is missing, and a kind without a layout has data files as its records and says which ones, such as "
+            f'{_BY_ITS_PATH}. A kind whose records are folders has `layout = Folder("refuge.yaml")` and needs no '
+            "`matches`",
+            "matches",
+            "layout",
+        )
+    elif loaded.follows:
+        declaration.lacks(
+            "is missing, and a manifest without an identity and a layout says which records of other manifests get "
+            'its label, such as `def matches(self, ctx)` with `return "season" in ctx.data()`. A kind of node of its '
+            'own has an identity, such as FieldIdentity("id")',
+            "matches",
+            "layout",
+            "identity",
+        )
 
 
 def _labels(declaration: _Declaration) -> frozenset[str] | None:
