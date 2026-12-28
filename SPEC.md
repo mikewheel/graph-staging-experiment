@@ -645,14 +645,18 @@ A record that no manifest takes any more counts as deleted.
 
 A record with the same key is the same node, wherever its files lie. One with another key is recognised by the first of these that holds:
 
-1. It has the same path and the same files.
-2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common.
+1. Its files are the same and at the same paths, apart from a `Part` that came or went.
+2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common. A `Part` can have come or gone here too, when no second record has the same main file.
 3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them, and no second record is like it.
-4. It has the same path.
+4. It has the same path. When the key of one of the two belongs to a record elsewhere in the other commit, that one is the same record instead, unless the two at this path have more properties and references in common. With `within_parent`, as many are enough while the parent keeps its key.
 
 The plan then gives the record another node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
 
-When the manifests alone give a record another key, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also when the file moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. Three kinds of records are replaced in any case: one with an edited file (a `Part` that came or went is no edit), one that moved and had its path as its key, and one with a key `within_parent` in which the key of the parent alone is another.
+When the manifests alone give a record another key, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also when the file moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. These records are replaced in any case:
+
+- One with an edited file. A `Part` that came or went is no edit.
+- One that moved, when its path was its key or it is of another kind now.
+- One with a key `within_parent`, when its parent is another record or has another key.
 
 ### Mixed types
 
@@ -820,7 +824,7 @@ A load that stops between two of its transactions leaves the graph between two c
 | The graph is at another commit, or another load has not ended | `StalePlanError` | Nothing was written |
 | Another call has taken over this load | `StalePlanError` | The other call finishes it |
 | The graph was loaded under other rules | `RulesDiffer` | Nothing was written |
-| The ledger is missing, damaged or of an earlier release | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
+| The ledger is missing, damaged or of a release before 0.3.0 | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
 
 For a load in several transactions, the message says how many were stored.
 
@@ -896,7 +900,7 @@ Such a plan knows the nodes of the graph and not the records behind them. It rep
 
 `gse clear` removes the ledger and the staged nodes with all their relationships, and says how many relationships of other programs went with them. Other nodes and the two constraints stay. A run that is cut short is finished by another run.
 
-A graph that an earlier release loaded is cleared and loaded again.
+A graph that a release before 0.3.0 loaded is cleared and loaded again.
 
 ## 9. The command line
 
@@ -1041,7 +1045,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `PART_CONFLICT` | Error | Two files of a folder have one field | Keep it in one |
 | `PROPERTY_CONFLICT` | Error | A property gets two different values from two places, from two manifests, or from one line of a manifest, as in a loop | Give each a name of its own, or give one list of all values |
 | `REIDENTIFICATION` | Warning | A record has another key, so it is another node | None, if this was meant |
-| `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and its files did not change | Keep the key, or `gse clear` and `gse load` |
+| `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and none of its files was edited | Keep the key, or `gse clear` and `gse load` |
 | `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
 | `SEVERAL_KINDS` | Warning | Several manifests with an `identity` take one record, as when `refuges/quillbrook/tracks/heron-walk.yaml` is a refuge and a track | Narrow a `matches`, or set `identity = None` on the manifest that only adds a label |

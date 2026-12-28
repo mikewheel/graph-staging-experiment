@@ -106,6 +106,13 @@ def renamed(was: str, now: str) -> str:
     """What two keys or paths do not share, the same for all that one change
     gave another start, as in a folder that moved, or that lack a start or an
     end, such as the suffix of a file."""
+    before, after = was.split("/"), now.split("/")
+
+    while min(len(before), len(after)) > 1 and before[-1] == after[-1]:  # the records in the folder that changed
+        before.pop()
+        after.pop()
+
+    was, now = "/".join(before), "/".join(after)
     start, kept, end = now.partition(was)
 
     if kept:

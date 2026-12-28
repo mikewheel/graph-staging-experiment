@@ -61,6 +61,7 @@ In the order in which a commit passes through them.
 | [`references`](references.md) | From a record to other nodes |
 | [`hints`](hints.md) | What a reference that leads to no record may mean |
 | [`twice`](twice.md) | Finding rules that give two answers |
+| [`pairs`](pairs.md) | Which records of two commits are the same |
 | [`step`](step.md) | The plan between two compiled commits, and its checks |
 | [`mistakes`](mistakes.md) | One entry for a mistake that many records have |
 | [`order`](order.md) | The order of the ops |
@@ -109,6 +110,7 @@ facts
 references
 hints
 twice
+pairs
 step
 mistakes
 order

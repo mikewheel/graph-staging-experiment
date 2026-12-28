@@ -100,6 +100,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | Module | Covers |
 |---|---|
 | `test_ops.py` | What an op may hold, which ops go together, their order, and what they do to a graph |
+| `test_pairs.py` | Which record of one commit is which of another, when it moved, has another key or was edited |
 | `test_step.py` | The plan between two commits, and the checks when a node goes, gets another key or gets another parent |
 | `test_invariant.py` | The equation above on random histories, and the graph of each of their commits |
 | `test_demo_repository.py` | The plan of each commit of the demo repository, its commit ids, and the golden files |
