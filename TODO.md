@@ -163,7 +163,7 @@ Each waits for a change in how graphstage is used.
       - Pros: it limits any manifest, whether somebody read it or not.
       - Cons: a day or more, Docker for each plan, and nothing makes anybody use it.
 
-   Recommended: option 1, because no job compiles the branch of a stranger today.
+   Recommended: option 1, because the job that compiles a pull request holds no password and ends after ten minutes.
 3. **Amazon Neptune** (decide). graphstage writes to Neo4j 5, and nothing has run on Neptune. The choice depends on whether somebody wants a graph there. Finished with the chosen option.
 
    Background:

@@ -1,8 +1,8 @@
 """docs/ci.md: the workflows for a data repository.
 
-The tests take them out of the page. They check which jobs hold the password,
-and run the scripts of the jobs that need no database, in the shell that
-GitHub gives them.
+The tests take them out of the page. They check when each one runs, which jobs
+hold the password and what passes from job to job, and run the scripts of the
+jobs that need no database, in the shell that GitHub gives them.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from graphstage.__main__ import _parser
 from tests.support.guides import GSE, REPO_ROOT, blocks_of
 from tests.support.repos import GRAPH
 
@@ -53,10 +54,99 @@ def uses(job: dict, action: str) -> bool:
     )
 
 
+def inputs(job: dict, action: str) -> dict:
+    """What a job gives to an action that it uses once."""
+    (step,) = [
+        step
+        for step in job["steps"]
+        if step.get("uses", "").startswith(f"actions/{action}@")
+    ]
+
+    return step["with"]
+
+
+def scripts(file: str, job: str) -> list[dict]:
+    return [
+        step
+        for step in WORKFLOWS[file]["jobs"][job]["steps"]
+        if "run" in step and "pip install" not in step["run"]
+    ]
+
+
 def test_the_page_holds_the_workflows_of_its_table():
     page = (REPO_ROOT / "docs" / "ci.md").read_text(encoding="utf-8")
 
     assert set(re.findall(r"^\| \[`(\w+\.yml)`\]", page, flags=re.M)) == set(WORKFLOWS)
+
+
+def test_each_workflow_runs_when_the_page_says():
+    """YAML reads the key `on` as a truth value."""
+    pushed = {"branches": ["main"]}
+
+    assert WORKFLOWS["check.yml"][True] == "pull_request"
+    assert WORKFLOWS["load.yml"][True].keys() == {"push", "workflow_dispatch"}
+    assert WORKFLOWS["load.yml"][True]["push"] == pushed
+    assert WORKFLOWS["apply.yml"][True] == {"push": pushed}
+
+
+def test_each_job_fetches_the_commits_that_it_compares():
+    """`HEAD^1` is in no clone of depth 1, and the ledger can be at any commit
+    of `main`."""
+    whole = {"ref": "main", "fetch-depth": 0, "persist-credentials": False}
+
+    assert inputs(JOBS["check.yml", "plan"], "checkout") == {"fetch-depth": 2, "persist-credentials": False}
+    assert inputs(JOBS["load.yml", "load"], "checkout") == whole
+    assert inputs(JOBS["apply.yml", "plan"], "checkout") == whole
+
+
+def test_the_three_jobs_pass_the_commit_and_the_plan_on():
+    ledger, plan, apply = (
+        JOBS["apply.yml", name]
+        for name in ("ledger", "plan", "apply")
+    )
+    (reading,), (planning,), (applying,) = (
+        scripts("apply.yml", name)
+        for name in ("ledger", "plan", "apply")
+    )
+    kept = inputs(plan, "upload-artifact")
+
+    assert (plan["needs"], apply["needs"]) == ("ledger", "plan")
+    assert reading["id"] == "ledger"
+    assert 'echo "commit=$commit" >> "$GITHUB_OUTPUT"' in reading["run"]
+    assert ledger["outputs"] == {"commit": "${{ steps.ledger.outputs.commit }}"}
+    assert planning["env"] == {"LEDGER": "${{ needs.ledger.outputs.commit }}"}
+    assert kept == {"name": "plan", "path": "plan.json"}
+    assert inputs(apply, "download-artifact") == {"name": kept["name"]}
+    assert applying["run"] == f"gse apply {kept['path']}"
+
+
+def test_every_gse_command_of_a_job_parses():
+    commands = [
+        shlex.split(command.replace("$OPTIONS", "--allow-rewind --max-deletes 500"))
+        for file, name in JOBS
+        for step in scripts(file, name)
+        for command in re.findall(r"^\s*(?:commit=\$\()?gse ([^|)\n]*?)(?: 2>&1.*)?\)?$", step["run"], flags=re.M)
+    ]
+
+    assert sorted(command[0] for command in commands) == ["apply", "check", "ledger", "load", "plan", "plan"]
+
+    for command in commands:
+        _parser().parse_args(command)
+
+
+def test_a_load_by_hand_takes_options_and_no_other_branch(capsys):
+    """Its manifests would run beside the password."""
+    (loading,) = scripts("load.yml", "load")
+    (command,) = re.findall(r"^gse (load.*)$", loading["run"], flags=re.M)
+
+    assert loading["env"]["OPTIONS"] == "${{ inputs.options }}"
+    assert _parser().parse_args(command.replace("$OPTIONS", "--allow-rewind").split()).ref == "HEAD"
+
+    for options in ("origin/lakes --allow-rewind", "--allow-rewind origin/lakes"):
+        with pytest.raises(SystemExit):
+            _parser().parse_args(command.replace("$OPTIONS", options).split())
+
+        assert "unrecognized arguments: origin/lakes" in capsys.readouterr().err
 
 
 def test_only_a_job_in_the_environment_gets_the_password():
@@ -165,14 +255,6 @@ def shell(tmp_path):
     assert begun.returncode == 0, begun.stderr
 
     return run
-
-
-def scripts(file: str, job: str) -> list[dict]:
-    return [
-        step
-        for step in WORKFLOWS[file]["jobs"][job]["steps"]
-        if "run" in step and "pip install" not in step["run"]
-    ]
 
 
 @pytest.mark.parametrize(

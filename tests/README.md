@@ -123,6 +123,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | Module | Covers |
 |---|---|
 | `test_agents_guide.py` | `AGENTS.md`: its examples give the graphs that it shows, and its procedure leads to a loaded and checked graph |
+| `test_ci_guide.py` | `docs/ci.md`: when the workflows run, which of their jobs hold the password, and what the scripts of the jobs without a database do |
 | `test_quoted_output.py` | The output that the tutorial, the README and `SPEC.md` quote is what the commands print, and every command that a guide names exists |
 | `test_docs_site.py` | The docs site holds every markdown file that its pages link to |
 | `test_diagrams.py` | The committed diagrams are the ones that `tools/make_diagrams.py` draws |
