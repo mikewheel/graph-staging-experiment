@@ -32,7 +32,7 @@ From 1.0.0 on, a repository that works with one release works with each later 1.
       - Cons: [two relationships of one type](plans/data-model.md#several-relationships-of-one-type) between two nodes need another form, and would wait for 2.0.0.
 
    Recommended: option 2, because the reference lists these names already, and a plan file is made again in seconds.
-4. **One word for a record** (Claude). The guides and the reference say *record*. The class `Source`, `Compiled.sources`, the reason `no_source` in a plan file and messages such as `Agencies takes no source` say *source*, and the names cannot change after 1.0.0. Finished when the code, the messages and the plan file say *record*, and `SPEC.md` has one word for it.
+4. **The names** (Claude). A name cannot change after 1.0.0, and two say something else than the guides. The guides say *record*, where the class `Source`, `Compiled.sources`, the reason `no_source` in a plan file and messages such as `Agencies takes no source` say *source*. `key_from` names a field that can hold a path as well as a key. Finished when the code, the messages and the plan file say *record*, `key_from` is renamed or kept on purpose, and `SPEC.md` has one word for each thing.
 5. **A test of an upgrade** (Claude). Every test loads a graph and goes on with the same code. Finished when a CI job loads the demo repository with the last release, goes on with the code of the branch, and `gse check` finds the graph equal.
 
 ## Speed on large graphs
