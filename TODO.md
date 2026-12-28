@@ -4,81 +4,40 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 
 ## References, labels and declarations
 
-1. **References by path** (decide). `region: regions/harbor.yaml` gives a relationship through `EdgeRule("region", "IN_REGION")` when the regions have `identity = PathIdentity()`, and an error when they have `FieldIdentity("id")`, which asks for `region: region-harbor`. Finished when a reference is written in the chosen way with both identities, with a test for each form of an `EdgeRule` and the guides and examples to match. [References by path](plans/data-model.md#references-by-path) has the rules and the steps.
-
-   Background:
-   - **The key** says which node of the database a record is. With `PathIdentity()` it is the path of the file or folder, and a record that moves becomes another node. With `FieldIdentity("id")` it is the `id` in the file, and the node stays the same when the file moves.
-   - **A reference** in a data file names another record. Today it holds the key of that record.
-   - **A field without a rule** that holds the path of another record gives a relationship already, with both identities.
-
-   Options:
-   1. **As today.** A repository that wants paths takes `PathIdentity()`.
-      - Pros: nothing to build. References are paths, and no record needs an `id`.
-      - Cons: a record that moves is another node, and the relationships that other programs put on the old one are lost.
-   2. **A path in every reference.** `id` says only which node a record is, and a reference that holds one is an error that names the path to write.
-      - Pros: each reference leads a reader to a file, and a node survives a move.
-      - Cons: a few days. A move has to be followed in each file that refers to the record. A repository whose references are ids has to be rewritten once, by a script.
-   3. **A path or an id.**
-      - Pros: a repository with ids changes nothing.
-      - Cons: a few days, and two ways to write the same reference.
-
-   Recommended: option 2, because it keeps one record on disk for each node and one way to name it.
-2. **Every manifest that takes a record gives its label** (Claude). A record that several manifests take has the labels of all. Two things stand in the way: a `SEVERAL_KINDS` warning when two of them have an `identity`, and the line `layout = Refuges.layout`, without which a manifest is never asked about a folder. Finished when the warning is gone, a manifest without a `layout` is asked about files and folders alike, and a test has a folder with three manifests. The steps are in [Labels from several manifests](plans/data-model.md#labels-from-several-manifests).
-3. **Declarations in place of `project`** (decide). Thirteen kinds of data needed a method, a script or another shape in three trial repositories. [Declarations in place of code](plans/data-model.md#declarations-in-place-of-code) shows each with its data and what to do. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`.
+1. **References by path and by id** (Claude). A rule such as `EdgeRule("region", "IN_REGION")` finds a region with `identity = FieldIdentity("id")` by its `id` alone, and calls the path `regions/harbor.yaml` an error. It is to take both. Finished when a reference with a rule leads to a record by path or by `id`, each cell of the two tables in [References by path and by id](plans/data-model.md#references-by-path-and-by-id) has a test, and `SPEC.md` and `AGENTS.md` have these tables.
+2. **Remove `on_delete`** (Claude). The setting says what happens when a record is deleted while another one still names it. It has gaps, and `on_missing` of the rule answers the same question. Without it, a deleted record leaves a pending reference under `on_missing="defer"`, a `BROKEN_PATH` warning in a field without a rule, and an error under every other rule. Finished when `on_delete` and `BLOCKED_DELETE` are gone from the code, the demo repository and the guides. The steps are in [Without `on_delete`](plans/data-model.md#without-on_delete).
+3. **A manifest that adds a label needs no `layout`** (Claude). A record that several manifests take has the labels of all. A manifest without an `identity`, which adds a label to the records of others, is never asked about a folder unless it repeats their `layout`. Finished when it is asked about each record that another manifest takes, with a test of a folder with three labels. The steps are in [Labels from several manifests](plans/data-model.md#labels-from-several-manifests).
+4. **Declarations in place of `project`** (decide). Thirteen kinds of data needed a method, a script or another shape in three trial repositories. [Declarations in place of code](plans/data-model.md#declarations-in-place-of-code) shows each with its data and what to do. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`.
 
    | Data | Wanted in the graph | Today | Declaration |
    |---|---|---|---|
    | `contact: {office: {agency: agencies/tamberly.yaml, room: 4}}` | `-[CONTACT]->(agencies/tamberly.yaml)` and `contact_office_room: 4` | A method of 7 lines | `flatten = ("contact",)` and `EdgeRule("contact.office.agency", "CONTACT")` |
    | `stops: [refuges/quillbrook, refuges/fernhollow]` | `-[CALLS_AT {position: 1}]->`, `-[CALLS_AT {position: 2}]->` | A method of 4 lines | `EdgeRule("stops", "CALLS_AT", position_as="position")` |
+   | `number: 2` in a track in the folder of `refuge-quillbrook` | The key `refuge-quillbrook/2` | No method can do it. An `id` in each track repeats that of the refuge | `FieldIdentity("number", within_parent=True)` |
 
    Background:
-   - **A declaration** is an attribute of a manifest class. graphstage checks it when it loads the manifests, and `gse show` names it as the origin of a relationship.
-   - **`project`** is the method of a manifest that says in Python what a record gives its node.
-   - **The others** have an answer already: a path in place of an id, a name or a number, a manifest for each label, another spelling in the data, or a function in the query. One of them is the repeated `layout` of the item above.
+   - **A manifest** is a Python class that says what one kind of record gives the graph. A declaration is an attribute of it: an `EdgeRule` turns a field into a relationship, and `flatten` turns the values inside a mapping into properties.
+   - **`project`** is the method of a manifest that says the same in Python. It cannot give the key of a node.
+   - **The key** says which node a record is. It is the path of the file with `PathIdentity()`, and a field with `FieldIdentity`, which no other record of the graph may share. The third row is for records with a number or a name that is unique only inside their parent.
+   - **The others** have an answer already: a path, an `id`, a manifest for each label, another spelling in the data, or a function in the query.
 
    Options:
-   1. **These two.**
-      - Pros: nested data and ordered lists load without code, and both are common in files that come from other programs. A few days.
-      - Cons: two more things to learn.
-   2. **None.**
-      - Pros: nothing to build, and the list of arguments stays short.
-      - Cons: each repository with such data writes and tests the same method.
-   3. **These two, and some of the others.**
-      - Pros: files with other names, with dates as text or with misspelled fields need no correction in the data.
-      - Cons: under a day for each, and each is one more argument that every reader of a manifest has to know.
+   1. **These three.**
+      - Pros: nested data and ordered lists load without code. Records in a folder keep their nodes when the folder is renamed, without an `id` that repeats the parent.
+      - Cons: about a week, and three more things to learn. A walk that stops at one place twice stays an error, because two nodes have one relationship of a type.
+   2. **The first two.**
+      - Pros: a few days, and a key stays what one file says.
+      - Cons: a repository that uses `FieldIdentity` for nested records writes the `id` of the parent into each.
+   3. **These three, and some of the others.**
+      - Pros: a field with two names, a date as text and a marker with another ending load without a change to the data. A missing field or a misspelled `kind` becomes an error, where today the plan passes.
+      - Cons: under a day for most, a few days for a node for each tag, and a week or more for two relationships of one type. Each is one more argument to know.
 
-   Recommended: option 1, because the other kinds of data have an answer without a new argument.
+   Recommended: option 1, because the first two are common in files from other programs, and without the third each nested record repeats the `id` of its parent.
 
-## Settings, guards and `on_delete`
+## The commands and their settings
 
 1. **The names of the settings** (Claude). `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` become `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD`, the names that `cypher-shell` reads, and `NEO4J_DATABASE` is new. The Docker image of Neo4j takes each `NEO4J_*` variable for a setting of the server and does not start on one that it does not know, so its container must go on to get `NEO4J_AUTH` alone, as in `docker-compose.yml`. Finished when the code, `.env.example`, the scripts, the workflows and the guides have the new names, and the demo database starts beside such an `.env`.
-2. **Fewer guards on `gse load`** (Claude). `--max-deletes` and `--allow-empty` go, because the size of a change says nothing about whether it is meant, and a graph can be loaded again from any commit. `--allow-rewind` stays: it stops a job that starts first and ends last from taking the graph back to an older commit. `gse plan` and `gse apply` get no guard. Finished when the options are gone from the code and the guides, which say that a plan runs in any direction. The steps are in [Guards of a load](plans/operations.md#guards-of-a-load).
-3. **Remove `on_delete`** (decide). A manifest can say what happens when its record is deleted while another record still names it. The answer matters in one case of four, and there it contradicts the rule that made the reference. Finished with the chosen option.
-
-   Background:
-
-   A refuge says `best_track: tracks/heron-walk.yaml`, and a commit deletes that track. The rule for `best_track` has an `on_missing`, and the manifest of the tracks an `on_delete`:
-
-   | | `on_delete = "block"`, the default | `on_delete = "cascade"` |
-   |---|---|---|
-   | `on_missing="fail"`, the default | Error: the refuge names a track that is not there | The same error |
-   | `on_missing="defer"` | Error: the refuge still names the track | The track goes, and the reference is listed as pending |
-
-   - **`on_missing="defer"`** says that a record may be absent. It is for references that are written before the record that they name.
-   - **`"block"`** lets two rare edits through, a record that loses a label and two records that exchange their ids.
-
-   Options:
-   1. **Remove it.** Under `"defer"` a deleted record leaves a pending reference. Under `"fail"` it stays an error.
-      - Pros: one setting and one error code less, and `on_missing` alone answers the question. The two rare edits are no exception any more.
-      - Cons: about a day. Whoever writes `"defer"` and deletes a record by mistake sees it in the plan, and gets no error.
-   2. **Leave it.**
-      - Pros: nothing to change.
-      - Cons: a setting that is hard to explain, and that holds in all but two edits.
-   3. **Close the two gaps.**
-      - Pros: `"block"` holds after every edit.
-      - Cons: about a day, for a setting that few repositories need.
-
-   Recommended: option 1, because `"defer"` already says that the record may be missing.
+2. **Fewer guards on `gse load`** (Claude). The guards against many deletes and against an empty graph go, with their options `--max-deletes` and `--allow-empty`: the size of a change says nothing about whether it is meant, and a graph can be loaded again from any commit. The guard against a step back stays, with `--allow-rewind` to lift it. It stops a job that starts first and ends last from taking the graph back to an older commit. `gse plan` and `gse apply` get no guard. Finished when the two are gone from the code and the guides, which say that a plan runs in any direction. The steps are in [Guards of a load](plans/operations.md#guards-of-a-load).
 
 ## Speed on large graphs
 
@@ -99,8 +58,8 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## Amazon Neptune
 
-1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, sends no proof of a commit and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts the cluster, which costs money while it stands, or gives the word for it. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
-2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, a form for lists, a way to see that a commit was stored, and signed requests. A week or more. Finished when the load tests pass against both servers.
+1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, does not confirm a stored commit in the way that graphstage checks, and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts a cluster, or allows Claude to start one, after Claude has written down its size, its price for an hour and how long it is needed. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
+2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. A week or more, and two databases to test from then on. Finished when the load tests pass against both servers.
 
 ## Done recently
 

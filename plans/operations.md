@@ -16,19 +16,19 @@
 |---|---|---|
 | A step back | A commit that does not come after the one in the ledger | `--allow-rewind` |
 | Many deletes | A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
-| An empty graph | A commit without nodes | `--allow-empty` |
+| An empty graph | A commit without nodes, over a graph that has some | `--allow-empty` |
 
 `gse plan` compares any two commits, and `gse apply` applies any plan that starts at the commit of the database.
 
-A graph that was loaded from the wrong commit is loaded again from the right one, because git has every version of it. What a load can destroy for good are the relationships that other programs put on a deleted node. For these there is `foreign_relationships`: `"fail"`, the default, refuses such a load.
+A graph that was loaded from the wrong commit is loaded again from the right one, because git has every version of it. What a load can destroy for good is what other programs put on a node that it deletes. For their relationships there is `foreign_relationships`: `"fail"`, the default, refuses such a load. Labels and properties that somebody added to the node go with it.
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
 | A. As today | | | A repository that deletes much on purpose passes an option |
-| B. The step back alone | `--max-deletes` and `--allow-empty` go | S | A commit that deletes most of the graph by mistake is loaded, and the plan and the output of the load are where it shows |
-| C. No guard | `--allow-rewind` goes too | S | Two jobs that load `main` at the same time: when the one for the older commit comes second, it takes the graph back, and nothing brings it forward until the next merge |
+| B. The step back alone | The other two guards go, with `--max-deletes` and `--allow-empty` | S | A commit that deletes most of the graph by mistake is loaded, and only the plan and the output of the load show it |
+| C. No guard | The one against a step back goes too, with `--allow-rewind` | S | Two jobs that load `main` at the same time: when the one for the older commit comes second, it takes the graph back, and nothing brings it forward until the next merge |
 | D. The same guards for `gse apply` | `gse apply` refuses what `gse load` refuses | S to M | |
 
 ### Recommended

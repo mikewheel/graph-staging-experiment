@@ -2,11 +2,12 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [References by path](#references-by-path) | The path of a record in every reference, whatever the identity of the record is | M |
-| [Labels from several manifests](#labels-from-several-manifests) | Every manifest that takes a record gives its label, without a warning and without a repeated `layout` | S |
-| [Declarations in place of code](#declarations-in-place-of-code) | Two of thirteen: fields at any depth, and the place in a list | S to M |
-| [Several nodes from one file](#several-nodes-from-one-file) | A file for each node, as today | M |
-| [Several relationships of one type](#several-relationships-of-one-type) | A record between the two nodes, as today | L |
+| [References by path and by id](#references-by-path-and-by-id) | A reference with a rule holds the path of a record, or its id when it has one | M |
+| [Labels from several manifests](#labels-from-several-manifests) | A manifest that adds a label needs no `layout` | S to M |
+| [Without `on_delete`](#without-on_delete) | `on_missing` alone says what a missing record means | S |
+| [Declarations in place of code](#declarations-in-place-of-code) | Three of thirteen: fields at any depth, the place in a list, and a key within the parent | M |
+| [Several nodes from one file](#several-nodes-from-one-file) | A file for each node, as today | |
+| [Several relationships of one type](#several-relationships-of-one-type) | A record between the two nodes, as today | |
 | [A schema of the graph](#a-schema-of-the-graph) | The ends of each relationship type | S |
 
 The examples use this repository:
@@ -19,13 +20,12 @@ refuges/fernhollow/refuge.yaml
 walks/harbour-loop.yaml
 ```
 
-## References by path
-
-A record names another one by the path of its file or folder, so a reference leads a reader to the file, and each node of the graph has one place on disk.
+## References by path and by id
 
 ```yaml
 # refuges/quillbrook/refuge.yaml
-name: Quillbrook Preserve
+id: refuge-quillbrook
+# The path of the region. Its id, region-harbor, leads to the same record.
 region: regions/harbor.yaml
 near: [refuges/fernhollow]
 managers:
@@ -41,64 +41,70 @@ edges = [
 ]
 ```
 
-```
-(refuges/quillbrook)-[IN_REGION]->(regions/harbor.yaml)
-(refuges/quillbrook)-[NEAR]->(refuges/fernhollow)
-(refuges/quillbrook)-[MANAGED_BY {role: "owner"}]->(agencies/tamberly.yaml)
-```
-
 ### Today
 
-The example works when the manifests of the three kinds say `identity = PathIdentity()`. The path is then the key of the node, and no record needs an `id`. With `FieldIdentity("id")` it is an error:
+An `EdgeRule` and `node.refer` read keys. The key is the path under `PathIdentity()`, so the paths above work and no record needs an `id`. Under `FieldIdentity("id")` a path is an error:
 
 ```
 x DANGLING_REF refuges/quillbrook/refuge.yaml: region: no source has the key regions/harbor.yaml; the record there has the key region-harbor: write that key, or set identity = PathIdentity() on Regions, which makes the path the key
 ```
 
-An `EdgeRule` and `node.refer` read keys. A field without a rule reads paths, and takes another spelling for a folder:
+A record that is a folder has two spellings:
 
-| `neighbour:` holds | Without a rule | With an `EdgeRule` and `PathIdentity()` |
+| `neighbour:` holds | In a field without a rule | In a field with an `EdgeRule`, under `PathIdentity()` |
 |---|---|---|
 | `refuges/fernhollow` | Text, and no relationship | A relationship |
 | `refuges/fernhollow/refuge.yaml` | A relationship | An error that names `refuges/fernhollow` |
-
-The identity decides what happens when `agencies/tamberly.yaml` moves:
-
-| | `PathIdentity()` | `FieldIdentity("id")` |
-|---|---|---|
-| The node | Another node. The old one is deleted, with the relationships that other programs put on it | The same node |
-| A reference with the old path | An error until it has the new path | A `BROKEN_PATH` warning, for a field without a rule |
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
 | A. As today | A repository that wants paths takes `PathIdentity()` | | A record that moves is another node. The two spellings of a folder |
-| B. A path in every reference | The path leads to the record, whatever its identity. A key in a reference is an error that names the path to write | M | A record that moves has its path corrected in each file that refers to it |
-| C. A path or a key | Both lead to the record | M | Two ways to write one reference, and a reader who meets a key has to search for its file |
+| B. A path alone | A key in a reference is an error that names the path to write | M | A repository with ids is rewritten. Each program that imports data with foreign keys has to write paths |
+| C. A path or an id | Both lead to the record | M | Two ways to write one reference |
 
 ### Recommended
 
-B.
+C. A repository chooses for each kind of record whether a node is known by its place or by its id, and references work with both.
+
+What the identity of a record decides:
+
+| | `PathIdentity()` | `FieldIdentity("id")` |
+|---|---|---|
+| The node is known by | The path of the file or folder | The `id` in the file, which no other record of the graph has |
+| A reference to it holds | Its path | Its path, or its `id` |
+| The file moves | Another node. The old one is deleted. When other programs have relationships on it, the load is refused, or deletes them with `--foreign detach` | The same node |
+| The `id` is edited | | Another node |
+
+What a reference decides, whatever the identity:
+
+| | It holds a path | It holds an `id` |
+|---|---|---|
+| It means | The record that lies there | The record that has this `id`, wherever it lies |
+| The other file moves | An error until the reference has the new path, which the message names | It still leads to the record |
+| The other `id` is edited | It still leads to the record | An error until the reference has the new `id` |
+| Another record takes the place of the first | It leads to the new record | It still leads to the first |
+
+More rules:
 
 | Topic | Rule |
 |---|---|
-| A path | Starts at the root of the repository, without `./` and `../`, so that a record is written in the same way everywhere. It is that of the data file, or of the folder for a record with a marker |
-| `id` | Says which node a record is when its file moves. It is in no reference. Without `FieldIdentity`, the path is the key, for a folder as for a file |
-| A path at which no record lies | An error in a field with a rule. It names the new path of a record that moved, or one that is close |
-| `on_missing="defer"` | The reference waits for a record at that path |
-| A field without a rule | A relationship for the same paths, and text for all others |
-| Something without a record, such as the number of an object in a map service | A property. A program that runs after the load can draw the relationship |
-
-It costs a repository two things. A move is a change in each file that refers to the record, and a plan lists them all. Data that arrives with foreign keys has to be written with paths, which the program that writes the files can do when it names each file after its key.
+| A path | Starts at the root of the repository, without `./` and `../`. For a folder it is that of the folder or of a data file in it |
+| A field without a rule | A relationship for the path of a data file, as today. An `id` or the path of a folder is text there, because any word could be one |
+| A text that is the path of one record and the `id` of another | An error that names both |
+| `on_missing="defer"` | The reference waits for a record with that path or `id`. When a record leaves the path, the plan has a `BROKEN_PATH` warning with the new one |
+| A reference to the parent, by path or `id`, in `node.refer` | Takes the place of the relationship that `GraphRules.nesting` gives |
 
 ### Steps
 
-1. `references.py`, `compiler.py`: an `EdgeRule`, `node.refer` and a field without a rule find a record through one function that takes the path of a file or a folder. The message for a key names the path.
-2. `facts.py`: the path as the key of a folder without `FieldIdentity`. `NO_IDENTITY` goes.
-3. `step.py`: the new path of a record in the message for a reference with the old one. A pending reference is known by its path.
-4. `SPEC.md`, `AGENTS.md`, the tutorial and the demo repository: paths in every example.
-5. Tests: each form of an `EdgeRule` with both identities, a moved target with and without corrected references, a folder that becomes a file, and the random histories of `tests/test_invariant.py` with paths.
+1. `references.py`, `compiler.py`, `node.py`: one function finds the record of a reference with a rule, by path or by key.
+2. `facts.py`: a `node.refer` to the parent by its path. The answer to `parent path` belongs to what the kept facts depend on.
+3. `step.py`: the new path of a record in a `DANGLING_REF` of a plan between two commits. `gse load` and `gse plan --init` know no earlier commit and name a close path alone.
+4. `ops.py`, `plan.py`, `show.py`: a pending reference holds the text of the file.
+5. `compiler.py`: raise `COMPILE_VERSION`.
+6. `SPEC.md`, `AGENTS.md`, the tutorial: the two tables, and paths beside ids in the examples.
+7. Tests: each cell of the tables, each form of an `EdgeRule` with both identities, and the random histories of `tests/test_invariant.py` with both kinds of reference.
 
 ## Labels from several manifests
 
@@ -131,29 +137,64 @@ class Wetlands(NodeManifest):
 (refuges/quillbrook :Refuge:Wetland {name: "Quillbrook Preserve", kind: "wetland"})
 ```
 
-- When both manifests have an `identity`, the plan has a `SEVERAL_KINDS` warning, although the graph is right.
-- Without `layout = Refuges.layout`, `Wetlands` is asked about data files alone and never about a folder.
+- `Wetlands` has no `identity`, which says that it adds a label to records of other manifests. Without the line `layout = Refuges.layout` it is asked about data files alone and never about a folder.
+- When two manifests with an `identity` take a record, the node has both labels, and the plan has a `SEVERAL_KINDS` warning.
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
-| A. As today | | | The warning and the repeated line |
-| B. All manifests are alike | The warning goes. A manifest without a `layout` is asked about every data file, and about every folder that another manifest takes | S | A `matches` that takes too much gives a label too many, which `New names` of the plan counts |
+| A. As today | | | The repeated line |
+| B. A manifest without an `identity` and a `layout` follows the others | It is asked about each file and folder that another manifest takes, and sees the same fields as that one | S to M | |
+| C. The same for every manifest without a `layout` | A kind of data files is asked about folders too | S to M | A `matches` such as `ctx.path.startswith("refuges/")` then puts its label on folders that it never took |
+| D. B, without the `SEVERAL_KINDS` warning | | S to M | A `matches` that takes too much gives a label too many, and only the line of the node in the plan shows it |
 
 ### Recommended
 
-B.
+B. The warning stops no load, and `identity = None` on the manifest that only adds a label ends it.
 
 ### Steps
 
-1. `facts.py`: the manifests that a folder is offered to. `SEVERAL_KINDS` goes.
-2. `SPEC.md`, `AGENTS.md`: several labels, without the line for the layout.
-3. Tests: a record with three manifests, of which one has an identity, and two identities that give different keys.
+1. `manifest.py`, `rules.py`: a manifest without a `layout`, told apart from one with `File()`.
+2. `facts.py`, `sources.py`: the manifests with a layout are asked first, then those without one, with the marker and the parts of all that took the record.
+3. `compiler.py`: raise `COMPILE_VERSION`.
+4. Tests: a folder with three labels, a field in a `Part`, and a record that only a manifest without a layout would take.
+
+## Without `on_delete`
+
+### Today
+
+A refuge says `best_track: tracks/heron-walk.yaml`, and a commit deletes that track:
+
+| The field `best_track` has | `on_delete = "block"`, the default | `on_delete = "cascade"` |
+|---|---|---|
+| A rule with `on_missing="fail"`, the default | `DANGLING_REF` error | `DANGLING_REF` error |
+| A rule with `on_missing="defer"` | `BLOCKED_DELETE` error | The track goes, and the reference is pending |
+| No rule | `BLOCKED_DELETE` error | The track goes, with a `BROKEN_PATH` warning |
+
+`"block"` has gaps. A plan from the graph does not check it. It misses a record that keeps its key and loses the label that a reference asks for, and two records that exchange their ids while one of them moves. A plan over several commits can be refused although each commit passes.
+
+### Options
+
+| Option | What changes | Size | Leaves open |
+|---|---|---|---|
+| A. As today | | | The gaps |
+| B. Remove it | Every manifest behaves as with `"cascade"` | S | A record that a field without a rule names can be deleted with a warning |
+| C. Close the gaps | `BLOCKED_DELETE` in each case | M | |
+
+### Recommended
+
+B. `on_missing` then says alone whether a record may be missing. Whoever wants an error writes a rule for the field.
+
+### Steps
+
+1. `manifest.py`, `rules.py`, `facts.py`, `cache.py`, `step.py`, `node.py`, `__main__.py`: the attribute, `BLOCKED_DELETE` and the messages about it go.
+2. The demo repository, whose branch `e1-block` shows it, the tutorial and `SPEC.md`.
+3. Tests: the right column of the table.
 
 ## Declarations in place of code
 
-A declaration is an attribute of a manifest, such as an `EdgeRule`. What none covers is written in a `project` method. Thirteen kinds of data came up in three trial repositories.
+A declaration is an attribute of a manifest, such as an `EdgeRule`. What none covers is written in a `project` method. Thirteen kinds of data came up in three trial repositories. One of them is the repeated `layout` of [Labels from several manifests](#labels-from-several-manifests).
 
 ### Worth a declaration
 
@@ -187,7 +228,7 @@ def project(self, ctx, node):
         node.refer("CONTACT", contact["office"]["agency"], at="contact.office.agency")
 ```
 
-With the declaration:
+With the declaration, which also keeps `contact_office_agency` as a property, as `flatten` does today for a key one level down:
 
 ```python
 flatten = ("contact",)
@@ -195,8 +236,8 @@ edges = [EdgeRule("contact.office.agency", "CONTACT")]
 ```
 
 - `flatten` takes the mappings inside a mapping too, so `gates: {north: {width: 4}}` gives `gates_north_width: 4`. A list of mappings inside it still needs an `EdgeRule` or a method.
-- The field of an `EdgeRule` can be a path of names, as `ignore_fields` has them today.
-- A record without `contact`, or without `office`, gives no relationship. A misspelled name in the rule is listed under `Unused`.
+- The field of an `EdgeRule` can be a path of names, as `ignore_fields` has them today. The guide teaches this form for one key, and `key_from` for a list of entries.
+- A record without `contact`, or without `office`, gives no relationship. A text or a list where the path expects a mapping is a `BAD_REFERENCE` error. A misspelled name in the rule is listed under `Unused`.
 
 **The place in a list.**
 
@@ -227,17 +268,47 @@ edges = [EdgeRule("stops", "CALLS_AT", position_as="position")]
 ```
 
 - The property `stops` keeps the order as well, but a query that follows the relationships then has to look up each stop in that list.
-- With `key_from`, each entry has its place, and `props_from` applies beside it. A walk that stops at one refuge twice stays an error, because two nodes have one relationship of a type.
+- With `key_from`, each entry has its place, and `props_from` applies beside it. A name that both give is refused when the manifests load.
+- A walk that stops at one refuge twice stays an error, because two nodes have one relationship of a type.
+
+**A key within the parent.** Each refuge numbers its own tracks:
+
+```yaml
+# refuges/quillbrook/tracks/otter-loop.yaml, in the folder of the refuge with the id refuge-quillbrook
+number: 2
+length_km: 2.4
+```
+
+```
+(refuge-quillbrook/2 :Track {number: 2, length_km: 2.4})
+```
+
+Today no manifest can give this key, not even with a method:
+
+| `identity` of the tracks | What happens |
+|---|---|
+| `FieldIdentity("number")` | A `DUPLICATE_KEY` error once a second refuge has a track 2 |
+| `PathIdentity()` | Works, but renaming the folder of the refuge deletes each track and creates another, while the refuge stays the same node |
+| `FieldIdentity("id")` | Works, with an `id` in each track that repeats that of the refuge |
+
+With the declaration:
+
+```python
+identity = FieldIdentity("number", within_parent=True)
+```
+
+- The key is that of the parent, `/`, and the field. A record without a parent is an error.
+- A reference holds `refuge-quillbrook/2` or the path of the track.
+- A track that moves to another refuge is another node, and so are all tracks of a refuge whose `id` is edited.
 
 ### Better left as they are
 
 | Data | Wanted | Declaration that was considered | What to do |
 |---|---|---|---|
-| `kind: wetland` | The label `Wetland` | `labels_from = {"kind": {"wetland": "Wetland"}}` | A manifest for each label, as [above](#labels-from-several-manifests) |
-| `number: 2` in a track that lies in the folder of a refuge | A key that no other refuge has | `FieldIdentity("number", within_parent=True)` | The path is such a key: `refuges/quillbrook/tracks/2.yaml` |
-| `region: Harbor` | A relationship with the region of that name | `EdgeRule("region", "IN_REGION", by="name")` | The path of the region |
-| `tags: [wetland, birds]` | A node for each tag | `EdgeRule("tags", "TAGGED", creates="Tag")` | A file for each tag, so that every node has one. Or the list as a property, `WHERE "birds" IN r.tags` |
-| `surfcae: gravel` in one track | An error for the missing `surface` | `required_fields = ("surface",)` | `New names` of the plan lists `surfcae` once. A repository with a schema for its files can check them before the commit |
+| `kind: wetland` | The label `Wetland` | `labels_from = {"kind": {"wetland": "Wetland"}}` | A manifest for each label, as in [Labels from several manifests](#labels-from-several-manifests). A misspelled `kind` gives no label and no message |
+| `region: Harbor` | A relationship with the region of that name | `EdgeRule("region", "IN_REGION", by="name")` | `FieldIdentity("name")` for the regions, while no other record of the graph has the key `Harbor`. Otherwise the path or the `id` of the region |
+| `tags: [wetland, birds]` | A node for each tag | `EdgeRule("tags", "TAGGED", creates="Tag")` | A file for each tag, so that every node has one: with `id: wetland` in it, the list works as it is written. Or the list as a property, `WHERE "birds" IN r.tags` |
+| `surfcae: gravel` in one track | An error for the missing `surface` | `required_fields = ("surface",)` | `New names` of the plan lists `surfcae` once. A track without the field passes. A repository with a schema for its files can check them before the commit |
 | `task: survey` in an entry | The type `SURVEYED_BY` | `EdgeRule("crew", {"survey": "SURVEYED_BY"}, type_from="task", ...)` | Write `task: SURVEYED_BY`. With `type_from="task"` the type is the text of the field |
 | `title:` in some refuges and `name:` in others | One property | `rename = {"title": "name"}` | One name in the data, or `coalesce(r.name, r.title)` in the query |
 | `"opened": "1987-05-02"` in a JSON file | A date | `temporal = ("opened",)` | A YAML file, or `date(r.opened)` in the query |
@@ -248,10 +319,11 @@ An argument for one of these can be added later without a change to what exists.
 
 ### Steps
 
-1. `manifest.py`: a path of names as the field of an `EdgeRule`, and `position_as`.
-2. `facts.py`, `references.py`: `flatten` to any depth, and the place of each value in a message.
-3. `show.py`: the rule beside each relationship.
-4. Tests: each example, a record without the outer or the inner mapping, two fields that give one property name, and a list of mappings inside a mapping.
+1. `manifest.py`, `rules.py`: a path of names as the field of an `EdgeRule`, `position_as` and `within_parent`.
+2. `node.py`: `flatten` to any depth, without the lists of entries that an `EdgeRule` reads.
+3. `facts.py`, `references.py`: the value and the file of a path of names, the place in a list, and a key that starts with that of the parent.
+4. `compiler.py`: raise `COMPILE_VERSION`.
+5. Tests: each example, a record without the outer or the inner mapping, two fields that give one property name, a list of mappings inside a mapping, and the random histories with keys within a parent.
 
 ## Several nodes from one file
 
@@ -308,7 +380,7 @@ x EDGE_CONFLICT refuges/quillbrook/refuge.yaml: managers[1]: gives the relations
 
 | Way around it | Gives |
 |---|---|
-| A type for each role, with `type_from="role"` | `OWNER` and `WARDEN` |
+| A type for each role, with `type_from="role"` and `role: OWNER`, `role: WARDEN` in the data | `OWNER` and `WARDEN` |
 | A record for each period, such as `terms/quillbrook-1974.yaml` with `refuge`, `agency`, `role` and `since` | A node between the two, and a second hop in each query |
 
 ### Options
