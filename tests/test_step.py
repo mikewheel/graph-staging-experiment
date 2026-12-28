@@ -792,7 +792,7 @@ def test_a_new_prefix_of_many_keys_is_one_warning(tmp_path):
     assert warning.detail.startswith("The key was agency-fern and is org-fern: ")
 
 
-@pytest.mark.parametrize("name", ["south", "northern", "north-marsh", "far-north", "north/marsh"])
+@pytest.mark.parametrize("name", ["south", "norther", "north-marsh", "far-north", "north/marsh"])
 def test_a_folder_with_a_new_name_is_one_warning_for_the_records_in_it(
     tmp_path,
     name,
@@ -1237,7 +1237,7 @@ class Tracks(NodeManifest):
         return ctx.path.startswith("tracks/") and "signs" not in ctx.path
 """,
             "tracks/heron/track.yaml": "length_km: 2\n",
-            "tracks/heron/signs.yaml": "gate: oak\n",
+            "tracks/heron/signs.yaml": "gate: teal\n",
         }
         for layout in (f'Folder("track.yaml"{part})', "File()")
     )
