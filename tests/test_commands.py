@@ -25,7 +25,7 @@ import pytest
 import graphstage
 from graphstage import __main__ as cli
 from graphstage import db as writing
-from graphstage import mistakes, settings, sources
+from graphstage import mistakes, settings, sources, transactions
 from graphstage.compiler import Compiler
 from graphstage.errors import ApplyError
 from graphstage.plan import read_plan, render_plan, write_plan
@@ -1123,7 +1123,7 @@ class Agencies(NodeManifest):
     before = {"manifests/graph.py": rules, "agencies/tamberly.yaml": "name: Tamberly Lands\n"}
     after = {"manifests/graph.py": rules, "offices/tamberly.yaml": "name: Tamberly Lands\n"}
 
-    reason = "offices/tamberly.yaml has the key offices/tamberly.yaml and the files of this record"
+    reason = "offices/tamberly.yaml has the key offices/tamberly.yaml and is the same record"
 
     assert f"\n  deleted: in B, {reason}\n" in shown("agencies/tamberly.yaml", before, after)
     assert f"\n  new: in A, {reason}\n" in shown("agencies/tamberly.yaml", after, before)
@@ -1789,6 +1789,24 @@ def test_a_load_that_plans_from_the_graph_names_what_it_takes(
 
 
 @pytest.mark.neo4j
+def test_a_plan_from_the_graph_is_refused_after_a_clear_and_another_load(
+    keep,
+    data,
+    db,
+):
+    """The ledger then holds the commit and the number of loads that it held
+    for the plan, which lacks the node that somebody had deleted."""
+    keep("load", data.second)
+    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) DETACH DELETE n")
+    keep("plan", "--from-graph", data.first)
+    keep("clear")
+    keep("load", data.second)
+
+    assert f"a load has moved the graph to {data.second[:7]}" in keep("apply", "plan.json").error()
+    assert keep("check", data.second).status == 0
+
+
+@pytest.mark.neo4j
 def test_relationships_of_other_programs_are_protected_and_listed(
     keep,
     data,
@@ -1808,6 +1826,61 @@ def test_relationships_of_other_programs_are_protected_and_listed(
         assert done.status == 0
         assert "1 relationship(s) of other programs went with the deleted nodes:\n  (:Person " in done.out
         assert "[VISITED]->(refuge-otterbank)" in done.out
+
+
+@pytest.mark.neo4j
+@pytest.mark.parametrize("key", ["refuge-by-hand", None])
+@pytest.mark.parametrize("command", ["load", "apply"])
+def test_a_lost_answer_to_a_delete_says_what_is_not_listed(
+    keep,
+    data,
+    db,
+    monkeypatch,
+    command,
+    key,
+):
+    from neo4j.exceptions import IncompleteCommit
+
+    keep("load", data.first)
+    run(db, "CREATE (:Person)-[:VISITED]->(n:_Staged) SET n._key = $key", key=key)
+    run(db, "MATCH (m:_StagingMeta) SET m.rules = 'others', m.move = 'another'")  # so that a load reads the graph
+    keep("plan", "--from-graph", data.first)
+    commit = transactions._commit
+
+    def lose_the_answer(tx) -> None:
+        commit(tx)
+
+        raise IncompleteCommit("the connection was lost during the commit")
+
+    monkeypatch.setattr(transactions, "_commit", lose_the_answer)
+    printed = keep(command, data.first if command == "load" else "plan.json", "--foreign", "detach")
+    said = {
+        "load": "with the nodes of that transaction, if there were any, are not listed\n",
+        "apply": "it was applied, and relationships of other programs may have gone with the nodes\n",
+    }
+
+    assert printed.status == (0 if command == "load" else 2)
+    assert said[command] in printed.err
+    assert not run(db, "MATCH ()-[r:VISITED]->() RETURN r")
+
+
+@needs_posix
+@pytest.mark.neo4j
+def test_a_load_goes_on_when_nothing_takes_its_list(tmp_path, keep, data, db):
+    keep("load", data.first)
+    run(db, "UNWIND ['a', 'b'] AS key CREATE (:Person)-[:VISITED]->(:_Staged {_key: key})")
+    keep("plan", "--from-graph", data.first)
+
+    with open(os.devnull) as unwritable:
+        printed = process(
+            tmp_path,
+            *("apply", "plan.json", "--foreign", "detach", "--transaction-rows", "1"),
+            stdout=unwritable,
+        )
+
+    assert printed.returncode == 2
+    assert "\nerror: cannot write to standard output: " in printed.stderr
+    assert keep("check").status == 0
 
 
 @pytest.mark.neo4j
@@ -1925,8 +1998,8 @@ def test_a_load_that_ran_out_of_time_part_of_the_way_is_finished_by_the_next_one
         message = keep("load", "--transaction-rows", 1, "--timeout", 0.5).err
 
     assert (
-        f"the database refused `~ (track-otter-loop) set: miles`: {OUT_OF_TIME}this call stored 1 of 3 transactions, "
-        f"and a load from {data.first[:7]} to {data.second[:7]} has not ended; apply the same plan again, or run "
+        f"the database refused `~ (track-otter-loop) set: miles`: {OUT_OF_TIME}this run of the plan stored 1 of 3 "
+        f"transactions, and a load from {data.first[:7]} to {data.second[:7]} has not ended; apply the same plan again, or run "
         "`gse load`, to finish it"
     ) in message
 

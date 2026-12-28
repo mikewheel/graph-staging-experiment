@@ -13,7 +13,7 @@ from contextlib import suppress
 import pytest
 
 from graphstage.db import ForeignRelationship, apply_plan, read_graph, read_ledger
-from graphstage.errors import ForeignRelationships
+from graphstage.errors import ApplyInterrupted, ForeignRelationships
 from graphstage.model import NodeRecord, Snapshot
 from tests.support.database import (
     FERNHOLLOW,
@@ -308,6 +308,25 @@ def test_a_program_that_writes_to_a_node_during_its_delete_waits_for_it(
     assert run(db, "MATCH (s:Survey) RETURN s") == []
 
 
+@pytest.mark.parametrize("key", [None, 7, ["a", "b"]])
+def test_a_staged_node_whose_key_is_no_text_is_named_by_its_element_id(
+    db,
+    key,
+):
+    apply_plan(db, first_plan())
+    run(
+        db,
+        REMOVED + f"MATCH (n:_Staged {{_key: '{QUILLBROOK}'}}) CREATE (gone)-[:SURVEYED]->(n) SET n._key = $key",
+        key=key,
+    )
+    (quillbrook,) = run(db, "MATCH ()-[:SURVEYED]->(n) RETURN elementId(n) AS id")
+
+    with pytest.raises(ForeignRelationships) as raised:
+        apply_plan(db, second_plan())
+
+    assert f"({FERNHOLLOW})-[SURVEYED]->({quillbrook['id']})" in str(raised.value)
+
+
 def test_a_relationship_that_is_deleted_during_the_look_is_left_out():
     """Neo4j returns its row with a null type."""
     gone = {"id": "5:1", "key": FERNHOLLOW, "type": None, "outgoing": None, "other": None, "other_labels": None}
@@ -327,6 +346,28 @@ def test_a_relationship_that_is_deleted_during_the_look_is_left_out():
 
 
 # --- on nodes that the plan deletes: "detach" ---------------------------------
+
+
+def test_a_load_in_parts_tells_what_went_with_each_transaction(db):
+    """So one that stops has named the relationships that are gone."""
+    apply_plan(db, first_plan(tracks(1, 2, 3)))
+    run(db, "MATCH (n:_Staged) CREATE (:Survey)-[:SURVEYED]->(n)")
+    told = []
+
+    with pytest.raises(ApplyInterrupted):
+        apply_plan(
+            db,
+            plan_between(("first", tracks(1, 2, 3)), ("second", Snapshot()), "detach"),
+            transaction_rows=1,
+            progress=told.append,
+            stopped=lambda: len(told) == 2,
+        )
+
+    assert [
+        [found.key for found in each.detached]
+        for each in told
+    ] == [["track-00001"], ["track-00002"]]
+    assert len(others(db)) == 1
 
 
 def test_detached_relationships_go_with_their_node_and_are_reported(db):

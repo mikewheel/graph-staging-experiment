@@ -129,6 +129,7 @@ def load(
     stopped: Stopped = None,
     planned: Callable[[Plan, str, Sequence[str]], None] | None = None,
     progress: Callable[[Progress], None] | None = None,
+    unanswered: Callable[[Plan], None] | None = None,
 ) -> Loaded:
     """Bring the graph to a commit.
 
@@ -146,8 +147,9 @@ def load(
 
     A plan from the graph removes what others changed on it.
 
-    Three guards raise LoadRefused before anything is written. The deletes of a
-    load that did not end count for none of them.
+    Three guards raise LoadRefused before anything is written. A node that
+    the commit of a load which did not end lacks counts for none of them,
+    whoever made it.
 
     | Guard | Refuses |
     |---|---|
@@ -157,8 +159,9 @@ def load(
 
     `planned` is called with a plan before it is applied. For a plan from the
     graph it also gets the reason, and a line for each thing in the database
-    that the plan removes or replaces. The other arguments and errors are those
-    of `apply_plan`. A target with errors raises PlanUnappliable before the
+    that the plan removes or replaces. `unanswered` is called with a plan when
+    the connection was lost during one of its commits and the load goes on. The
+    other arguments and errors are those of `apply_plan`. A target with errors raises PlanUnappliable before the
     database is read."""
     goal = _compiled(compiler, str(resolve_commit(compiler.repo, target).id))
     stop_if_asked(stopped)
@@ -174,6 +177,7 @@ def load(
         takeover_wait=takeover_wait,
         stopped=stopped,
         planned=planned,
+        unanswered=unanswered,
         options={
             "foreign": foreign,
             "transaction_rows": transaction_rows,
@@ -200,7 +204,7 @@ def _compiled(compiler: Compiler, commit: str) -> Compiled:
 class _Step:
     """The plan of a load. For a plan from the graph, `why` has the reason,
     `lost` a line for each thing that it removes or replaces, and `agreed` the
-    nodes that a load which did not end was to delete."""
+    nodes to delete that the commit of a load which did not end lacks."""
 
     plan: Plan
     why: str = ""
@@ -211,7 +215,7 @@ class _Step:
 @dataclass
 class _Load:
     """One call of `load`. `options` holds what `apply_plan` is given, and
-    `unanswered` the plan whose commit got no answer."""
+    `lost` the plan whose commit got no answer."""
 
     driver: object
     compiler: Compiler
@@ -223,15 +227,16 @@ class _Load:
     takeover_wait: float
     stopped: Stopped
     planned: Callable[[Plan, str, Sequence[str]], None] | None
+    unanswered: Callable[[Plan], None] | None
     options: Mapping[str, object]
-    unanswered: Plan | None = None
+    lost: Plan | None = None
 
     def run(self) -> Loaded:
         """The guard against a rewind comes before the plan, because a step
         back can have errors that no commit corrects. When another load moves
         the graph in the meantime, or the answer to a commit is lost, the next
         round starts from where the graph is then."""
-        from neo4j.exceptions import IncompleteCommit
+        from neo4j.exceptions import DriverError, IncompleteCommit, Neo4jError
 
         while True:
             ledger = wait_for_load(
@@ -248,14 +253,22 @@ class _Load:
                 step = self.step_from(ledger)
 
                 if step is None:
-                    return Loaded(self.goal.commit, self.unanswered)
+                    return Loaded(self.goal.commit, self.lost)
 
                 self.guard_against_deletes(step)
 
                 return self.apply(step)
-            except (StalePlanError, LedgerError, IncompleteCommit):
-                if read_ledger(self.driver, self.database) == ledger:
+            except (StalePlanError, LedgerError, IncompleteCommit) as exc:
+                try:
+                    there = read_ledger(self.driver, self.database)
+                except (ApplyError, DriverError, Neo4jError):
+                    raise exc
+
+                if there == ledger:
                     raise
+
+                if isinstance(exc, IncompleteCommit) and self.unanswered is not None:
+                    self.unanswered(self.lost)
 
     # --- the plan ---
 
@@ -405,7 +418,7 @@ class _Load:
         try:
             applied = apply_plan(self.driver, plan, self.database, takeover_wait=wait, **self.options)
         except IncompleteCommit:
-            self.unanswered = plan
+            self.lost = plan
 
             raise
 

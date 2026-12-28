@@ -50,7 +50,8 @@ MATCH (n:_Staged {_key: key}) USING INDEX SEEK n:_Staged(_key)
 MATCH (n)-[r]-(other)
 WHERE $marked_too OR coalesce(r[$mark], false) <> true
 WITH r, elementId(r) AS id, key, type(r) AS type, startNode(r) = n AS outgoing,
-  CASE WHEN other:_Staged THEN other._key ELSE elementId(other) END AS other,
+  CASE WHEN other:_Staged AND other._key = toStringOrNull(other._key) THEN other._key
+    ELSE elementId(other) END AS other,
   labels(other) AS other_labels
 RETURN id, key, type, outgoing, other, other_labels
 ORDER BY key, type, other"""

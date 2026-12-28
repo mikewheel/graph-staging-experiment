@@ -12,6 +12,7 @@ has no `applied_ref`.
 | `rules`, `compile_version` | What gave the graph of that commit, as in `plan.Side` |
 | `release` | The version of graphstage that loaded it |
 | `loads` | How many loads there were |
+| `move` | A random id of the transaction that moved the ledger last |
 | `loading_from`, `loading_to` | The commits that a load leads from and to |
 | `loading_plan` | The digest of its plan, as in the plan file |
 | `loading_step` | How many of its transactions were stored |
@@ -86,6 +87,7 @@ _TYPES = {
     "compile_version": int,
     "release": str,
     "loads": int,
+    "move": str,
     "loading_from": str,
     "loading_to": str,
     "loading_plan": str,

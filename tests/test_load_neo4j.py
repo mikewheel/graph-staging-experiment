@@ -733,15 +733,44 @@ def test_a_load_finds_out_what_became_of_a_commit_without_an_answer(
     monkeypatch.setattr(loading, "apply_plan", lose_the_answer)
 
     if is_stored:
-        loaded = load(db, compiler, two)
+        told = []
+        loaded = load(db, compiler, two, unanswered=told.append)
 
         assert (start_of(loaded.plan), loaded.applied) == (one, None)
+        assert told == [loaded.plan]
         assert_at(db, compiler, two)
     else:
         with pytest.raises(IncompleteCommit):
             load(db, compiler, two)
 
         assert_at(db, compiler, one)
+
+
+@pytest.mark.parametrize("failure", ["ApplyError", "AuthError", "ServiceUnavailable"])
+def test_a_lost_answer_is_told_also_when_the_ledger_cannot_be_read_after_it(
+    db,
+    tmp_path,
+    monkeypatch,
+    failure,
+):
+    """The server stops: it refuses the read, or nothing answers any more."""
+    from neo4j import exceptions
+
+    compiler, (one, two) = repository(tmp_path, ONE, TWO)
+    load(db, compiler, one)
+
+    def stop_the_server(*args, **options):
+        monkeypatch.setattr(loading, "read_ledger", read_nothing)
+
+        raise exceptions.IncompleteCommit("the connection was lost during the commit")
+
+    def read_nothing(*args):
+        raise getattr(exceptions, failure, ApplyError)("the database is stopping")
+
+    monkeypatch.setattr(loading, "apply_plan", stop_the_server)
+
+    with pytest.raises(exceptions.IncompleteCommit, match="lost during the commit"):
+        load(db, compiler, two)
 
 
 @pytest.mark.parametrize("lost", [1, 2])
@@ -766,7 +795,7 @@ def test_a_load_waits_for_no_process_when_the_answer_that_was_lost_was_its_own(
             raise IncompleteCommit("the connection was lost during the commit")
 
     monkeypatch.setattr(transactions, "_commit", lose_an_answer)
-    deadline = time.monotonic() + 20
+    deadline, told = time.monotonic() + 20, []
 
     load(
         db,
@@ -775,8 +804,10 @@ def test_a_load_waits_for_no_process_when_the_answer_that_was_lost_was_its_own(
         transaction_rows=1,
         takeover_wait=3600,
         stopped=lambda: time.monotonic() > deadline,
+        unanswered=told.append,
     )
 
+    assert [start_of(plan) for plan in told] == [one]
     assert_at(db, compiler, two)
 
 

@@ -315,6 +315,8 @@ A path that leads to no record is plain text and gives no error, since a record 
 
 The first stands in the plan that moves the record, and in none that starts after the move. To make every wrong path an error, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
 
+A compile looks for a close path at the first 20 different names that the commit lacks, in the order of the records. All paths into one missing folder count as one name. A commit with more of them can hold a slip without this warning.
+
 ### Nesting
 
 The parent of a record is the record of the nearest folder above it. Folders between the two that are no record are passed over. For the refuge and the track of [Layouts](#layouts):
@@ -480,13 +482,14 @@ A command that compiles keeps there what each record gave, and the next one eval
 | Size | About 700 bytes for a record of a few fields. A file with many more entries than its commit needs is written anew |
 | Records with an error | Are left out, and evaluated by each command |
 | Several commands at once | Share the file |
-| A file that is locked or damaged | Costs the time that it would have saved. A damaged one is made again, and one that fills the disk is deleted |
+| A file that another process keeps locked | Is waited for, up to 10 seconds for each commit, and then left alone |
+| A damaged file | Costs the time that it would have saved, and is made again. One that fills the disk is deleted |
 | A folder that cannot be written | Is read, and gets no new entries |
 | A linked worktree | Uses the folder of its main repository |
 
 The folder can be deleted at any time. It holds values of the data files, as the git objects beside it do. A plan says what the folder says, so a job takes the cache only from jobs that may change the graph.
 
-`--no-cache` neither reads nor writes it. A new version of any installed package starts a new file, and so does an edit of a package that an `import` statement of a manifest names. The cache does not see an edit of a package that this one imports in turn, such as one installed with `pip install -e`: use `--no-cache` after it, or delete the folder.
+`--no-cache` neither reads nor writes it. A new version of any installed package starts a new file, and so does an edit of a package that a manifest names in an `import` statement or in `importlib.import_module("refuge_kinds")`. The cache can miss an edit of a package that a manifest imports in any other way, such as by a name that it computes. It misses one of a package that an imported package imports in turn, such as one installed with `pip install -e`: use `--no-cache` after it, or delete the folder.
 
 ### One mistake, one entry
 
@@ -525,7 +528,7 @@ This concerns references under `on_missing="defer"` and path references. A path 
 
 ### Changed keys
 
-A record is followed from one commit to the other by its key, its path and its files. When its key changes together with its files or its path, the plan replaces the node. When only the manifests changed, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, because new nodes would lose what other programs added to the old ones. Keep the key, or clear the graph and load it again.
+A record is followed from one commit to the other by its key, its path and its files. When its key changes, the plan replaces the node. When the key changes because of the manifests, and the files of the record did not change, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also for a record that moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. A record that moves and had its path as its key is replaced in any case.
 
 ### Mixed types
 
@@ -632,8 +635,8 @@ graphstage writes to Neo4j 5.
 
 | `foreign_relationships`, or `--foreign` | Result |
 |---|---|
-| `fail` | The load is refused before it writes anything, and the message names the relationships. One that is added during a load in several transactions stops it part of the way |
-| `detach` | They are deleted with the node, and the load lists them |
+| `fail` | The load is refused before it writes anything, and the message names the relationships. A load in several transactions stops part of the way when such a relationship is added during the load, or when it goes on with a plan from the graph that deletes another node |
+| `detach` | They are deleted with the node, and the load lists them after each transaction. When the connection is lost during a commit, it says that it cannot list those of that transaction |
 
 ### The ledger
 
@@ -644,11 +647,12 @@ graphstage writes to Neo4j 5.
 | `rules`, `compile_version` | The rules and the compiler that gave the graph |
 | `release` | The version of graphstage |
 | `loads` | The number of loads |
+| `move` | A random id of the transaction that moved the ledger last |
 | `loading_from`, `loading_to`, `loading_plan` | For a load that has not ended: its two commits, and the `sha256` of its plan |
 | `loading_step` | How many of its transactions were stored |
 | `loading_id` | The call that runs it. Absent once that call has stopped with an error |
 
-The digest in `rules` covers everything under `manifests/`, the files of each installed package that a manifest imports, and the versions of Python (such as 3.13), PyYAML and libyaml. When it differs from that of the commit that a plan starts from, `gse apply` refuses the plan, and `gse load` plans from the graph.
+The digest in `rules` covers everything under `manifests/`, the files of each installed package that a manifest imports by name, and the versions of Python (such as 3.13), PyYAML and libyaml. When it differs from that of the commit that a plan starts from, `gse apply` refuses the plan, and `gse load` plans from the graph.
 
 ### Transactions
 
@@ -672,7 +676,7 @@ error: the database refused the lock on the ledger: the transaction ran longer t
 
 ### Interrupted loads
 
-A load that stops between two of its transactions leaves the graph between two commits, with a mark on the ledger. `gse ledger` then ends with status 3, and `gse check` and other plans are refused. `gse apply` with the same plan file finishes the load, and `gse load` goes on to that commit or to another one.
+A load that stops between two of its transactions leaves the graph between two commits, with a mark on the ledger. `gse ledger` then ends with status 3, and `gse check` is refused. `gse load` goes on to that commit or to another one. `gse apply` takes the same plan file, which finishes the load unless the graph lacks something that the plan changes, or a plan that `gse plan --from-graph` makes after the stop. It refuses every other plan.
 
 | The load stopped | The next call |
 |---|---|
@@ -738,6 +742,8 @@ Three guards refuse a load before it writes anything:
 | A commit without nodes, over a graph that has some | `--allow-empty` |
 | A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
 | A commit that does not come after the one that the graph is at, or any commit when the clone lacks that one | `--allow-rewind` |
+
+A load that did not end is finished whatever it deletes, because the graph lies between two commits. The nodes that the commit of that load lacks do not count as deletes, also those that somebody made by hand.
 
 ### gse check
 

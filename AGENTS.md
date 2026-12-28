@@ -305,7 +305,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 
 A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
 
-The classes in the examples below take the place of the class with the same name in `manifests/graph.py`, or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
+Each example below stands for itself: its classes fit the files that it shows, and take the place of the class with the same name in `manifests/graph.py` or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
 ### Several references, and types from the data
 
@@ -443,7 +443,7 @@ class Tracks(Record):
 
 ### Several modules
 
-One module can hold all the rules. When it gets long, split it into further `.py` files under `manifests/`, each with at least one manifest or the `GraphRules`. A module can import the standard library, installed packages and graphstage, and names a class of another module by its label: `target=Label("Region")`.
+One module can hold all the rules. When it gets long, split it into further `.py` files under `manifests/`, each with at least one manifest or the `GraphRules`. Functions that several modules use stand beside the base class below. A module can import the standard library, installed packages and graphstage, and names a class of another module by its label: `target=Label("Region")`.
 
 A base class such as `Record` goes into a module that runs first and gives itself a second name:
 
@@ -574,8 +574,8 @@ grep -v '^  [-+~] (' plan.txt
 `gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes:
 
 - `grep -e '^  - (' -e ' unset: ' plan.txt` prints the deleted nodes, relationships and labels, and the changes that remove a property.
-- `grep '^  [-+] (.*):' plan.txt` prints the labels that change.
-- The short form lists the first 50 removals and counts the others, as in `and 370 more: 250 HAS_TRACK, 120 Track`. For every removal and every label, run `gse plan` with `--print-plan`.
+- `grep -E '"op": "(Add|Remove)Label' plan.json` prints each label that a node gets or loses.
+- The short form lists the first 50 removals and counts the others, as in `and 370 more: 250 HAS_TRACK, 120 Track`. `grep -e '"op": "Delete' -e '"unset": \["' plan.json` prints every deleted node and relationship, and every change that removes a property.
 
 Then load it:
 
@@ -588,7 +588,7 @@ Then load it:
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. Under `PathIdentity()` the record becomes a new node, and an old path under an `EdgeRule` is an error |
+| A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
 | An edited rule | Applies to every record of the commit |

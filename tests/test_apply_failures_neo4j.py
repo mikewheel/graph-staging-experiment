@@ -452,7 +452,7 @@ def test_a_connection_lost_part_of_the_way_says_where_the_database_stands(
             stopped=at_question(3, lambda: end_all_others(db, "connection")),
         )
 
-    assert f"; this call stored 1 of 3 transactions, and a first load of {commit_id('first')[:7]} has" in str(
+    assert f"; this run of the plan stored 1 of 3 transactions, and a first load of {commit_id('first')[:7]} has" in str(
         lost.value
     )
 

@@ -273,7 +273,7 @@ class _Side:
         """Why no record here has the key of `source`, whose counterpart is
         `other`."""
         if other is not None:
-            moved = "" if other.path == source.path else " and the files of this record"
+            moved = "" if other.path == source.path else " and is the same record"
 
             return f"in {self.name}, {visible(other.path)} has the key {visible(other.facts.key)}{moved}"
 

@@ -235,12 +235,25 @@ def test_a_load_whose_process_is_gone_is_finished_by_another_process(
     assert contents(db) == contents_of(SECOND)
 
 
+def test_each_transaction_gives_the_ledger_another_move(db):
+    moves = []
+
+    apply_plan(
+        db,
+        first_plan(),
+        transaction_rows=1,
+        progress=lambda _: moves.append(read_ledger(db).props["move"]),
+    )
+
+    assert len(moves) == len(set(moves)) > 2
+
+
 def test_a_load_waits_before_it_takes_over_and_can_be_stopped_there(db):
     apply_plan(db, first_plan())
     leave_unfinished(db, second_plan())
     asked = []
 
-    with pytest.raises(ApplyInterrupted, match="interrupted; this call stored 0 of 1 transactions"):
+    with pytest.raises(ApplyInterrupted, match="interrupted; this run of the plan stored 0 of 1 transactions"):
         apply_plan(
             db,
             second_plan(),
@@ -449,9 +462,9 @@ def test_an_error_part_of_the_way_says_where_the_database_stands(db):
 
     assert "`~ (track-00003) set: miles` matched 0 in place of 1" in str(refused.value)
     assert str(refused.value).endswith(
-        f"; this call stored 2 of 3 transactions, and a load from {commit_id('first')[:7]} to "
-        f"{commit_id('second')[:7]} has not ended; apply the same plan again, or run `gse load`, to "
-        "finish it"
+        f"; this run of the plan stored 2 of 3 transactions, and a load from {commit_id('first')[:7]} to "
+        f"{commit_id('second')[:7]} has not ended; finish it with `gse load`, or with a plan of "
+        "`gse plan --from-graph`, which start from the graph as it is"
     )
 
     run(db, "CREATE (:_Staged:Track {_key: 'track-00003'})")
@@ -472,7 +485,7 @@ def test_a_load_that_runs_out_of_time_at_the_ledger_is_taken_over_by_the_next_on
         def hold_the_ledger() -> None:
             other.run("MATCH (m:_StagingMeta) SET m.held = true").consume()
 
-        with pytest.raises(ApplyError, match=f"the lock on the ledger.* this call stored 2 of {STEPS} "):
+        with pytest.raises(ApplyError, match=f"the lock on the ledger.* this run of the plan stored 2 of {STEPS} "):
             apply_plan(
                 db,
                 second_plan(),
@@ -509,7 +522,7 @@ def test_an_interruption_part_of_the_way_says_where_the_database_stands(db):
     apply_plan(db, first_plan())
 
     assert str(interrupt(db, second_plan(), 3)).startswith(
-        f"interrupted; this call stored 3 of {STEPS} transactions, and a load from "
+        f"interrupted; this run of the plan stored 3 of {STEPS} transactions, and a load from "
     )
 
 
