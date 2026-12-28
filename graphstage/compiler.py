@@ -58,12 +58,13 @@ class Compiled:
     `graph` holds what the sources and the references without a mistake give.
     `sources` has every data file and folder that a manifest takes, also those
     with a mistake. `errors` lists all mistakes, which `mistakes` holds one by
-    one, and `warnings` the data files that no manifest takes and the texts
-    that look like a misspelled path of one that is taken, which `slips` holds
-    one by one. `unused` names the rules that applied to nothing, without those
-    for which an error can be the reason. `labels` holds those that each
-    manifest declares, by its name in `Facts.matched`, and `kinds` the names of
-    the manifests with an identity."""
+    one. `warnings` lists the data files that no manifest takes and the slips,
+    which `slips` holds one by one: the texts that look like a misspelled path,
+    and the records that several kinds take. `unused` names the rules that
+    applied to nothing, without those for which an error can be the reason.
+    `labels` holds those that each manifest declares, by its name in
+    `Facts.matched`, and `kinds` the names of the manifests with an
+    identity."""
 
     commit: str | None  # None for a tree that no commit names
     tree: str
@@ -84,6 +85,15 @@ class Compiled:
     @cached_property
     def records(self) -> Records:
         return Records(self.sources)
+
+    @property
+    def unclaimed(self) -> tuple[CompileWarning, ...]:
+        """The warnings about the data files that no manifest takes."""
+        return tuple(
+            warning
+            for warning in self.warnings
+            if warning.code == "UNCLAIMED_FILE"
+        )
 
 
 class Compiler:
@@ -214,6 +224,7 @@ def _put_together(
     those of manifests that do not load."""
     together = _Together(tree, rules, found)
     errors = errors or entries(CompileError, together.mistakes)
+    slips = (*_of_several_kinds(rules, found), *together.slips)
 
     return Compiled(
         commit=tree.commit,
@@ -226,11 +237,8 @@ def _put_together(
         pending=together.pending(),
         errors=errors,
         mistakes=tuple(together.mistakes),
-        warnings=(
-            *unclaimed_warnings(found.unclaimed),
-            *entries(CompileWarning, [*_of_several_kinds(rules, found), *together.slips]),
-        ),
-        slips=tuple(together.slips),
+        warnings=(*unclaimed_warnings(found.unclaimed), *entries(CompileWarning, slips)),
+        slips=slips,
         unused=() if rules is None else _unused(rules, found, is_sound=not errors),
         labels=MappingProxyType({
             loaded.qualname: loaded.labels
@@ -282,7 +290,7 @@ def _of_several_kinds(rules: Rules | None, found: Found) -> Iterator[Mistake]:
             )
 
 
-def mistakes_of(source: Source) -> list[Mistake]:
+def _mistakes_of(source: Source) -> list[Mistake]:
     """The problems that the rules of a source found, at its places in the
     commit."""
     return [
@@ -354,7 +362,7 @@ class _Together:
         return len(sources) == 1 and not sources[0].facts.problems
 
     def _note_the_problems(self, source: Source) -> None:
-        mistakes = mistakes_of(source)
+        mistakes = _mistakes_of(source)
 
         if mistakes:  # One entry of the source speaks for those below it.
             mistakes[0] = replace(mistakes[0], waiting=len(self.found.waiting.get(source.path, ())))
@@ -479,7 +487,7 @@ class _Together:
             said = (
                 f"{reference.type}, from the name of the field, {message}{advice}"
                 if reference.type
-                else "the name of the field gives no relationship type, because it holds a character outside ASCII"
+                else "the name of the field gives no relationship type, because it holds a character outside ASCII, or no letter"
                 f"{advice}"
             )
             self._refuse(code, source, reference, f"holds the path of {key}, and {said}")
@@ -823,7 +831,11 @@ def _unused(
 
     In a commit that is not sound, a rule can be left out because the rules of
     a source with a mistake did not all run, and a manifest because sources
-    wait below one."""
+    wait below one.
+
+    A manifest that takes data files alone may have been meant to add its label
+    to folders. Where a folder is a record, its line says what to leave out for
+    that, also for a kind that has no record yet."""
     facts = [
         source.facts
         for source in found.sources.values()
@@ -834,11 +846,22 @@ def _unused(
 
     for loaded in rules.manifests:
         if loaded.qualname not in matched and not found.waiting:
-            why = (
-                "; it adds its label to the records of other manifests, and an identity makes it a kind of its own"
-                if loaded.follows
-                else ""
-            )
+            why = ""
+
+            if loaded.follows:
+                why = (
+                    "; it adds its label to the records of other manifests, and an identity makes it a kind of its "
+                    "own"
+                )
+            elif loaded.folder is None and any(
+                source.kind == "folder"
+                for source in found.sources.values()
+            ):
+                why = (
+                    "; its records are data files, and without an identity and a layout it adds its label to the "
+                    "records of other manifests"
+                )
+
             lines.append(f"{loaded.path}: {loaded.name} takes no source{why}")
         elif loaded.qualname in matched and is_sound:
             lines += [

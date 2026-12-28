@@ -257,7 +257,8 @@ contact:
 
 - A list of values in the mapping gives a property with the list. A list of mappings needs an [`EdgeRule`](#edgerule) with `key_from`, a `project`, or `ignore_fields`.
 - Two different values for one property are a `PROPERTY_CONFLICT`.
-- An empty mapping gives nothing.
+- An empty mapping gives nothing when `flatten` or an `EdgeRule` reads it. Any other is an error.
+- A mapping of which `ignore_fields` names every value gives nothing.
 
 ### References
 
@@ -550,7 +551,7 @@ graphstage walks the folders from the root down:
 
 A reference resolves when it is the key or the path of a record that carries the labels which `target` asks for. The order of files has no influence, and records can refer to each other.
 
-Several rules can give the same relationship, also from the records at both ends. Their properties are joined, and two values for one property are an `EDGE_CONFLICT`. Two entries of one field that an `EdgeRule` reads and that lead to one record with one type are such a conflict as well, also when one holds the key and the other the path. Two calls of `node.refer` are joined.
+Several rules can give the same relationship, also from the records at both ends. Their properties are joined, and two different values for one property are an `EDGE_CONFLICT`. Two entries of one field that an `EdgeRule` reads and that lead to one record with one type are such a conflict as well, also when one holds the key and the other the path. Two calls of `node.refer` are joined.
 
 ### Pending references
 
@@ -605,7 +606,7 @@ The folder can be deleted at any time. It holds values of the data files, as the
 
 ### One mistake, one entry
 
-A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each or a folder that their paths lack, is one entry with a count and the first 1,000 places.
+A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each or a folder that their paths lack, is one entry with a count and the first 1,000 places. The message quotes the first record, and `gse show` gives that of another one.
 
 - A reference to a record with an error is no second error.
 - The data files below a folder without a key wait, and the entry of the folder counts them.
@@ -1024,7 +1025,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `BROKEN_PATH` | Warning | A field without a rule holds a path that led to a record before, one that starts at its own folder or with `/` or `./`, or one that is one slip away from that of a record. Or a reference that waits holds the path of a record that moved | Write the path that the message names, or take the field out when the record is gone |
 | `DANGLING_REF` | Error | No record has the key or the path, or the one that has it lacks the labels of `target` | Write what the message names, add the record, or use `on_missing="defer"` |
 | `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |
-| `EDGE_CONFLICT` | Error | One relationship gets two values for a property, or two entries of a field that an `EdgeRule` reads give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
+| `EDGE_CONFLICT` | Error | One relationship gets two different values for a property, or two entries of a field that an `EdgeRule` reads give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
 | `IDENTITY_CONFLICT` | Error | The manifests that take a record give it different keys | Leave `identity` out of the one that only adds a label |
 | `MANIFEST_LOAD_ERROR` | Error | A module does not run, a declaration is wrong, or there is no `GraphRules` or more than one | Correct the module |
 | `MARKER_CONFLICT` | Error | A folder holds the markers of two kinds | Move one to a folder of its own |
@@ -1045,7 +1046,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
 | `SEVERAL_KINDS` | Warning | Several manifests with an `identity` take one record, as when `refuges/quillbrook/tracks/heron-walk.yaml` is a refuge and a track | Narrow a `matches`, or set `identity = None` on the manifest that only adds a label |
 | `TWO_ANSWERS` | Error | The rules of a record give another result when they run again | Take the answer from `ctx` alone, without a clock, a random number or a variable that calls share |
-| `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, the `layout` or `matches`, or list it in `ignore_paths` |
+| `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, or the `identity`, `layout` or `matches` of a manifest, or list it in `ignore_paths` |
 | `UNLISTED_LABEL` | Error | `node.label` gives a label that no manifest declares and `node_labels` leaves out | Correct or list it |
 | `UNLISTED_TYPE` | Error | A type from the data is not in `relationship_types` | Correct or list it |
 | `UNREAD_FIELD` | Error | No rule reads a field | Read it, or list it in `ignore_fields` |

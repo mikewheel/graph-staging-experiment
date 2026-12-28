@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .node import Node
 
 PLAIN_NAME = "a name of letters, digits and underscores that starts with a letter"
+NO_BACKTICK = "a name cannot hold a backtick, a backslash or a character that does not print"
 _PLAIN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
@@ -50,7 +51,8 @@ def canon(field: str) -> str:
         canon("reportsTo")   REPORTS_TO
         canon("works-with")  WORKS_WITH
 
-    Nothing for a name with a letter outside ASCII, which no type can hold.
+    Nothing for a name with a character outside ASCII, or without a letter or
+    a digit.
     """
     if not field.isascii():
         return ""
@@ -130,6 +132,18 @@ def path_problem(name: object) -> str | None:
     )
 
 
+def key_field_problem(name: object) -> str | None:
+    """For the field of a `FieldIdentity`, which lies at the top of the
+    record. A `project` runs after the key is known and cannot give one."""
+    if isinstance(name, str) and re.search(r"[\[\].]", name):
+        return (
+            f"names the field {name!r}, and a key comes from a field at the top of the record, whose name holds no dot "
+            "and no bracket; give the record such a field, or write PathIdentity() to take its path"
+        )
+
+    return field_problem(name)
+
+
 def call_problem(function: object, *arguments: str) -> str | None:
     """For a value that is called with the named arguments. A function whose
     parameters Python cannot tell passes."""
@@ -175,10 +189,7 @@ def property_problem(name: object) -> str | None:
         return f"names the property {name}, which graphstage writes for itself"
 
     if not is_quotable(name) or not name.isprintable():
-        return (
-            f"names the property {name!r}, and a name cannot hold a backtick, a backslash or a "
-            "character that does not print"
-        )
+        return f"names the property {name!r}, and {NO_BACKTICK}"
 
     return None
 
@@ -469,14 +480,16 @@ class EdgeRule:
     **In each form, the field can lie in a mapping.** Its name is then the
     names that lead to it, with a dot between them::
 
-        contact:                          EdgeRule("contact.agency", "CONTACT")
+        contact:                          flatten = ("contact",)
+          agency: agency-fernhollow       edges = [EdgeRule("contact.agency", "CONTACT")]
           phone: "5550134"
-          agency: agency-fernhollow
 
+        (refuge-quillbrook {contact_agency: "agency-fernhollow", contact_phone: "5550134"})
         (refuge-quillbrook)-[CONTACT]->(agency-fernhollow)
 
-    The rule gives the relationship alone. `NodeManifest.flatten` gives a
-    property for each value in the mapping, also for this one.
+    The rule gives the relationship alone, and `NodeManifest.flatten` gives a
+    property for each value in the mapping. Without it, nothing reads the
+    phone, which is an error.
 
     A reference is the key of the other record or its path from the root of the
     repository::
@@ -484,8 +497,8 @@ class EdgeRule:
         region: region-harbor             the record with this key, wherever it lies
         region: regions/harbor.yaml       the record that lies there, whatever its key is
 
-    The path of a record that is a folder is that of the folder, or of a data
-    file in it that belongs to the record.
+    The path of a record that is a folder is that of the folder, of its marker
+    or of a `Part`.
 
     `target`
         Which nodes the reference may lead to: a manifest class,
@@ -689,23 +702,28 @@ class FieldIdentity:
     field gives another node: the old one is deleted and a new one created. A
     reference to the record holds its key or its path.
 
-    ``within_parent=True`` is for a field that is unique in one folder alone,
-    such as a number. The key starts with that of the record around it, as in
-    `refuge-quillbrook/2` for::
+    ``within_parent=True`` is for a field that is unique inside one record
+    alone, such as a number. The key starts with that of the record around it,
+    as in `refuge-quillbrook/2` for::
 
         refuges/quillbrook-preserve/      id: refuge-quillbrook
           tracks/otter-loop.yaml          number: 2
                                           identity = FieldIdentity("number", within_parent=True)
 
-    A record that moves to the folder of another record then becomes another
-    node, and one that lies in no other record is an error."""
+    The record around is the nearest folder above that is a record, of any
+    kind, whatever `parent_edges` names. A record in no such folder is an
+    error, and one that moves into another record becomes another node.
+
+    All kinds inside one record share one range of keys, so a second numbered
+    kind writes its field as `sign-1`. A key is a place here: when the numbers
+    move, another record takes over the key and its node."""
 
     field: str
     _: KW_ONLY
     within_parent: bool = False
 
     def __post_init__(self) -> None:
-        _require("FieldIdentity", "field", field_problem(self.field))
+        _require("FieldIdentity", "field", key_field_problem(self.field))
         _keep_plain(self, "field")
 
         if not isinstance(self.within_parent, bool):
@@ -785,10 +803,18 @@ class NodeManifest:
             parent_edges = [ParentEdge("HAS_TRACK", parent=Label("Refuge"), start="parent")]
 
     A field that holds a value, or a list of values of one type, becomes a
-    property of the node. One that holds a mapping, or a list of mappings,
-    needs `flatten`, an `EdgeRule` with `key_from`, or a `project` method. A
-    record that several manifests take is one node, with the labels of all of
-    them.
+    property of the node. One that holds a mapping needs `flatten`, an
+    `EdgeRule` with `key_from` or for a field in the mapping, a `project`
+    method, or its name in `ignore_fields`. One that holds a list of mappings
+    needs an `EdgeRule` with `key_from`, `project` or `ignore_fields`.
+
+    A field without a rule that holds the path of a data file of another
+    record, as in ``guide: people/fern.yaml``, also gives a relationship named
+    after the field, here `GUIDE`. A list of paths, a path in a mapping and the
+    path of a folder are plain text without an `EdgeRule`.
+
+    A record that several manifests take is one node, with the labels of all
+    of them.
 
     `label`, `labels`
         The label of the nodes, or several: ``labels = ("Place", "Refuge")``.
@@ -837,7 +863,8 @@ class NodeManifest:
         Fields that are left out of the graph on purpose. In
         ``("notes", "address.floor", "sources[].url")`` the second is a field
         of the mapping `address`, and the third is the field `url` of each
-        entry of the list `sources`.
+        entry of the list `sources`. A field that a rule reads still gives its
+        relationship, and only the property goes.
 
     A base class that is no kind of node says so, and sets no label::
 

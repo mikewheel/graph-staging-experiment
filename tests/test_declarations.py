@@ -142,6 +142,65 @@ def test_ignore_fields_leaves_out_a_mapping_or_a_value_at_any_depth(
     assert props(found) == left
 
 
+@pytest.mark.parametrize(
+    ("fields", "ignored", "refuges"),
+    [
+        ('contact: {phone: "555", office: {gate: 17}}', ("contact.phone", "contact.office.gate"), ""),
+        (
+            "contact: {agency: agency-lands, office: {gate: 17, days: []}}",
+            ("contact.office.gate", "contact.office.days"),
+            'edges = [EdgeRule("contact.agency", "ASKS")]\n',
+        ),
+        (
+            "contact: {offices: [{village: Marsh}, {village: Reed}]}",
+            ("contact.offices[].village",),
+            'flatten = ("contact",)\n',
+        ),
+        (
+            "offices: [{village: Marsh}, {village: Reed, gate: {code: 17}}]",
+            ("offices[].gate.code", "offices[].village"),
+            "def project(self, ctx, node):\n    super().project(ctx, node)\n\n",
+        ),
+    ],
+    ids=["a mapping", "one beside the field of a rule", "a list in a flattened mapping", "a list and a project"],
+)
+def test_a_value_of_which_ignore_fields_names_every_part_gives_nothing(
+    tmp_path,
+    fields,
+    ignored,
+    refuges,
+):
+    found = compiled(tmp_path, marsh(fields, f"{refuges}ignore_fields = {ignored}"))
+
+    assert listed(found.errors) == []
+    assert not any(
+        "ignore_fields" in line
+        for line in found.unused
+    )
+    assert props(found) == {}
+    assert len(compiled(tmp_path, marsh(fields, f"{refuges}ignore_fields = {ignored[1:]}")).errors) == 1
+
+
+def test_a_name_that_holds_a_dot_is_named_in_full(tmp_path):
+    """In the place of an error and by `ignore_fields`."""
+    fields = 'contact: {"gate.code": , "gate.open": , phone: "555"}'
+
+    assert listed(compiled(tmp_path, marsh(fields, 'flatten = ("contact",)')).errors) == [
+        f"BAD_VALUE {MARSH}/refuge.yaml: contact.gate.code: has no value; leave the field out",
+        f"BAD_VALUE {MARSH}/refuge.yaml: contact.gate.open: has no value; leave the field out",
+    ]
+
+    ignored = 'ignore_fields = ("contact.gate.code", "contact.gate.open")'
+    found = compiled(tmp_path, marsh(fields, f'flatten = ("contact",)\n{ignored}'))
+
+    assert listed(found.errors) == []
+    assert not any(
+        "ignore_fields" in line
+        for line in found.unused
+    )
+    assert props(found) == {"contact_phone": "555"}
+
+
 def test_an_ignored_field_that_no_mapping_has_is_unused(tmp_path):
     refuges = 'flatten = ("contact",)\nignore_fields = ("contact.office.door",)'
     [line] = [
@@ -262,15 +321,105 @@ def test_flatten_gives_the_field_of_a_rule_as_a_property_too(tmp_path):
     assert edges(found) == {("refuge-marsh", "ASKS", "agency-lands"): {}}
 
 
-def test_a_field_beside_that_of_a_rule_has_to_be_read_too(tmp_path):
-    fields = 'contact: {phone: "555", agency: agency-lands}'
+@pytest.mark.parametrize(
+    ("field", "advice", "taken"),
+    [
+        (
+            'phone: "555"',
+            '; flatten = ("contact",) makes a property of each value in contact, and ignore_fields = '
+            '("contact.phone",) leaves it out',
+            'edges = [EdgeRule("contact.agency", "ASKS")]\nflatten = ("contact",)',
+        ),
+        (
+            "staff: [{agency: agency-birds}]",
+            '; EdgeRule("contact.staff", ..., key_from=...) makes a relationship of each entry, ignore_fields = '
+            '("contact.staff",) leaves it out, and these lines give properties, in `def project(self, ctx, node):` '
+            "after `super().project(ctx, node)`:\n    record = ctx.data()\n\n"
+            '    if "staff" in record.get("contact", {}):\n'
+            '        node.set("contact_staff_agency", [entry["agency"] for entry in record["contact"]["staff"]], '
+            'at="contact.staff")',
+            'edges = [EdgeRule("contact.agency", "ASKS"), EdgeRule("contact.staff", "HAS", key_from="agency")]',
+        ),
+        ("phone: ", ", and it has no value; leave the field out", ""),
+        ("phone: []", ", and it is an empty list; leave the field out", ""),
+        ("phone: {}", ", and it is an empty mapping; leave the field out", ""),
+    ],
+    ids=["a value", "a list of mappings", "no value", "an empty list", "an empty mapping"],
+)
+def test_a_field_beside_that_of_a_rule_has_to_be_read_too(
+    tmp_path,
+    field,
+    advice,
+    taken,
+):
+    fields = f"contact: {{{field}, agency: agency-lands}}"
     [error] = compiled(tmp_path, marsh(fields, 'edges = [EdgeRule("contact.agency", "ASKS")]')).errors
+    place = f"contact.{field.partition(':')[0]}"
 
-    assert (error.code, error.detail) == (
-        "UNREAD_FIELD",
-        'contact.phone: no rule reads this field; flatten = ("contact",) makes a property of each value in contact, '
-        'and ignore_fields = ("contact.phone",) leaves it out',
-    )
+    assert (error.code, error.detail) == ("UNREAD_FIELD", f"{place}: no rule reads this field{advice}")
+    assert not taken or listed(compiled(tmp_path, marsh(fields, taken)).errors) == []
+
+
+def test_the_values_that_one_flatten_takes_are_one_error(tmp_path):
+    contact = 'agency: agency-lands, phone: "555", office: {gate: 17}'
+    files = marsh(f"contact: {{{contact}, fax: }}", 'edges = [EdgeRule("contact.agency", "ASKS")]') | {
+        f"{FERN}/refuge.yaml": f"id: refuge-fern\ncontact: {{{contact}}}\n",
+    }
+
+    assert [
+        (error.count, sorted({place for _, place in error.places}))
+        for error in compiled(tmp_path, files).errors
+    ] == [(4, ["contact.office", "contact.phone"]), (1, ["contact.fax"])]
+
+
+@pytest.mark.parametrize(
+    ("empty", "full", "advice"),
+    [
+        (
+            "managers: [{agency: agency-lands, rank: }]",
+            "managers: [{agency: agency-lands, rank: 1}]",
+            "managers[0].rank: no rule reads this field, and it has no value; leave the field out",
+        ),
+        ("contact: {}", "contact: {fax: 1}", "contact: is an empty mapping; leave the field out"),
+    ],
+)
+def test_a_field_without_a_value_is_an_error_beside_the_same_field_with_one(
+    tmp_path,
+    empty,
+    full,
+    advice,
+):
+    """Each record gets the advice that helps it."""
+    rule = 'edges = [EdgeRule("managers", "MANAGED_BY", key_from="agency")]'
+    files = marsh(empty, rule) | {f"{FERN}/refuge.yaml": f"id: refuge-fern\n{full}\n"}
+    [other, error] = compiled(tmp_path, files).errors
+
+    assert (error.file, error.detail) == (f"{MARSH}/refuge.yaml", advice)
+    assert (other.file, other.count) == (f"{FERN}/refuge.yaml", 1)
+    assert "leaves it out" in other.detail
+
+
+@pytest.mark.parametrize(
+    ("name", "advice"),
+    [
+        ("gate", "props_from of the EdgeRule can give it to the relationship"),
+        ("gate.code", "`project` can read it"),
+    ],
+)
+def test_a_field_of_an_entry_in_a_mapping_is_not_told_about_flatten(
+    tmp_path,
+    name,
+    advice,
+):
+    """`flatten` leaves the entry to the rule, and `props_from` can name no
+    field with a dot."""
+    fields = f'contact: {{office: {{agency: agency-lands, "{name}": 17}}}}'
+    rule = 'edges = [EdgeRule("contact.office", "ASKS", key_from="agency")]'
+
+    assert listed(compiled(tmp_path, marsh(fields, rule)).errors) == [
+        f"UNREAD_FIELD {MARSH}/refuge.yaml: contact.office.{name}: no rule reads this field; {advice}, and "
+        f'ignore_fields = ("contact.office.{name}",) leaves it out'
+    ]
 
 
 def test_a_misspelled_field_in_a_mapping_is_compared_with_the_one_of_the_rule(
@@ -305,6 +454,20 @@ def test_a_record_without_the_mapping_or_without_the_field_gives_no_relationship
     assert listed(found.errors) == []
     assert edges(found) == {}
     assert "manifests/reserves.py: Refuges.edges[0] (contact.agency ASKS) applied to no source" in found.unused
+
+
+@pytest.mark.parametrize("contact", ["{}", "{office: {}}"])
+@pytest.mark.parametrize("flatten", ["", 'flatten = ("contact",)\n'], ids=["the rule alone", "flatten too"])
+def test_an_empty_mapping_on_the_way_to_a_field_gives_nothing(
+    tmp_path,
+    contact,
+    flatten,
+):
+    refuges = f'{flatten}edges = [EdgeRule("contact.office.agency", "ASKS")]'
+    found = compiled(tmp_path, marsh(f"contact: {contact}", refuges))
+
+    assert listed(found.errors) == []
+    assert (props(found), edges(found)) == ({}, {})
 
 
 @pytest.mark.parametrize(
@@ -347,12 +510,35 @@ def test_what_is_wrong_on_the_way_to_a_field_is_one_error_at_its_place(
     ) == [message]
 
 
-def test_a_list_of_entries_on_the_way_is_told_about_key_from_once(tmp_path):
-    fields = "contact: [{agency: agency-lands}]"
-    [error] = compiled(tmp_path, marsh(fields, 'edges = [EdgeRule("contact.agency", "ASKS")]')).errors
+@pytest.mark.parametrize(
+    ("field", "contact", "code", "advice"),
+    [
+        (
+            "contact.agency",
+            "[{agency: agency-lands}]",
+            "BAD_VALUE",
+            'EdgeRule("contact", ..., key_from=...) makes a relationship of each entry',
+        ),
+        (
+            "contact.office.agency",
+            "{office: [{agency: agency-lands}]}",
+            "BAD_REFERENCE",
+            "contact.office: is a list, and a mapping with the field agency belongs here; key_from reads a field of "
+            "each entry of a list",
+        ),
+    ],
+)
+def test_a_list_of_entries_on_the_way_is_told_about_key_from_once(
+    tmp_path,
+    field,
+    contact,
+    code,
+    advice,
+):
+    [error] = compiled(tmp_path, marsh(f"contact: {contact}", f'edges = [EdgeRule("{field}", "ASKS")]')).errors
 
-    assert error.code == "BAD_VALUE"
-    assert 'EdgeRule("contact", ..., key_from=...) makes a relationship of each entry' in error.detail
+    assert error.code == code
+    assert advice in error.detail
 
 
 def test_a_mapping_in_a_part_of_the_folder_is_named_with_its_file(tmp_path):

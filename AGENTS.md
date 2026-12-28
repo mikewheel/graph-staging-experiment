@@ -185,7 +185,7 @@ done
 
 Start `manifests/graph.py` with the class that extends `GraphRules`, and add a class for each kind of node. Then write three to five records of each kind, with every record that they refer to. [Modelling](#modelling) helps with the choices, and [Data files](#data-files) has the rules for values.
 
-Take this small set through steps 4 and 5 before you write the rest. When the files exist already, such as an export of another program, commit all of them and write the rules against the whole: a plan of 2,000 records takes a second or two, and a mistake that many records share is one entry.
+Take this small set through steps 4 and 5 before you write the rest. When the files exist already, such as an export of another program, commit all of them and write the rules against the whole: a plan of 2,000 records takes a second or two, and a mistake that many records share is one entry. Each key that leads to no record is an entry of its own, so write a class for every kind before the first plan.
 
 ### 4. Commit and plan
 
@@ -670,7 +670,7 @@ A plan runs in any direction, so also back to an older commit. `gse load` alone 
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references that hold the old key in the same commit. Those that hold the path stay right |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
-| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED` for each record whose files stay the same. One whose files change in the same commit becomes another node. Keep the keys, or run `gse clear` and `gse load` |
+| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED` for each record whose files stay the same. One with a file that is edited in the same commit becomes another node. Keep the keys, or run `gse clear` and `gse load` |
 
 ## Querying the graph
 

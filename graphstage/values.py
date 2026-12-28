@@ -63,7 +63,11 @@ def value_problem(value: object) -> str | None:
         return "has no value; leave the field out"
 
     if isinstance(value, Mapping):
-        return "is a mapping, and a property holds one value or a list of values"
+        return (
+            "is a mapping, and a property holds one value or a list of values"
+            if value
+            else "is an empty mapping; leave the field out"
+        )
 
     if not _is_list(value):
         return _scalar_problem(value)

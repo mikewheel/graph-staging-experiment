@@ -42,73 +42,49 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
     """The plan that leads from the graph of `old` to that of `new`, or from
     nothing when `old` is None. When a side has an error, or a check of the
     step finds one, the plan lists the errors and has no ops."""
-    errors = _of_side(new.errors, "to")
-    slips = new.slips
-    found: list[Mistake] = []
-    ops = ()
-
-    if old is not None:
-        if new.mistakes:
-            step = Step(old, new)
-            errors = (
-                *entries(CompileError, step.refused_keys()),
-                *_of_side(entries(CompileError, step.with_what_became(new.mistakes)), "to"),
-            )
-
-        errors = _of_side(old.errors, "from") + errors
-        slips = [
-            slip
-            for slip in slips
-            if old.records.with_file(slip.lacks) is None  # `broken_paths` tells the others, once both sides compile.
-        ]
-
-    if not errors:
-        ops = diff(old.graph if old else Snapshot(), new.graph)
-        found += _mixed_types(new, ops)
-
-        if old is not None:
-            step = Step(old, new)
-            errors = entries(CompileError, step.refused_keys())
-            found += step.broken_paths()
-
-            if not errors:  # A refused plan changes none.
-                found += [*step.changed_keys(), *step.changed_parents()]
-
-    others = [
-        warning
-        for warning in new.warnings
-        if warning.code != "BROKEN_PATH"
-    ]
-    warnings = (
-        *_of_side((*others, *entries(CompileWarning, slips)), "to"),
-        *entries(CompileWarning, found),
+    step = Step(old or _without_records(new), new)
+    errors = (
+        *_of_manifests_that_do_not_load(step.old, "from"),
+        *_of_manifests_that_do_not_load(new, "to"),
+        *entries(CompileError, step.errors),
     )
 
     return Plan(
         source=old and _side(old),
         target=_side(new),
         foreign_relationships=new.foreign_relationships,
-        ops=() if errors else ops,
+        ops=() if errors else step.ops,
         pending=new.pending,
-        warnings=warnings,
+        warnings=(*_of_side(new.unclaimed, "to"), *entries(CompileWarning, step.warnings)),
         errors=errors,
-        names=() if errors else _new_names(old.graph if old else Snapshot(), new.graph),
+        names=() if errors else _new_names(step.old.graph, new.graph),
         unused=new.unused,
     )
+
+
+def _without_records(compiled: Compiled) -> Compiled:
+    """What a first load starts from."""
+    return replace(compiled, graph=Snapshot(), sources={}, errors=(), mistakes=(), slips=())
+
+
+def _of_manifests_that_do_not_load(
+    compiled: Compiled,
+    side: str,
+) -> list[CompileError]:
+    """The errors of a commit without a single mistake in a record."""
+    return [] if compiled.mistakes else _of_side(compiled.errors, side)
 
 
 def _side(compiled: Compiled) -> Side:
     return Side(compiled.commit, compiled.tree, compiled.rules, compiled.compile_version)
 
 
-def _of_side(
-    found: tuple[CompileError | CompileWarning, ...],
-    side: str,
-) -> tuple[CompileError | CompileWarning, ...]:
-    return tuple(
-        replace(entry, side=side)
-        for entry in found
-    )
+def _of_side(found: Iterable, side: str) -> list:
+    """These mistakes or entries, as those of one commit of a plan."""
+    return [
+        replace(each, side=side)
+        for each in found
+    ]
 
 
 # --- the sources of the two sides ---------------------------------------------
@@ -117,7 +93,9 @@ def _of_side(
 class Step:
     """Which records of two commits are the same, and the checks that compare
     them. The checks are for commits that both compile, apart from
-    `refused_keys` and `with_what_became`.
+    `refused_keys` and `with_what_became`. `errors` and `warnings` hold what
+    they find, and `ops` leads from the graph of one commit to that of the
+    other.
 
     `old_keys` and `new_keys` hold the records of each side by key. `now`
     leads from the path of a record of the from side to what it is on the to
@@ -147,6 +125,46 @@ class Step:
                     and not self._is_within_another_key(was, now)
                 )
                 (self.refused if by_the_rules else self.rekeyed).append((was, now))
+
+    @cached_property
+    def ops(self) -> tuple[StateOp, ...]:
+        return diff(self.old.graph, self.new.graph)
+
+    @cached_property
+    def errors(self) -> list[Mistake]:
+        """The mistakes of both commits and of the step between them, one by
+        one. Those of manifests that do not load are not among them."""
+        return [
+            *_of_side(self.old.mistakes, "from"),
+            *_of_side(self.with_what_became(self.new.mistakes), "to"),
+            *(self.refused_keys() if self.new.mistakes or self._both_compile else ()),
+        ]
+
+    @cached_property
+    def warnings(self) -> list[Mistake]:
+        """What to look at in this step and in the commit that it leads to,
+        one by one, without the data files that no manifest takes."""
+        found = _of_side(
+            (
+                slip
+                for slip in self.new.slips
+                # `broken_paths` tells the paths that led to a record before.
+                if slip.lacks is None or self.old.records.with_file(slip.lacks) is None
+            ),
+            "to",
+        )
+
+        if self._both_compile:
+            found += [*_mixed_types(self.new, self.ops), *self.broken_paths()]
+
+            if not self.errors:  # A refused plan changes no key and no parent.
+                found += [*self.changed_keys(), *self.changed_parents()]
+
+        return found
+
+    @property
+    def _both_compile(self) -> bool:
+        return not self.old.errors and not self.new.errors
 
     def _find_again(self) -> None:
         """Fill `now` and `taken` with the records that both sides have. Two
@@ -559,8 +577,7 @@ class Step:
         """The data files of the to side that no manifest takes."""
         return {
             path
-            for warning in self.new.warnings
-            if warning.code == "UNCLAIMED_FILE"
+            for warning in self.new.unclaimed
             for path, _ in warning.places
         }
 

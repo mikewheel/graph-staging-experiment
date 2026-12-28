@@ -16,8 +16,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
-from .document import below
-from .manifest import PLAIN_NAME, EdgeRule, is_plain_name, property_problem
+from .document import below, is_nested
+from .manifest import PLAIN_NAME, EdgeRule, field_problem, is_plain_name, property_problem
 from .model import RESERVED_PROPS, frozen_props
 from .rules import Gate, Rules
 from .text import close_to, is_unicode, near
@@ -198,6 +198,34 @@ def has_in_an_entry(value: object, field: str) -> bool:
     )
 
 
+def how_to_write(field: str, value: dict | list) -> str:
+    """What to write in place of a mapping, or of a list that holds mappings or
+    lists, in a field of an entry. No property of a relationship can hold
+    it."""
+    names = (
+        name
+        for name in _names_for(field, value)
+        if name != field and field_problem(name) is None
+    )
+    first = next(names, None)
+    example = "" if first is None else f", such as {first}"
+
+    return f"write each value in it as a field of the entry{example}, and name that field in props_from"
+
+
+def _names_for(name: str, value: object) -> Iterator[str]:
+    """A name for each value in a mapping or a list, at any depth, such as
+    `since_year` for the `year` in `since`."""
+    if isinstance(value, dict):
+        for inner, content in dict.items(value):
+            yield from _names_for(f"{name}_{inner}", content)
+    elif is_nested(value):
+        for content in value:
+            yield from _names_for(name, content)
+    else:
+        yield name
+
+
 def statements_of(
     rule: EdgeRule,
     name: str,
@@ -356,6 +384,6 @@ def _problems_of(
             problem = value_problem(value)
 
             if problem is not None:
-                advice = f"; take {field} out of props_from, or write one value" if isinstance(value, dict) else ""
+                advice = f"; {how_to_write(field, value)}" if value and is_nested(value) else ""
 
                 yield "BAD_VALUE", field, f"{problem}{advice}"

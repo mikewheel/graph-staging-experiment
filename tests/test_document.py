@@ -9,7 +9,7 @@ import operator
 
 import pytest
 
-from graphstage.document import Document, MissingField, Reads, SourceDocument, read_only
+from graphstage.document import Document, MissingField, Reads, SourceDocument, below, read_only
 
 pytestmark = pytest.mark.compiler
 
@@ -28,16 +28,21 @@ def document_of(record: dict, reads: Reads | None = None) -> Document:
     return read_only(record, (reads or Reads()).log)
 
 
+def places(unread) -> list[str]:
+    """The places of what `Reads.unread` gives."""
+    return [
+        below(mapping._place, name)
+        for mapping, name, _ in unread
+    ]
+
+
 def unread_after(read, record: dict = RECORD) -> list[str]:
     """The places that nothing read, once `read` ran on the document."""
     reads = Reads()
     document = document_of(record, reads)
     read(document)
 
-    return [
-        place
-        for place, _ in reads.unread(document, ())
-    ]
+    return places(reads.unread(document, ()))
 
 
 # --- it works as a dict ---------------------------------------------------------
@@ -200,10 +205,10 @@ def test_an_unread_field_comes_with_the_close_name_that_a_rule_looked_for():
     for manager in document["managers"]:
         manager.get("role")
 
-    assert list(reads.unread(document, ())) == [
-        ("opend", "opened"),
-        ("managers[0].rol", "role"),
-    ]
+    assert [
+        (name, close)
+        for _, name, close in reads.unread(document, ())
+    ] == [("opend", "opened"), ("rol", "role")]
 
 
 def test_the_notes_can_be_shown():
@@ -218,7 +223,9 @@ def test_a_name_that_the_record_has_was_not_looked_for_in_vain():
     document = document_of({"name": "Quillbrook", "names": "Quillbrook Fen"}, reads)
     document["name"]
 
-    assert list(reads.unread(document, ())) == [("names", None)]
+    [(mapping, name, close)] = reads.unread(document, ())
+
+    assert (mapping is document, name, close) == (True, "names", None)
 
 
 def test_a_place_that_is_ignored_covers_all_that_lies_below_it():
@@ -226,24 +233,59 @@ def test_a_place_that_is_ignored_covers_all_that_lies_below_it():
     document = document_of(RECORD, reads)
     list(document)
 
-    assert [
-        place
-        for place, _ in reads.unread(document, {"contact", "managers[].role"})
-    ] == ["managers[0].agency", "managers[1].agency"]
+    assert places(reads.unread(document, {"contact", "managers[].role"})) == [
+        "managers[0].agency",
+        "managers[1].agency",
+    ]
 
 
-def test_a_mapping_with_a_problem_keeps_its_unread_fields_to_itself():
-    """The problem can be that a field has another name there."""
+@pytest.mark.parametrize(
+    ("ignored", "unread"),
+    [
+        ({"contact.phone", "contact.address"}, ["managers"]),
+        ({"contact.phone", "contact.address.street"}, ["managers"]),
+        ({"contact.phone"}, ["contact", "managers"]),
+        ({"managers[].agency", "managers[].role"}, ["contact"]),
+        ({"managers[].role"}, ["contact", "managers"]),
+    ],
+)
+def test_a_mapping_is_read_when_each_value_in_it_is_ignored(ignored, unread):
     reads = Reads()
-    record = {"opend": 1987, "surface": "gravel", "managers": [{"agncy": "agency-x"}, {"rank": 1}]}
+    document = document_of(RECORD, reads)
+
+    assert places(reads.unread(document, {"id", "tags"} | ignored)) == unread
+
+
+def test_the_entries_of_a_list_are_read_whichever_of_them_is_no_mapping():
+    """The places inside of one that is a list are those of other entries."""
+    entries = [["agency-x"], {"agency": "agency-fernhollow", "role": "owner"}, [{"agency": "agency-x"}]]
+    reads = Reads()
+    document = document_of({"managers": entries}, reads)
+    reads.note_entries(document["managers"], ["agency", "role"])
+
+    assert places(reads.unread(document, ())) == ["managers[2][0].agency"]
+
+
+def test_what_lies_in_a_value_with_a_problem_is_not_unread():
+    """The problem can be that a name is misspelled there, or that the value
+    is a list where a mapping belongs."""
+    reads = Reads()
+    record = {
+        "opend": 1987,
+        "surface": "gravel",
+        "managers": [{"agncy": "agency-x"}, {"rank": 1}, [[{"agency": "agency-x"}]]],
+        "contact": {"office": [{"agency": "agency-x"}], "fax": 7},
+    }
     document = document_of(record, reads)
     document.get("opened")
     document["managers"]
+    document["contact"]["office"]
 
-    assert [
-        place
-        for place, _ in reads.unread(document, (), {"", "managers[0]"})
-    ] == ["surface", "managers[1].rank"]
+    assert places(reads.unread(document, (), {"", "managers[0]", "managers[2]", "contact.office"})) == [
+        "surface",
+        "managers[1].rank",
+        "contact.fax",
+    ]
 
 
 # --- places -----------------------------------------------------------------------
@@ -279,6 +321,12 @@ def test_a_name_that_a_rule_has_read_is_not_offered_for_a_missing_one():
         ("managers[7]", ("refuge.yaml", "managers")),
         ("contact.address.village", ("contact.yaml", "contact.address")),
         ("a.b", ("contact.yaml", "a.b")),
+        ("a.b[0].c.d", ("contact.yaml", "a.b[0].c.d")),
+        ("a.b[0].c.e", ("contact.yaml", "a.b[0]")),
+        ("contact.gate.code", ("contact.yaml", "contact.gate.code")),
+        ("contact.gate.width", ("contact.yaml", "contact.gate")),
+        ("contact.gate.lock.key", ("contact.yaml", "contact.gate.lock.key")),
+        ("contact.gate.lock.maker", ("contact.yaml", "contact.gate.lock")),
         ("length_miles", ("refuge.yaml", "")),
         ("", ("refuge.yaml", "")),
     ],
@@ -287,13 +335,15 @@ def test_a_place_leads_to_its_file_and_to_the_part_of_it_that_exists(
     place,
     located,
 ):
-    fields = document_of({**RECORD, "a.b": 1})
+    """A name can hold a dot, also in a mapping."""
+    contact = {**RECORD["contact"], "gate": 1, "gate.code": 2, "gate.lock": {"key": 3}}
+    record = {**RECORD, "contact": contact, "a.b": [{"c.d": 4}]}
     files = {
         name: "contact.yaml" if name in ("contact", "a.b") else "refuge.yaml"
-        for name in RECORD | {"a.b": 1}
+        for name in record
     }
 
-    assert SourceDocument(fields, files, "refuge.yaml").locate(place) == located
+    assert SourceDocument(document_of(record), files, "refuge.yaml").locate(place) == located
 
 
 @pytest.mark.parametrize(
@@ -305,13 +355,27 @@ def test_a_place_leads_to_its_file_and_to_the_part_of_it_that_exists(
         ("managers.role", False),
         ("tags[]", True),
         ("tags[].url", False),
+        ("links[].to.key", True),
+        ("links[].to.path", True),
+        ("links[].to", True),
+        ("links[].from.key", False),
+        ("managers[0].role", False),
+        ("tags[0]", False),
+        ("size.width[1]", True),
     ],
 )
 def test_a_place_without_positions_is_looked_for_in_every_entry(
     place,
     is_there,
 ):
-    fields = document_of(RECORD)
-    files = dict.fromkeys(RECORD, "refuge.yaml")
+    record = {**RECORD, "links": [{"to": {"path": "x"}}, {"to.key": "y"}], "size": {"width[1]": 2}}
+    files = dict.fromkeys(record, "refuge.yaml")
 
-    assert SourceDocument(fields, files, "refuge.yaml").has(place) is is_there
+    assert SourceDocument(document_of(record), files, "refuge.yaml").has(place) is is_there
+
+
+def test_a_place_leads_along_the_names_of_its_mappings():
+    record = {"contact": {"a.b": {"offices": [{"c.d": 1}]}}}
+    document = SourceDocument(document_of(record), {"contact": "refuge.yaml"}, "refuge.yaml")
+
+    assert document.names_to("contact.a.b.offices[0].c.d") == ("contact", "a.b", "offices", "c.d")

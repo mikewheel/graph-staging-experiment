@@ -336,10 +336,18 @@ def test_a_reference_that_leads_nowhere_says_what_to_write(
     ("written", "message"),
     [
         ("staff/{name}.yaml", "write people/staff/ana.yaml, the whole path from the root of the repository"),
+        ("people/staff/{name}", "write people/staff/ana.yaml, the whole path from the root of the repository"),
+        ("staff/{name}", "write people/staff/ana.yaml, the whole path from the root of the repository"),
         ("poeple/staff/{name}.yaml", "people/staff/ana.yaml is close"),
         ("agencies/{name}.yaml", "that file is no record, because no manifest takes it"),
     ],
-    ids=["paths from another folder", "a misspelled folder", "a folder that no manifest takes"],
+    ids=[
+        "paths from another folder",
+        "paths without the suffix",
+        "both",
+        "a misspelled folder",
+        "a folder that no manifest takes",
+    ],
 )
 def test_references_with_one_cause_are_one_error(tmp_path, written, message):
     names = ("ana", "ben", "zoe")
@@ -518,30 +526,40 @@ def test_a_reference_that_may_wait_waits_for_a_record_at_its_path(tmp_path):
         ("ctx.parent.key", ["CROSSES"]),
         ("ctx.parent.path", ["CROSSES"]),
         ('ctx.parent.path + "/refuge.yaml"', ["CROSSES"]),
+        ('ctx.parent.path + "/contact.yaml"', ["CROSSES"]),
+        ('ctx.parent.path + "/history.yaml"', ["PARENT_OF"]),
+        ('ctx.parent.path + "/leases.yaml"', ["PARENT_OF"]),
         ('"people/ana.yaml"', ["CROSSES", "PARENT_OF"]),
     ],
+    ids=["its key", "its folder", "its marker", "a part", "a file that it ignores", "no file", "another record"],
 )
 def test_a_reference_to_the_parent_takes_the_place_of_the_one_of_the_graph(
     tmp_path,
     reference,
     types,
 ):
-    rules = RULES.replace('    parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]\n', "") + f"""
-
-    def project(self, ctx, node):
-        super().project(ctx, node)
-        node.refer("CROSSES", {reference})
-"""
-    found = compiled(tmp_path, RECORDS | {
-        "manifests/reserves.py": rules,
-        f"{MARSH}/tracks/reed.yaml": "id: track-reed\n",
-    })
+    found = compiled(tmp_path, with_a_track_that_crosses(reference))
 
     assert listed(found.errors) == []
     assert sorted(
         type_
         for _, type_, _ in found.graph.edges
     ) == types
+
+
+def with_a_track_that_crosses(reference: str) -> Files:
+    """The records, with a track in a refuge that refers to this one."""
+    rules = RULES.replace('    parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]\n', "") + f"""
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.refer("CROSSES", {reference}, on_missing="defer")
+"""
+
+    return RECORDS | {
+        "manifests/reserves.py": rules,
+        f"{MARSH}/tracks/reed.yaml": "id: track-reed\n",
+    }
 
 
 # --- from one commit to the next ----------------------------------------------
@@ -561,6 +579,20 @@ def changed(folder, before: Files, after: Files) -> tuple[Plan, list[str]]:
     ]
 
     return plan, ops
+
+
+def test_a_part_of_the_parent_that_comes_turns_the_relationship_with_it(
+    tmp_path,
+):
+    """The record with the reference is the same, and its rules run again."""
+    after = with_a_track_that_crosses('ctx.parent.path + "/contact.yaml"')
+    plan, ops = changed(tmp_path, without(after, f"{MARSH}/contact.yaml"), after)
+
+    assert not plan.errors
+    assert ops == [
+        "CreateEdge ('track-reed', 'CROSSES', 'refuge-marsh')",
+        "DeleteEdge ('refuge-marsh', 'PARENT_OF', 'track-reed')",
+    ]
 
 
 def test_a_reference_by_id_follows_a_record_that_moves(tmp_path):

@@ -1134,6 +1134,40 @@ def test_show_says_why_a_path_gives_no_relationship(gse, shown, tmp_path):
     assert printed.out.endswith(f"{told}, so this field gives no relationship; agencies/fernhollows.yaml is close\n")
 
 
+def test_show_quotes_the_path_of_its_record_where_several_have_one_mistake(
+    gse,
+    shown,
+    tmp_path,
+):
+    """The commit and the plan have one entry for both records, and it quotes
+    the path in the first."""
+    waits = {"manifests/reserves.py": RULES}
+    fails = edited(waits, "manifests/reserves.py", (', on_missing="defer"', ""))
+
+    def refuges(start: str, folder: str = "refuges") -> dict[str, str]:
+        """A refers to C, and B to D."""
+        return {
+            "refuges/a/refuge.yaml": f"id: refuge-a\nnear: [{start}c/refuge.yaml]\n",
+            "refuges/b/refuge.yaml": f"id: refuge-b\nnear: [{start}d/refuge.yaml]\n",
+            f"{folder}/c/refuge.yaml": "id: refuge-c\n",
+            f"{folder}/d/refuge.yaml": "id: refuge-d\n",
+        }
+
+    for rules, code in ((waits, "BROKEN_PATH"), (fails, "DANGLING_REF")):
+        printed = shown("refuge-b", rules | refuges("refuges/"), rules | refuges("refuges/", "lakes"))
+
+        assert f" {code} refuges/b/refuge.yaml: near[0]: no record has the " in printed
+        assert "; the record that had it is at lakes/d/refuge.yaml\n" in printed
+        assert "refuges/a" not in printed
+
+    mini_repo(tmp_path / "short", fails | refuges(""))
+    printed = gse("show", "refuge-b", "--repo", "short").out
+
+    assert "near[0]: no record has the key or the path d/refuge.yaml; write refuges/d/refuge.yaml, " in printed
+    assert "refuges/a" not in printed
+    assert " 0 warning(s), 1 error(s)" in gse("plan", "--init", "--repo", "short").out
+
+
 def test_show_says_where_a_record_went_whose_path_is_its_key(shown):
     rules = """\
 from graphstage import GraphRules, NodeManifest, PathIdentity

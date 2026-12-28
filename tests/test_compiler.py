@@ -706,7 +706,7 @@ def test_a_field_whose_name_gives_no_type_at_all_is_named_in_the_error(
     assert error.code == "BAD_VALUE"
     assert error.detail == (
         f"{field}: holds the path of agency-tamberly-lands, and the name of the field gives no relationship type, "
-        "because it holds a character outside ASCII; an EdgeRule for the field names the type"
+        "because it holds a character outside ASCII, or no letter; an EdgeRule for the field names the type"
     )
 
 
@@ -944,9 +944,101 @@ def test_a_rule_that_applied_to_no_source_is_listed(tmp_path):
         "manifests/reserves.py: Refuges.edges[1] (managers MANAGED_BY) applied to no source",
         "manifests/reserves.py: Refuges.edges[2] (near NEAR) applied to no source",
         'manifests/reserves.py: Refuges.layout: Ignored("history.yaml") applied to no source',
-        "manifests/reserves.py: Agencies takes no source",
+        "manifests/reserves.py: Agencies takes no source; its records are data files, and without an identity and a "
+        "layout it adds its label to the records of other manifests",
         'GraphRules.ignore_paths: "lookups/**" covers no data file',
     )
+
+
+REFUGES_OF_BOTH_FORMS = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = any_of(File(), Folder("refuge.yaml"))
+
+    def matches(self, ctx):
+        return ctx.path.startswith("refuges/")
+
+
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+    BODY
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['identity = FieldIdentity("id")', 'identity = FieldIdentity("id")\n    layout = File()', "layout = File()"],
+    ids=["an identity", "both", "a layout"],
+)
+def test_a_manifest_for_data_files_is_told_how_it_adds_its_label_to_folders(
+    tmp_path,
+    body,
+):
+    """Once it has neither of the two, the label is on the folder."""
+    files = {
+        "manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", body),
+        "refuges/marsh/refuge.yaml": "id: refuge-marsh\nseason: spring\n",
+    }
+    files_without_both = files | {"manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", "pass")}
+
+    assert compiled(tmp_path, files).unused == (
+        "manifests/refuges.py: Seasonal takes no source; its records are data files, and without an identity and a "
+        "layout it adds its label to the records of other manifests",
+    )
+    assert compiled(tmp_path, files_without_both).graph.nodes["refuge-marsh"].labels == {"Refuge", "Seasonal"}
+
+
+def test_a_manifest_that_turns_every_data_file_down_is_unused_without_a_reason(
+    tmp_path,
+):
+    """No folder is a record here, so its `matches` is the reason."""
+    files = {
+        "manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", 'identity = FieldIdentity("id")'),
+        "refuges/marsh.yaml": "id: refuge-marsh\n",
+    }
+
+    assert compiled(tmp_path, files).unused == ("manifests/refuges.py: Seasonal takes no source",)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["contact.phone.", "contact..phone", ".contact.phone", "contact[phone]", "tags[0]", "links[0].way"],
+)
+def test_a_path_that_leaves_no_field_out_is_unused(tmp_path, path):
+    """`contact.Tel.` leaves one out, because the field has that name."""
+    rules = """
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = FieldIdentity("id")
+    flatten = ("contact",)
+    edges = [EdgeRule("links", "LINKS_TO", key_from="to", props_from=("way",))]
+    ignore_fields = ("contact.Tel.", "PATH")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("tracks/")
+"""
+    track = """
+id: track-fern
+tags: [wet, dry]
+contact:
+  phone: "5550134"
+  Tel.: "5550135"
+links:
+  - to: track-fern
+    way: north
+"""
+    found = compiled(tmp_path, {"manifests/tracks.py": rules.replace("PATH", path), "tracks/fern.yaml": track})
+
+    assert dict(found.graph.nodes["track-fern"].props) == {
+        "id": "track-fern",
+        "tags": ["wet", "dry"],
+        "contact_phone": "5550134",
+    }
+    assert found.unused == (f'manifests/tracks.py: Tracks.ignore_fields: "{path}" applied to no source',)
 
 
 def test_a_pattern_is_unused_when_it_covers_no_data_file(tmp_path):

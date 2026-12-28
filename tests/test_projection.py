@@ -99,6 +99,12 @@ tags: [wetland, heron]
             "shape: is a list that holds lists, and a property holds one value or a list of values. "
             '`project` can make properties of it, and ignore_fields = ("shape",) leaves it out',
         ),
+        ("shape: [{lat: 1}, [2]]", "shape: is a list that holds lists, and a property holds one value"),
+        (
+            "offices: [{village: Marsh}, 2]",
+            "offices: is a list that holds a mapping, and a property holds one value or a list of values. "
+            '`project` can make properties of it, and ignore_fields = ("offices",) leaves it out',
+        ),
         ("address: {}", "address: is an empty mapping; leave the field out"),
     ],
 )
@@ -329,6 +335,23 @@ def test_the_lines_for_a_list_leave_out_a_name_that_an_entry_lacks(tmp_path):
     ] == ['node.set("sources_url", [entry["url"] for entry in record["sources"]], at="sources")']
 
 
+def test_the_lines_for_a_large_mapping_end_with_a_whole_loop(tmp_path):
+    """The message shows eight lines at most, and a loop takes two."""
+    gates = ", ".join(
+        f"{name}: {{code: 17}}"
+        for name in ("north", "east", "south", "west")
+    )
+    [problem] = track(tmp_path, f"tamberly.example/gates: {{count: 4, {gates}}}\n").problems
+    lines = problem.message.splitlines()[1:]
+    compile("\n".join(["def project(self, ctx, node):", *lines]), "project.py", "exec")
+
+    assert sum(
+        "for name, value in" in line
+        for line in lines
+    ) == 3
+    assert lines[-1].strip().startswith("node.set(")
+
+
 @pytest.mark.parametrize(
     ("value", "ways"),
     [
@@ -368,12 +391,15 @@ def test_the_lines_for_a_group_that_no_declaration_can_name_read_any_group(
     )
 
 
+@pytest.mark.parametrize("body", ["", 'edges = [EdgeRule("tamberly.example/walks.lane", "NEAR")]'])
 def test_a_field_with_a_dot_in_its_name_gets_no_advice_that_cannot_work(
     tmp_path,
+    body,
 ):
-    """`flatten` and an EdgeRule take no such name."""
-    [mapping] = track(tmp_path, "tamberly.example/walks: {open: true}\n").problems
-    [entries] = track(tmp_path, "tamberly.example/walks: [{open: true}]\n").problems
+    """`flatten` and an EdgeRule take no such name. The EdgeRule looks for a
+    field `tamberly`."""
+    [mapping] = track(tmp_path, "tamberly.example/walks: {open: true}\n", body).problems
+    [entries] = track(tmp_path, "tamberly.example/walks: [{open: true}]\n", body).problems
 
     for problem in (mapping, entries):
         assert "flatten" not in problem.message
@@ -423,20 +449,56 @@ def test_a_manifest_replaces_no_value_that_another_one_gave_too(
     ] == ["PROPERTY_CONFLICT"]
 
 
-def test_each_manifest_flattens_a_field_with_its_own_prefix(tmp_path):
-    places = """
+TWO_PREFIXES = f"""{TRACKS}
+    flatten = {{"address": ""}}
+
+
 class Places(NodeManifest):
     label = "Place"
-    flatten = {"address": "place_"}
+    flatten = {{"address": "place_"}}
 
     def matches(self, ctx):
         return True
 """
-    manifest = TRACKS + textwrap.indent('flatten = {"address": ""}\n', "    ")
-    facts = track(tmp_path, "address: {village: Tamberly}\n", "", f"{manifest}\n\n{places}")
+
+
+def test_each_manifest_flattens_a_field_with_its_own_prefix(tmp_path):
+    facts = track(tmp_path, "address: {village: Tamberly}\n", "", TWO_PREFIXES)
 
     assert problems(facts) == []
     assert props(facts) == {"village": "Tamberly", "place_village": "Tamberly"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "found"),
+    [
+        (
+            "address: {rooms: [{floor: 1}], days: , 'a`b': 1, _key: 2}\n",
+            [
+                ("BAD_VALUE", "address.rooms"),
+                ("BAD_VALUE", "address.days"),
+                ("BAD_VALUE", "address.a`b"),
+                ("RESERVED_NAME", "address._key"),
+            ],
+        ),
+        ("address.rooms: 1\naddress: {rooms: [{floor: 1}]}\n", [("BAD_VALUE", "address.rooms")]),
+        (
+            "village: Reed\nplace_village: Fern\naddress: {village: Tamberly}\n",
+            [("PROPERTY_CONFLICT", "address.village"), ("PROPERTY_CONFLICT", "address.village")],
+        ),
+    ],
+    ids=["four mistakes", "beside a field with the same place", "two fields with the names of the properties"],
+)
+def test_a_mistake_in_a_mapping_with_two_prefixes_is_one_problem(
+    tmp_path,
+    fields,
+    found,
+):
+    """A conflict with each of two fields is two."""
+    assert [
+        (problem.code, problem.place)
+        for problem in track(tmp_path, fields, "", TWO_PREFIXES).problems
+    ] == found
 
 
 def test_a_nested_value_that_super_leaves_gets_the_same_help(tmp_path):
@@ -498,7 +560,7 @@ def test_without_super_a_field_is_a_property_only_when_project_sets_it(
 ):
     facts = track(
         tmp_path,
-        "name: Otter Loop\nlength_km: 3.2\n",
+        "name: Otter Loop\nlength_km: 3.2\naddress: {village: Tamberly}\nclosed:\n",
         """
 def project(self, ctx, node):
     node.set("title", ctx.data()["name"])
@@ -509,7 +571,10 @@ def project(self, ctx, node):
     assert facts.props == {"title": "Otter Loop"}
     assert problems(facts) == [
         "UNREAD_FIELD otter.yaml: length_km: no rule reads this field; node.set or "
-        'super().project(ctx, node) makes it a property, and ignore_fields = ("length_km",) leaves it out'
+        'super().project(ctx, node) makes it a property, and ignore_fields = ("length_km",) leaves it out',
+        "UNREAD_FIELD otter.yaml: address: no rule reads this field; `project` can read it, and "
+        'ignore_fields = ("address",) leaves it out',
+        "UNREAD_FIELD otter.yaml: closed: no rule reads this field, and it has no value; leave the field out",
     ]
 
 
