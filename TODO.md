@@ -38,7 +38,7 @@ From 1.0.0 on, a repository that works with one release works with each later 1.
 
 With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed record when an earlier command has filled the cache: a new process reads what every record gave, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-move-gives) says what the first item gives.
 
-1. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.4 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
+1. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It serves a service that keeps running first: 0.003 s in place of 1.4 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
 
 ## Manifest modules that share code
 
@@ -54,7 +54,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 ## Amazon Neptune
 
 1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, does not confirm a stored commit in the way that graphstage checks, and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts a cluster, or allows Claude to start one, after Claude has named the AWS account, the size of the cluster, its price for an hour and how long it is needed. Claude deletes what it created as soon as the probe has run, and shows that nothing is left. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
-2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. A week or more, and two databases to test from then on. Finished when the load tests pass against both servers.
+2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. From then on there are two databases to test. Finished when the load tests pass against both servers.
 
 ## Done recently
 

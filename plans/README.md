@@ -21,7 +21,7 @@ Each feature has the same parts:
 
 | Term | Meaning |
 |---|---|
-| S, M, L | Under a day, a few days, a week or more |
+| S, M, L | A change to one or two modules, to several, to most of them |
 | Record | A data file or a folder that becomes one node |
 | The invariant | The plan from one commit to another, applied to the graph of the first, gives the graph that the second gives when it is built from nothing. A feature that touches the compiler keeps it, and `tests/test_invariant.py` compares the two over random histories |
 | A trial version | Code that was written to compare options and measured, and that is no part of the repository |
