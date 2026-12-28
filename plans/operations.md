@@ -2,58 +2,11 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [A workflow for a data repository](#a-workflow-for-a-data-repository) | A page with a workflow to copy, in three jobs | S to write, M to prove |
 | [Plans that go back or delete much](#plans-that-go-back-or-delete-much) | The guards of `gse load` for `gse plan` and `gse apply` | S |
 | [Checking against a plan file](#checking-against-a-plan-file) | `gse check plan.json`, which runs no manifest | S |
 | [Names of the settings](#names-of-the-settings) | The names that `cypher-shell` reads, and one for the database | S |
 | [Amazon Neptune](#amazon-neptune) | Neo4j only, until somebody has a cluster and a use for it | S, then L |
 | [Smaller gaps](#smaller-gaps) | Four fixes | S to M |
-
-## A workflow for a data repository
-
-### Today
-
-The commands fit a workflow, and no page shows one:
-
-| Step of a workflow | Command |
-|---|---|
-| Plan a pull request | `gse plan HEAD^1 HEAD`, with status 2 for a plan with errors |
-| Read where the database is | `gse ledger`, with status 3 when a load has not ended |
-| Load the merged commit | `gse load`, or `gse plan` and `gse apply` |
-| Compare | `gse check` |
-
-- `gse plan` needs no database and no secret, so it can run for a pull request from a fork.
-- `gse plan` and `gse load` read both commits from the clone. A shallow clone that lacks the commit of the ledger has to fetch it.
-- The digest of the rules covers the minor version of Python, so every job that compiles has to use the same one.
-
-### Options
-
-| Option | What runs after a merge | Leaves open |
-|---|---|---|
-| A. One job | `gse load` | Manifest code runs in the process that holds the password |
-| B. Three jobs | `gse ledger`, then `gse plan` without a secret, then `gse apply plan.json` without a checkout | A load that stopped part of the way is finished by the same `plan.json` or by `gse load`. A new version of the compiler takes `gse load` once |
-
-### Recommended
-
-B for a repository where people other than the operator write manifests, and A for any other. The page shows both.
-
-| Job of B | Runs on | Secret | Does |
-|---|---|---|---|
-| Check | A pull request | None | Checks out the test merge and its first parent, runs `gse plan HEAD^1 HEAD`, and puts the printed plan in the summary of the job |
-| Ledger | A push to `main` | Database | Runs `gse ledger` and passes the commit on |
-| Plan | After Ledger | None | Clones with the full history, runs `gse plan <ledger> <pushed commit>`, and keeps `plan.json` |
-| Apply | After Plan | Database, in an environment that can ask for approval | Fetches `plan.json` and runs `gse apply plan.json` |
-
-Two merges close together: the jobs of B share one `concurrency` group and are not cancelled. A plan that went stale is refused, and the next run plans from where the graph is.
-
-### Steps
-
-1. Both workflows in a scratch repository with a throwaway database: a pull request from a branch, one from a fork, two merges close together, a plan with an error, and a load that is stopped.
-2. `docs/ci.md` with the two workflows.
-
-### Decide
-
-- Whether Apply waits for a person.
 
 ## Plans that go back or delete much
 
@@ -61,7 +14,7 @@ Two merges close together: the jobs of B share one `concurrency` group and are n
 
 - `gse load` refuses a commit that does not come after the one in the ledger, a commit without nodes, and a load that deletes more than 100 nodes and more than half of the graph.
 - `gse plan` compares any two commits. A wrong ref gives a plan that deletes nodes, with status 0 and no word about the direction.
-- `gse apply` applies such a plan without a question.
+- `gse apply` applies such a plan without a question. The workflow [in three jobs](../docs/ci.md#keep-the-password-away-from-the-manifests) has a check of its own for the direction, and none for the number of deletes.
 - A range can be refused while each commit in it passes: a reference is removed, its target is deleted under `on_delete="block"`, and the reference comes back under `on_missing="defer"`.
 - No test plans across a merge commit.
 
@@ -99,12 +52,12 @@ A, B and D. The two commands that write then have the same guards, and `gse plan
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
-| A. As today | Nothing | | The workflow in three jobs has no check |
+| A. As today | Nothing | | The workflow [in three jobs](../docs/ci.md#keep-the-password-away-from-the-manifests) has no check |
 | B. `gse check plan.json` | Compares the graph with the plan that `gse plan --init <commit>` wrote | S | The file is as large as the graph: 232 bytes for each op |
 
 ### Recommended
 
-B, once a workflow in three jobs is in use.
+B, once somebody uses that workflow.
 
 ### Steps
 
