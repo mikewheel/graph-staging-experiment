@@ -2895,7 +2895,7 @@ def test_a_module_that_declares_nothing_is_refused_unless_it_is_an_init_file(
 
     assert refusal(repo, head) == (
         "manifests/tools.py: declares neither a NodeManifest nor the GraphRules of the graph; put what it holds "
-        "into a module that declares one"
+        "into a module that declares one, such as that of a base class"
     )
 
 

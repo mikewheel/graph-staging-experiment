@@ -372,7 +372,7 @@ def _run_modules(loading: _Loading) -> None:
             loading.refuse(
                 path,
                 "declares neither a NodeManifest nor the GraphRules of the graph; put what it holds into a module "
-                "that declares one",
+                "that declares one, such as that of a base class",
             )
 
     _count_the_waiting(Counter(cause.values()), loading)

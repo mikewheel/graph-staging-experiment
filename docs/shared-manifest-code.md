@@ -591,7 +591,7 @@ Each rule, with what happens when it is broken:
 
 1. The sharing module gives itself the name at its top level: `sys.modules["shared_rules"] = sys.modules[__name__]`, or the same with `setdefault`. Another object under a `sys.modules` name stays for the process, and a later compile can run its code without an error.
 2. In every commit, the sharing module sorts before each module that imports the name. Otherwise the importing module gets `ModuleNotFoundError: No module named 'shared_rules'`. A name that starts with an underscore, such as `manifests/_shared.py`, sorts before every name in lower case.
-3. The sharing module declares a manifest, which may be abstract, or the `GraphRules`, or is an `__init__.py`. Otherwise: `manifests/helpers.py: declares neither a NodeManifest nor the GraphRules of the graph`.
+3. The sharing module declares a manifest, which may be abstract, or the `GraphRules`, or is an `__init__.py`. Otherwise: `manifests/helpers.py: declares neither a NodeManifest nor the GraphRules of the graph; put what it holds into a module that declares one, such as that of a base class`.
 4. The `import` of the name stands at the top of the importing module. Inside a method, such as `matches`, it fails.
 5. A class from a shared factory becomes a manifest through a `class` statement: `class Things(folder("Thing", "things/")): pass`. A plain name for the class is an error, unless a declared class stands for it.
 6. No package attribute, builtin or object in `sys.modules` carries a class, a function or a value of a manifest module from one compile to the next. Otherwise the later compile gets an error, or, in the cases that the loader does not check, a wrong graph without one.

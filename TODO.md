@@ -62,7 +62,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## A graph in regular use
 
-1. **A workflow for a data repository** (Claude). The commands fit a workflow, and no page shows one that has run on GitHub. Finished when `docs/ci.md` holds the two workflows of [A workflow for a data repository](plans/operations.md#a-workflow-for-a-data-repository), after both have run in a scratch repository.
+1. **A workflow for a data repository** (Claude). The commands fit a workflow, and no page shows one that has run on GitHub. Finished when `docs/ci.md` holds the two workflows of [A workflow for a data repository](plans/operations.md#a-workflow-for-a-data-repository), after both have run in a scratch repository on GitHub, which the owner creates or allows.
 2. **The guards of `gse plan` and `gse apply`** (decide). `gse plan main feature` with a wrong ref, or `gse plan HEAD HEAD~40`, gives a plan that deletes nodes with exit status 0, and `gse apply` runs it. `gse load` refuses the same step. Under each option but the last, the first line of a plan says how its commits relate, and tests plan every pair of commits of a history with merges. Finished with the chosen option and those tests.
 
    Background:
@@ -226,6 +226,8 @@ Each waits for a change in how graphstage is used.
 
 ## Done recently
 
+- 2026-12-28: A plan from the graph is refused once any later load has moved the graph, also after `gse clear` and a load of the same commit. After each transaction, a load with `--foreign detach` names the relationships that went with it, so one that is refused or interrupted part of the way has named them all. After a lost connection its message says what to run.
+- 2026-12-28: A review of 0.3.0 as a whole: random histories, cut connections and a graph built from the guide alone, with corrections in the guide, the reference and the messages.
 - 2026-12-26: The cause of the driver's endless loop after a killed connection, with `just driver-loop` to show it and the releases that have it.
 - 2026-12-26: A record that moves to another path and gets another `id` in one plan has the `REIDENTIFICATION` warning, when it is otherwise the same.
 - 2026-12-26: A plan warns with `BROKEN_PATH` when a field such as `mentor: refuges/fernhollow.yaml` leads to no record any more or misspells the path of one, `gse show` prints the warnings of a record, and `importlib.import_module` in a manifest follows the rules of an `import` statement.
@@ -233,7 +235,7 @@ Each waits for a change in how graphstage is used.
 - 2026-12-26: A record that two manifests with an `identity` take gives a `SEVERAL_KINDS` warning, so that a `matches` that takes too much is seen.
 - 2026-12-26: A plan file ends with a digest, so that `gse apply` refuses one that was edited or cut off, and `gse plan` prints a plan of more than 1,000 ops in short, with every op under `--print-plan`.
 - 2026-12-26: `gse show refuge-quillbrook main~1..main` prints what changed in one record between two commits, with the file and the rule behind each change.
-- 2026-12-26: The commands keep what each record gave in a cache in the git directory, so `gse plan` for one changed record of 30,050 takes 3.0 s in place of 7.8 s.
+- 2026-12-26: The commands keep what each record gave in a cache in the git directory, so `gse plan` for one changed record of 30,050 takes 3.0 s in place of 7.4 s.
 - 2026-12-26: Rules that give two answers for a record are the error `TWO_ANSWERS`, and `gse check --fresh` compares the graph of a commit with that of a new process.
 - 2026-12-26: The model of 0.3.0. Every repository declares `GraphRules`. A record is a file or a folder with a marker, with lists, dates, times, references from lists, properties on relationships and a relationship to the record above it. A graph that an earlier release loaded is cleared and loaded again.
 - 2026-12-26: One compiler for every commit, with a reader on libyaml. It lists all mistakes of a commit in one run, and random histories test that a plan and a build from nothing give the same graph.
