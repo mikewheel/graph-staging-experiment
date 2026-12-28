@@ -450,7 +450,7 @@ def project(self, ctx, node):
         node.label("Seasonal")
 ```
 
-`super().project(ctx, node)` gives a property for each field. Without it, the method gives them all itself. `edges` and `parent_edges` apply in either case.
+`super().project(ctx, node)` gives a property for each field. Without it, the method gives them all itself. In a manifest without an `identity` the method adds to what the kind of node gives, and needs no `super()`. `edges` and `parent_edges` apply in every case.
 
 | Method | Gives |
 |---|---|

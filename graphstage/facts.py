@@ -792,14 +792,19 @@ class _Evaluation:
         document: SourceDocument,
         field_rules: FieldRules,
     ) -> None:
-        """Run each `project`, or the default projection when no manifest
-        defines one."""
+        """Run the default projection, unless a kind of node defines its own,
+        and then each `project`. That of a manifest without an identity adds
+        to what the kind gives."""
         reads = self.reading.reads
         projecting = [
             taker
             for taker in takers
             if taker.loaded.projects
         ]
+
+        if not any(map(_is_a_kind_with_a_project, takers)):
+            node = Node(self.findings, document, field_rules, reads, _name(takers[0].loaded))
+            take_the_fields(node, alone=not projecting)
 
         for taker in projecting:
             loaded = taker.loaded
@@ -809,10 +814,6 @@ class _Evaluation:
 
             if returned is not None and returned is not _NO_ANSWER:
                 self._refuse_what_was_returned(name, "project", returned, "returns nothing; node.set gives a property")
-
-        if not projecting:
-            node = Node(self.findings, document, field_rules, reads, _name(takers[0].loaded))
-            take_the_fields(node, alone=True)
 
     # --- relationships --------------------------------------------------------
 
@@ -1074,11 +1075,7 @@ class _Evaluation:
         field_rules: FieldRules,
     ) -> None:
         """Note each field that no rule read, with what can read it."""
-        manifests = [
-            taker.loaded
-            for taker in takers
-        ]
-        loaded = next(filter(lambda each: each.projects, manifests), manifests[0])
+        loaded = next(filter(_is_a_kind_with_a_project, takers), takers[0]).loaded
         nested = self.findings.nested
         in_entries = tuple(
             f"{field}{end}"
@@ -1116,6 +1113,10 @@ class _Evaluation:
                 _name(loaded),
                 group=pattern,
             )
+
+
+def _is_a_kind_with_a_project(taker: _Asked) -> bool:
+    return taker.loaded.projects and taker.loaded.identity is not None
 
 
 def _parts_of(takers: list[_Asked]) -> tuple[Part, ...]:

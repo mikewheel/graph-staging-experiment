@@ -912,6 +912,48 @@ def test_the_default_does_not_run_beside_a_project(tmp_path):
     assert facts.props == {"title": "OTTER LOOP"}
 
 
+@pytest.mark.parametrize("layout", ["", "    layout = File()\n"], ids=["no layout", "a layout"])
+@pytest.mark.parametrize("first", ["", "        super().project(ctx, node)\n"], ids=["alone", "after super"])
+def test_a_project_without_an_identity_adds_to_the_default_of_the_kind(
+    tmp_path,
+    layout,
+    first,
+):
+    """`super()` is harmless there: one place gives one value twice."""
+    facts = track(
+        tmp_path,
+        "guide: Ana Brook\nlength_km: 2.4\n",
+        manifest=f"""{PLACES}
+{layout}
+    def project(self, ctx, node):
+{first}        node.set("guide_words", len(ctx.data()["guide"].split()), at="guide")
+{TRACKS}""",
+    )
+
+    assert problems(facts) == []
+    assert props(facts) == {"guide": "Ana Brook", "length_km": 2.4, "guide_words": 2}
+
+
+def test_a_project_without_an_identity_can_read_what_the_default_cannot_take(
+    tmp_path,
+):
+    """What neither takes is an error under the name of the kind of node, which
+    is where `flatten` belongs."""
+    places = PLACES + """
+    def project(self, ctx, node):
+        node.set("warden", ctx.data()["crew"]["warden"], at="crew.warden")
+"""
+    read = track(tmp_path, "crew: {warden: Ana Brook}\n", manifest=places + TRACKS)
+    missed = track(tmp_path, "crew: {warden: Ana Brook}\nnotes: {gate: open}\n", manifest=places + TRACKS)
+
+    assert (problems(read), props(read)) == ([], {"warden": "Ana Brook"})
+    assert [
+        (found.code, found.place, found.rule)
+        for found in missed.problems
+    ] == [("UNREAD_FIELD", "notes", "manifests/refuges.py: Tracks")]
+    assert 'flatten = ("notes",) makes a property of each value in it' in missed.problems[0].message
+
+
 def test_the_projects_of_two_manifests_join_and_two_values_of_them_conflict(
     tmp_path,
 ):

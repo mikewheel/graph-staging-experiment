@@ -456,10 +456,10 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
     `flatten` gives a property for each value in it, at any depth.
 
     A mapping that `flatten` does not name, and a list of mappings, are left
-    for the lines after `super().project(ctx, node)`. `alone` says that no
-    manifest of the record defines `project`. Nothing else can read such a
-    value then, so it is an error that says how to take it. A mapping that the
-    field of an EdgeRule lies in needs nothing more."""
+    for a `project`, such as the lines after `super().project(ctx, node)`.
+    `alone` says that no manifest of the record defines one. Nothing else can
+    read such a value then, so it is an error that says how to take it. A
+    mapping that the field of an EdgeRule lies in needs nothing more."""
     field_rules, document, reads = node._field_rules, node._document, node._reads
 
     for name, value in dict.items(document.fields):
