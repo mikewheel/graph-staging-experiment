@@ -1004,6 +1004,43 @@ def test_a_manifest_that_turns_every_data_file_down_is_unused_without_a_reason(
     assert compiled(tmp_path, files).unused == ("manifests/refuges.py: Seasonal takes no source",)
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["contact.phone.", "contact..phone", ".contact.phone", "contact[phone]", "tags[0]", "links[0].way"],
+)
+def test_a_path_that_leaves_no_field_out_is_unused(tmp_path, path):
+    """`contact.Tel.` leaves one out, because the field has that name."""
+    rules = """
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = FieldIdentity("id")
+    flatten = ("contact",)
+    edges = [EdgeRule("links", "LINKS_TO", key_from="to", props_from=("way",))]
+    ignore_fields = ("contact.Tel.", "PATH")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("tracks/")
+"""
+    track = """
+id: track-fern
+tags: [wet, dry]
+contact:
+  phone: "5550134"
+  Tel.: "5550135"
+links:
+  - to: track-fern
+    way: north
+"""
+    found = compiled(tmp_path, {"manifests/tracks.py": rules.replace("PATH", path), "tracks/fern.yaml": track})
+
+    assert dict(found.graph.nodes["track-fern"].props) == {
+        "id": "track-fern",
+        "tags": ["wet", "dry"],
+        "contact_phone": "5550134",
+    }
+    assert found.unused == (f'manifests/tracks.py: Tracks.ignore_fields: "{path}" applied to no source',)
+
+
 def test_a_pattern_is_unused_when_it_covers_no_data_file(tmp_path):
     ignoring = '\nclass Graph(GraphRules):\n    ignore_paths = ("lookups/**", "maps/**")\n'
     files = RESERVES | {

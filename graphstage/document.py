@@ -442,8 +442,14 @@ class SourceDocument:
 
     def has(self, place: str) -> bool:
         """Whether the document has a place without positions, such as
-        `sources[].url`."""
-        return place in self.files or _furthest(self.fields, place)[0] == len(place)
+        `sources[].url`. It has none with a position, such as
+        `sources[0].url`, unless that is the own name of a field."""
+        if place in self.files:
+            return True
+
+        end, names = _furthest(self.fields, place)
+
+        return end == len(place) and ".".join(names) == place.replace("[]", "")
 
 
 def _furthest(

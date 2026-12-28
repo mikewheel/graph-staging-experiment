@@ -497,8 +497,8 @@ class EdgeRule:
         region: region-harbor             the record with this key, wherever it lies
         region: regions/harbor.yaml       the record that lies there, whatever its key is
 
-    The path of a record that is a folder is that of the folder, or of a data
-    file in it that belongs to the record.
+    The path of a record that is a folder is that of the folder, of its marker
+    or of a `Part`.
 
     `target`
         Which nodes the reference may lead to: a manifest class,

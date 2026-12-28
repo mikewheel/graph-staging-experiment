@@ -359,13 +359,16 @@ def test_a_place_leads_to_its_file_and_to_the_part_of_it_that_exists(
         ("links[].to.path", True),
         ("links[].to", True),
         ("links[].from.key", False),
+        ("managers[0].role", False),
+        ("tags[0]", False),
+        ("size.width[1]", True),
     ],
 )
 def test_a_place_without_positions_is_looked_for_in_every_entry(
     place,
     is_there,
 ):
-    record = {**RECORD, "links": [{"to": {"path": "x"}}, {"to.key": "y"}]}
+    record = {**RECORD, "links": [{"to": {"path": "x"}}, {"to.key": "y"}], "size": {"width[1]": 2}}
     files = dict.fromkeys(record, "refuge.yaml")
 
     assert SourceDocument(document_of(record), files, "refuge.yaml").has(place) is is_there

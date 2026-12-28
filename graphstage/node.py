@@ -217,8 +217,8 @@ class Node:
         A call without `at` speaks of the field with the property's name. A
         second call of one manifest for a name and a place replaces the first,
         so a method can change what `super().project(ctx, node)` has set. Two
-        values from two places are an error, and so are two from two manifests
-        or from one line, as in a loop."""
+        different values from two places are an error, and so are two from two
+        manifests or from one line, as in a loop."""
         rule = _line_of_the_rule()
         place = _checked_place(at) if at is not None else name if isinstance(name, str) else ""
         problem = property_problem(name)
