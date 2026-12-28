@@ -215,7 +215,7 @@ refuges/quillbrook-preserve/
 
 - `within_parent` is for a field that is unique inside one record alone, such as the number of a track. A record that lies in no other one is a `NEEDS_PARENT` error then. When the parent gets another key, so do the records in its folder. When its folder is renamed, they stay the same nodes, unless its key is its path.
 - All records in the folder of one record share one range of such keys. Two kinds that both count from 1 need numbers of different forms, such as `track-1` and `sign-1`.
-- For a record that becomes another node, the plan deletes the old one and creates the new one, with a `REIDENTIFICATION` warning when it [recognises the record](#changed-keys).
+- For a record that becomes another node, the plan deletes the old one and creates the new one, with a `REIDENTIFICATION` warning when it [recognises the record](#changed-keys). When another record takes the old key over, as when all numbers move up, the node stays: it gets the fields of that record, and keeps what other programs linked to it.
 - Manifests that take one record have to agree on its key.
 
 ### A manifest that adds a label
@@ -256,7 +256,7 @@ contact:
 | `flatten = ("contact",)` with `ignore_fields = ("contact.office",)` | `contact_phone` |
 
 - A list of values in the mapping gives a property with the list. A list of mappings needs an [`EdgeRule`](#edgerule) with `key_from`, a `project`, or `ignore_fields`.
-- Two values that give one property are a `PROPERTY_CONFLICT`.
+- Two different values for one property are a `PROPERTY_CONFLICT`.
 - An empty mapping gives nothing.
 
 ### References
@@ -279,7 +279,7 @@ A reference is the key of another record or its path. An `EdgeRule` and `node.re
 - The property of the field holds the text as it is written.
 - The key of a record with `PathIdentity()` is its path.
 - A text that is the key of one record and the path of another one is an `AMBIGUOUS_REF` error.
-- The error of a plan between two commits says what became of the record: its new path, its new key, or that it is gone. For one that is gone, and in a first load, which knows no earlier commit, it names a path or a key that is close.
+- When the reference led to a record in the commit that the plan starts from, the error says what became of it: its new path, its new key, or that it is gone. For one that is gone, and for any other reference, it names a path or a key that is close.
 
 ### EdgeRule
 
@@ -412,7 +412,7 @@ managedBy: agencies/tamberly.yaml
 
 This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. A key, the path of a folder and a list of paths are plain text there. `node.refer("GUIDED_BY", ctx.data()["guide"], at="guide")` in the `project` of a manifest takes the place of the relationship `GUIDE` that the field `guide` gives.
 
-The name of the field consists of letters from A to Z, digits and signs, and the first letter or digit in it is a letter. Under any other name, such as `2nd_agency` or `größe`, the path of a record is a `BAD_VALUE` error, until an `EdgeRule` names the type or `ignore_fields` leaves the field out.
+The name of the field is ASCII text, and the first letter or digit in it is a letter. Under any other name, such as `2nd_agency` or `größe`, the path of a record is a `BAD_VALUE` error, until an `EdgeRule` names the type or `ignore_fields` leaves the field out.
 
 A path that leads to no record is plain text too, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Three kinds look like a mistake and give a `BROKEN_PATH` warning:
 
@@ -605,7 +605,7 @@ The folder can be deleted at any time. It holds values of the data files, as the
 
 ### One mistake, one entry
 
-A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each, is one entry with a count and the first 1,000 places.
+A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each or a folder that their paths lack, is one entry with a count and the first 1,000 places.
 
 - A reference to a record with an error is no second error.
 - The data files below a folder without a key wait, and the entry of the folder counts them.
@@ -614,14 +614,14 @@ A compile goes on after a mistake, and lists those of all records in one run. A 
 
 ## 5. The step between two commits
 
-A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first. It then also lacks the warnings that compare the two: `REIDENTIFICATION`, `PARENT_CHANGED`, `MIXED_TYPES`, and `BROKEN_PATH` for a path that led to a record before. They come once the errors are corrected.
+A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first. It then also lacks these warnings: `MIXED_TYPES`, `REIDENTIFICATION`, `PARENT_CHANGED`, and `BROKEN_PATH` for a path that led to a record before. They come once the errors are corrected.
 
 | Change in the commit | Plan |
 |---|---|
 | A new record | Creates the node, its relationships, and those that waited for it |
 | An edited field | Sets the property. An edited reference deletes one relationship and creates another |
 | A removed field | Removes the property and the relationship it gave |
-| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [reference](#references) that holds the old path is an error, or waits under `on_missing="defer"` |
+| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [reference](#references) that holds the old path is an error, or waits under `on_missing="defer"`. The relationship of a [field without a rule](#a-field-without-a-rule) that holds it is deleted, with a `BROKEN_PATH` warning |
 | A moved file or folder, with `PathIdentity` | Deletes the node and creates another, with a `REIDENTIFICATION` warning when it [recognises the record](#changed-keys) |
 | An edited `id` | The same |
 | A deleted record | Deletes the node and its relationships |
@@ -645,13 +645,13 @@ A record that no manifest takes any more counts as deleted.
 A record with the same key is the same node, wherever its files lie. One with another key is recognised by the first of these that holds:
 
 1. It has the same path and the same files.
-2. The files that it had lie at another path. Of several records with equal files it is one of the same kind: first one that lies in the same record as before, then the one with the longest end of the path in common.
+2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common.
 3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them, and no second record is like it.
 4. It has the same path.
 
-The plan then replaces the node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
+The plan then gives the record another node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
 
-When the manifests alone give a record another key, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also when the file moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. Three kinds of records are replaced in any case: one whose files changed in the same commit, one that moved and had its path as its key, and one with a key `within_parent` whose parent is another record or has another key.
+When the manifests alone give a record another key, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also when the file moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. Three kinds of records are replaced in any case: one with an edited file (a `Part` that came or went is no edit), one that moved and had its path as its key, and one with a key `within_parent` in which the key of the parent alone is another.
 
 ### Mixed types
 
@@ -1021,7 +1021,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `AMBIGUOUS_REF` | Error | A reference is the key of one record and the path of another | Write what the message names: a text that leads to one of the two alone |
 | `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a reference, a list of them is empty, an entry lacks the field of `key_from` or `type_from`, or a rule with a dot in its field finds something else than a mapping on the way | Correct the value or the entry |
 | `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
-| `BROKEN_PATH` | Warning | A field without a rule holds a path that led to a record before, one that starts at its own folder, or one that is one slip away from that of a record. Or a reference that waits holds the path of a record that moved | Write the path that the message names, or take the field out when the record is gone |
+| `BROKEN_PATH` | Warning | A field without a rule holds a path that led to a record before, one that starts at its own folder or with `/` or `./`, or one that is one slip away from that of a record. Or a reference that waits holds the path of a record that moved | Write the path that the message names, or take the field out when the record is gone |
 | `DANGLING_REF` | Error | No record has the key or the path, or the one that has it lacks the labels of `target` | Write what the message names, add the record, or use `on_missing="defer"` |
 | `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |
 | `EDGE_CONFLICT` | Error | One relationship gets two values for a property, or two entries of a field that an `EdgeRule` reads give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
@@ -1039,7 +1039,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `PARSE_ERROR` | Error | A file breaks a rule of [What a file must be](#what-a-file-must-be), or holds a refused spelling | Correct the lines that it names |
 | `PART_CONFLICT` | Error | Two files of a folder have one field | Keep it in one |
 | `PROPERTY_CONFLICT` | Error | A property gets two different values from two places, from two manifests, or from one line of a manifest, as in a loop | Give each a name of its own, or give one list of all values |
-| `REIDENTIFICATION` | Warning | A record has another key, so its node is replaced | None, if this was meant |
+| `REIDENTIFICATION` | Warning | A record has another key, so it is another node | None, if this was meant |
 | `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and its files did not change | Keep the key, or `gse clear` and `gse load` |
 | `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |

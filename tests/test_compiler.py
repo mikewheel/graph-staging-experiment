@@ -706,7 +706,7 @@ def test_a_field_whose_name_gives_no_type_at_all_is_named_in_the_error(
     assert error.code == "BAD_VALUE"
     assert error.detail == (
         f"{field}: holds the path of agency-tamberly-lands, and the name of the field gives no relationship type, "
-        "because it holds other letters than A to Z; an EdgeRule for the field names the type"
+        "because it holds a character outside ASCII; an EdgeRule for the field names the type"
     )
 
 

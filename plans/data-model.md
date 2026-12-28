@@ -25,7 +25,7 @@ A declaration is an attribute of a manifest, such as an `EdgeRule`. These kinds 
 | `id: 1` in a refuge and in an agency | Two nodes | `FieldIdentity("id", prefix="refuge-")` | `PathIdentity()`, or ids that start with the kind |
 | `section: 2` and `number: 1` in a track | The key `refuge-quillbrook/2/1` | `FieldIdentity("section", "number", within_parent=True)` | `PathIdentity()`, or a folder with a marker for each section |
 | `"opened": null` and `"tags": []` in a JSON file | A record without these fields | `empty_values = "ignore"` in `GraphRules` | A program that leaves them out. Or `ignore_fields`, and a `project` that sets what has a value |
-| `agencies/tamberly.yaml` in an export that lies in `export/` | A relationship with `export/agencies/tamberly.yaml` | A folder in which paths start, for the rules of some files | A program that writes the whole path, which the error names |
+| `agencies/tamberly.yaml` in an export that lies in `export/` | A relationship with `export/agencies/tamberly.yaml` | A folder in which paths start, for the rules of some files | A program that writes the whole path. With an `EdgeRule` the error names it, and without one the path is plain text and nothing says so |
 | A list of paths in a field without a rule | A relationship for each | The rule of a single path for the list | `EdgeRule("near", "NEAR")` |
 | One agency as `owner` since 1974 and as `warden` since 2010 | Two relationships of one type | `named_by="since"` | A record between the two, as in [Several relationships of one type](#several-relationships-of-one-type) |
 
