@@ -539,8 +539,6 @@ def _is_left_to_a_rule(
     if node._document.names_of(place) != [*path]:  # The rule looks along other names.
         return False
 
-    node._reads.taken.add(path)
-
     if _holds_keys(value):  # Otherwise the rule that reads the field reports what is wrong with it.
         node._problem("BAD_VALUE", place, value_problem(value), None)
 

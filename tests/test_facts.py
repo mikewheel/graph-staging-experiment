@@ -830,6 +830,21 @@ def test_an_entry_that_has_no_field_of_an_entry_is_one_problem(
     assert problems(facts) == [f"BAD_REFERENCE refuge.yaml: {problem}"]
 
 
+def test_an_entry_with_one_field_of_the_rule_is_told_what_each_other_one_lacks(
+    tmp_path,
+):
+    """The mapping in it is the value of a field, and no entry."""
+    rule = 'EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))'
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}links: [{{miles: {{there: 3, back: 4}}}}]\n"}, with_edges(rule))
+
+    assert problems(facts) == [
+        "BAD_REFERENCE refuge.yaml: links[0]: to is missing",
+        "BAD_REFERENCE refuge.yaml: links[0]: type is missing",
+        "BAD_VALUE refuge.yaml: links[0].miles: is a mapping, and a property holds one value or a list of values; "
+        "write each value in it as a field of the entry, such as miles_there, and name that field in props_from",
+    ]
+
+
 def test_a_field_with_one_entry_is_a_list_of_one(tmp_path):
     rule = 'EdgeRule("managers", "LOOKS_AFTER", key_from="agency", props_from={"title": "role"}, incoming=True)'
     marker = f"{MARKER}managers: {{agency: agency-fernhollow, role: warden}}\n"

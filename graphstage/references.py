@@ -318,8 +318,12 @@ def _elements(field: str, value: object) -> Iterator[tuple[str, object]]:
         yield f"{field}[{position}]", element
 
 
-def _holds_mappings_alone(value: dict) -> bool:
-    return all(
+def _is_no_entry(rule: EdgeRule, value: dict) -> bool:
+    """Whether a mapping is empty or holds entries by their keys: it has none
+    of the fields that the rule reads, and other mappings alone."""
+    fields = {rule.key_from, rule.type_from, *(field for _, field in rule.props_from)}
+
+    return fields.isdisjoint(dict.keys(value)) and all(
         isinstance(inner, dict)
         for inner in dict.values(value)
     )
@@ -358,17 +362,18 @@ def _problems_of(
     for field in filter(None, (rule.key_from, rule.type_from)):
         value = dict.get(element, field, ABSENT)
 
+        if value is ABSENT and _is_no_entry(rule, element):
+            has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them" if element else ""
+
+            yield "BAD_REFERENCE", "", f"{field} is missing{has}"
+
+            return  # The other fields are missing for the same reason.
+
         if value is ABSENT:
             close = near(field, dict.keys(element))
             has = f"; the entry has {close}" if close else ""
 
-            if element and _holds_mappings_alone(element):
-                has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them"
-
             yield "BAD_REFERENCE", "", f"{field} is missing{has}"
-
-            if _holds_mappings_alone(element):  # or nothing, so each further field would say the same
-                return
         elif value is None:
             yield "BAD_REFERENCE", field, "has no value"
         elif field == rule.key_from:
