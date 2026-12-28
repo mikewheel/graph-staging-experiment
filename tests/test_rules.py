@@ -1188,12 +1188,23 @@ def test_the_id_follows_the_files_of_the_packages_that_a_manifest_imports(
     assert (load_rules(tree).id != before) is follows
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "import reserve_kit",
+        "importlib.import_module('reserve_kit.walks')",
+        "importlib.import_module('.walks', 'reserve_kit')",
+        "importlib.import_module(name='reserve_kit.walks')",
+        "__import__('reserve_kit')",
+    ],
+)
 def test_the_id_follows_a_package_that_only_a_method_imports(
     tmp_path,
     installed,
+    statement,
 ):
-    inside = AGENCIES.replace("return ctx", "import reserve_kit\n\n        return ctx")
-    tree = committed(tmp_path, {"agencies.py": inside})
+    inside = AGENCIES.replace("return ctx", f"{statement}\n\n        return ctx")
+    tree = committed(tmp_path, {"agencies.py": f"import importlib\n\n\n{inside}"})
     before = load_rules(tree).id
     forget_packages()
     (installed / "reserve_kit" / "data" / "words.txt").write_text("walk\n")

@@ -827,6 +827,24 @@ def test_a_record_that_moves_and_gets_another_id_is_a_warning(
     ] * is_seen
 
 
+def test_a_record_with_a_number_as_its_id_is_followed_too(tmp_path):
+    rules = {"manifests/agencies.py": AGENCIES}
+    before = rules | {"agencies/dale.yaml": "id: 201\nname: Dale Trust\n"}
+    after = rules | {"agencies/north/dale.yaml": "id: 202\nname: Dale Trust\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "agencies/north/dale.yaml")]
+
+
+def test_a_number_that_reads_like_the_old_id_is_a_field_like_any_other(
+    tmp_path,
+):
+    rules = {"manifests/agencies.py": AGENCIES}
+    before = rules | {"agencies/dale.yaml": 'id: "1987"\nopened: 1987\n'}
+    after = rules | {"agencies/north/dale.yaml": 'id: "1988"\nopened: 1987\n'}
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "agencies/north/dale.yaml")]
+
+
 def test_records_without_a_field_of_their_own_are_not_taken_for_one_another(
     tmp_path,
 ):
@@ -1054,6 +1072,18 @@ def test_a_moved_record_with_its_path_as_its_key_is_a_warning_under_other_rules_
     assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "notes/marsh.yaml")]
 
 
+def test_a_moved_record_that_had_its_path_as_its_key_and_has_a_field_is_a_warning_under_other_rules_too(
+    tmp_path,
+):
+    before = RESERVES | {"notes/dale.yaml": "id: agency-dale\n"}
+    after = without(before, "notes/dale.yaml") | {
+        "manifests/notes.py": NOTES + "\n# Notes of the wardens.\n",
+        "agencies/dale.yaml": before["notes/dale.yaml"],
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "agencies/dale.yaml")]
+
+
 # --- records under another parent ---------------------------------------------
 
 TWO_REFUGES = RESERVES | {FERNHOLLOW: "id: refuge-fernhollow\n"}
@@ -1251,3 +1281,27 @@ def test_a_plan_does_not_depend_on_what_a_compiler_saw_before(tmp_path):
     compiler.plan(new, old)
 
     assert compiler.plan(old, new) == Compiler(repo).plan(old, new)
+
+
+def test_two_manifests_that_project_a_record_name_a_lost_path_once(tmp_path):
+    closed = """
+class Closed(NodeManifest):
+    label = "Closed"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("notes/")
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+"""
+    projected = f"{NOTES}\n    def project(self, ctx, node):\n        super().project(ctx, node)\n"
+    rules = {
+        "manifests/agencies.py": AGENCIES,
+        "manifests/closed.py": closed,
+        "manifests/notes.py": projected,
+    }
+    before = rules | {NOTE: "author: agencies/fern.yaml\n", "agencies/fern.yaml": "id: agency-fern\n"}
+    after = without(before, "agencies/") | {"agencies/north/fern.yaml": "id: agency-fern\n"}
+    [warning] = planned(tmp_path, before, after).warnings
+
+    assert (warning.code, warning.count) == ("BROKEN_PATH", 1)

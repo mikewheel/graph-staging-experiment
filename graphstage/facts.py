@@ -377,7 +377,7 @@ class _Evaluation:
             props=frozen_props(findings.props),
             origins=MappingProxyType(dict(findings.origins)),  # a copy, since a manifest can keep the node
             statements=tuple(findings.statements),
-            paths=tuple(findings.paths),
+            paths=tuple(dict.fromkeys(findings.paths)),  # Each `project` of several manifests gives them.
             on_delete="cascade" if may_go else "block",
             problems=self._mistakes(),
             asked=tuple(self.reading.asked.items()),

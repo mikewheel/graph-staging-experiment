@@ -55,13 +55,25 @@ def rules_id(
 
 def imported_packages(source: ast.AST) -> Iterator[str]:
     """The first part of each name that the import statements of a module
-    read, also of those inside its functions."""
+    read, also of those inside its functions, and of each name in quotes that
+    it gives to `importlib.import_module` or `__import__`."""
     for node in ast.walk(source):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield alias.name.partition(".")[0]
         elif isinstance(node, ast.ImportFrom) and not node.level:
             yield node.module.partition(".")[0]
+        elif isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", None))
+
+            if called not in ("import_module", "__import__"):
+                continue
+
+            for given in (*node.args, *(each.value for each in node.keywords)):
+                name = given.value if isinstance(given, ast.Constant) else None
+
+                if isinstance(name, str):
+                    yield name.partition(".")[0]  # "" for ".walks", whose package is given beside it
 
 
 def held_packages(namespace: dict) -> Iterator[str]:

@@ -30,6 +30,7 @@ from .ops import (
 )
 from .plan import Plan, Side
 from .sources import Source, by_file
+from .text import printable
 from .values import Value, type_name
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -56,7 +57,10 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
             blocked = [*step.blocked_deletes()]
             errors = entries(CompileError, [*step.refused_keys(), *blocked])
             broken = [*step.broken_paths(_places_of(blocked))]
-            told = _places_of(broken)  # Where the record is now says more than a path that is close.
+            told = {  # Where the record is now says more than a path that is close.
+                tuple(map(printable, place))
+                for place in _places_of(broken)
+            }
             warnings = tuple(
                 warning
                 for warning in warnings
@@ -126,7 +130,7 @@ class Step:
             if was.facts.key != now.facts.key:
                 by_the_rules = (
                     old.rules != new.rules
-                    and not _are_keyed_by_path(was, now)
+                    and not _left_its_key(was, now)
                     and not _have_other_files(was, now)
                 )
                 (self.refused if by_the_rules else self.rekeyed).append((was, now))
@@ -423,11 +427,12 @@ def _apart_from_the_key(source: Source) -> tuple[frozenset, frozenset] | None:
     comes from the folder. None when there are no such properties and
     references."""
     facts = source.facts
+    is_text = facts.key in facts.props.values()
     given = frozenset(chain(
         (
             (name, repr(value))  # 1, 1.0 and True are equal
             for name, value in facts.props.items()
-            if value != facts.key
+            if (value if is_text else str(value)) != facts.key  # a key can come from a whole number
         ),
         (
             (statement.type, statement.key, statement.incoming)
@@ -453,8 +458,10 @@ def _have_other_files(was: Source, now: Source) -> bool:
     )
 
 
-def _are_keyed_by_path(was: Source, now: Source) -> bool:
-    return was.facts.key == was.path and now.facts.key == now.path
+def _left_its_key(was: Source, now: Source) -> bool:
+    """Whether a record that had its path as its key has moved. It becomes
+    another node under any rules."""
+    return was.facts.key == was.path != now.path
 
 
 def _renamed(was: Key, now: Key) -> str:

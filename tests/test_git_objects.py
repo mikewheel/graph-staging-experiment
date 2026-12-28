@@ -224,6 +224,26 @@ def test_a_record_with_a_file_name_that_is_not_utf8_is_a_node(tmp_path):
     assert plan.created == ("agency-jose",)
 
 
+def test_a_path_that_moved_is_told_once_in_a_file_whose_name_is_not_utf8(
+    tmp_path,
+):
+    """The misspelled path in the second commit has a warning of its own."""
+    jose = {b"Jos\xe9.yaml": b"id: agency-jose\nmentor: agencies/tamberly.yaml\n"}
+    moved = {
+        b"tamberley.yaml": b"id: agency-other\n",
+        b"lands.yaml": b"id: agency-tamberly\n",
+    }
+    plan = raw_plan(
+        tmp_path,
+        entries(AGENCIES, {b"agencies": jose | {b"tamberly.yaml": b"id: agency-tamberly\n"}}),
+        entries(AGENCIES, {b"agencies": jose | moved}),
+    )
+
+    assert not plan.errors
+    (warning,) = plan.warnings
+    assert warning.detail.endswith("the record that had it is at agencies/lands.yaml")
+
+
 @pytest.mark.parametrize(
     ("manifests", "code"),
     [(NOTES, "BAD_VALUE"), (AGENCIES, "UNCLAIMED_FILE")],
