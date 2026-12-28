@@ -185,7 +185,7 @@ done
 
 Start `manifests/graph.py` with the class that extends `GraphRules`, and add a class for each kind of node. Then write three to five records of each kind, with every record that they refer to. [Modelling](#modelling) helps with the choices, and [Data files](#data-files) has the rules for values.
 
-Take this small set through steps 4 and 5 before you write the rest.
+Take this small set through steps 4 and 5 before you write the rest. When the files exist already, such as an export of another program, commit all of them and write the rules against the whole: a plan of 2,000 records takes a second or two, and a mistake that many records share is one entry.
 
 ### 4. Commit and plan
 
@@ -228,10 +228,10 @@ wrote plan.json
 | Exit status | 0. With 2, the plan lists errors, each with its file and place |
 | `New names` | Only names that you meant. A misspelled field shows here as a property of few nodes |
 | `Unused` | Absent. See [Unused rules](#unused-rules) |
-| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one, or says that the record is gone. See [Unclaimed files](#unclaimed-files) for the most common one |
+| `Warnings` | Absent, or [meant](#warnings-in-a-plan) |
 | `pending` in the summary | 0, or the references that a later commit resolves |
 
-Correct the files, commit and plan again until this holds. One plan lists the mistakes of all records, once every module under `manifests/` loads.
+Correct the files, commit and plan again until this holds. One plan lists the errors of all records, once every module under `manifests/` loads. The warnings that compare two commits, such as those about a record that moved, come once no error is left.
 
 ### 5. Load and check
 
@@ -277,7 +277,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 | Decide | Rule |
 |---|---|
 | Kinds | A class with a label, and a folder of records, for each kind of thing that has a name or facts of its own |
-| Form of a record | One data file. A folder with a marker file when the record has several files, or when other records belong to it |
+| Form of a record | One data file. A folder with a marker file when the record has several files, or when other records belong to it. These lie in folders inside it, such as `tracks/`: a data file beside the marker is a `Part` of the record, or stays out of the graph |
 | Key | The field `id`, or the path of the file. All kinds share one set of keys, so start an `id` with the kind: `agency-tamberly-lands`. Take the rest from a stable identifier of the source, so that a record that is written again keeps its key. `FieldIdentity("name")` takes the key from another field |
 | Relationship | A field that refers to the other record. It stands in the record whose source names the other one |
 | Names | `Refuge` for a label, `HAS_TRACK` for a relationship type, `length_km` for a field |
@@ -301,8 +301,9 @@ A reference is the key of the other record or its path, whatever the `identity`:
 | Its `id` is edited | An error, which names the new key | Still leads to it |
 
 - When in doubt, take `FieldIdentity("id")`. What other programs add to a node then stays with it when the file moves.
-- The path of a record that is a folder is that of the folder, such as `refuges/fernhollow`.
+- A path starts at the root of the repository. That of a record that is a folder is the path of the folder or of its marker: `refuges/fernhollow` or `refuges/fernhollow/refuge.yaml`.
 - Write the references of one field in one form, so that a search finds all of them.
+- graphstage follows a record from one commit to the next by its key, its path, its files or its other fields. One that gets another key, another path and another name in one commit counts as deleted and as new: the error about a reference says that the record is gone, and no warning says that the node was replaced.
 
 ### From the data to a declaration
 
@@ -321,16 +322,17 @@ A reference is the key of the other record or its path, whatever the `identity`:
 | The same, with a relationship that starts at the inner record | `ParentEdge("LIES_IN", parent=Refuges, start="child")` | `(track-otter-loop)-[LIES_IN]->(refuge-quillbrook)` |
 | Records of a kind that always lie in the folder of another one | `parent_required = True` | An error for one that lies elsewhere |
 | Records that are numbered inside another one: `number: 2` | `identity = FieldIdentity("number", within_parent=True)` | The key `refuge-quillbrook/2` |
+| Entries that are things of their own: `signs: [{number: 1, text: Keep to the path}]` | A file for each in a folder inside that of the record, such as `signs/1.yaml`, with the `identity` of the row above | A node for each |
 | A record in several files | `Folder("refuge.yaml", Part("contact.yaml", optional=True))` | One node with the fields of all |
 | Records of a kind of which some are a file and some a folder | `layout = any_of(File(), Folder("refuge.yaml"))` | One node for each |
 | A group of values: `address: {village: Otterbank, gate: {code: 17}}` | `flatten = ("address",)` | The properties `address_village` and `address_gate_code` |
 | A field that the graph does not need | `ignore_fields = ("notes",)` | No property |
 | Some records that need one more label | [A manifest with a label alone](#a-second-label) | A node with both labels |
 
-- A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same reference and the same type are an error.
+- A relationship that other things refer to, that refers to a third record, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same reference and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. With an `EdgeRule` a wrong path is an error, so write one for a relationship that has to be there.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. A list of paths, a path inside a group of values and the path of a folder need an `EdgeRule`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. With an `EdgeRule` a wrong path is an error, so write one for a relationship that has to be there.
 
 Each example below stands for itself: its classes fit the files that it shows, and take the place of the class with the same name in `manifests/graph.py` or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
@@ -366,7 +368,7 @@ class Refuges(Record):
 (refuge-fernhollow)-[SUPPLIED_BY {share: 0.5}]->(agency-tamberly-lands)
 ```
 
-- A field with a reference or a list of references is also a property, which holds the text as it is written. A list of entries gives relationships alone.
+- A field with a reference or a list of references is also a property, which holds the text as it is written. `ignore_fields = ("near",)` beside the rule leaves the property out and keeps the relationships. A list of entries gives relationships alone.
 - `target` makes a reference to a node of another kind an error. A class that is defined further down, or in another module, is named by its label.
 - With `type_from`, a misspelled type becomes a new type. A tuple of all types in `relationship_types` of the `GraphRules` class makes any other one an error. It includes `PARENT_OF`, the type for a record in the folder of another one when no `ParentEdge` fits.
 
@@ -411,6 +413,8 @@ class Walks(Record):
 
 - The key of a gate is that of its refuge, a slash and the number. A reference holds this whole key or the path of the gate.
 - A gate that moves to another refuge is another node, and so are all gates of a refuge whose `id` is edited. When the folder of the refuge is renamed, they stay the same.
+- When a gate comes in at number 1 and the others move up, the node `refuge-quillbrook/1` gets the fields of the new gate, and what other programs linked to it stays there. For records whose order changes, take a field that stays with the record.
+- All records inside one refuge share one range of numbers. When its tracks are numbered from 1 too, write `number: track-1`.
 
 ### A folder with several files
 
@@ -557,7 +561,7 @@ Modules run in the order of their paths, so `_shared.py` comes before `regions.p
 - A field holds text, a number, a truth value, a date, a time, or a list of values of one of these types.
 - A field without a value is an error, and so is an empty list. Leave the field out.
 - A comment stands on a line of its own. A text that starts with `#` needs quotes: `title: "#1 Fan"`.
-- A field has the same type in all records. When the source has some dates without a day or a month, give each record what all of them have, such as `born_year: 1874`.
+- A field has the same type in all records. When the source has some dates without a day or a month, give each record what all of them have, such as `born_year: 1874`, and the full date in a field of its own where the source has it: `born: 1874-06-06`.
 
 ### Text without quotes in YAML
 
@@ -662,11 +666,11 @@ A plan runs in any direction, so also back to an older commit. `gse load` alone 
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A reference that holds the old path is an error, or in a field without a rule a `BROKEN_PATH` warning, and either names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
+| A record that moves to another path | Stays the same node when its key is a field and `matches` takes the new path. In the folder of another record it gets that one as its parent. A reference that holds the old path is an error, under `on_missing="defer"` a pending reference with a `BROKEN_PATH` warning, and in a field without a rule that warning alone. Each names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references that hold the old key in the same commit. Those that hold the path stay right |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
-| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
+| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED` for each record whose files stay the same. One whose files change in the same commit becomes another node. Keep the keys, or run `gse clear` and `gse load` |
 
 ## Querying the graph
 
@@ -691,6 +695,17 @@ graphstage adds names of its own to those of the rules, and they are not to be c
 
 For a record that a plan changes in a way you did not expect, `gse show <key or path> <from>..<to>` with the two commits of the plan prints each change, and the file and the rule that it comes from.
 
+### Warnings in a plan
+
+| Warning | Meaning |
+|---|---|
+| `UNCLAIMED_FILE` | A data file is not in the graph. See [Unclaimed files](#unclaimed-files) |
+| `BROKEN_PATH` | A field holds the path of no record, and gives no relationship. The message names the path to write, or says that the record is gone |
+| `REIDENTIFICATION` | A record has another key, so its node is replaced |
+| `PARENT_CHANGED` | A record lies in the folder of another record than before |
+| `MIXED_TYPES` | A field has another type in some records, such as one reference here and a list there. Write a list in all of them |
+| `SEVERAL_KINDS` | The `matches` of a kind takes records of another kind too |
+
 ### Unclaimed files
 
 ```
@@ -714,7 +729,7 @@ Unused:
   manifests/graph.py: Refuges.edges[0] (regoin IN_REGION) applied to no source
 ```
 
-No record has a field `regoin`. The field `region` of the data is then a property and gives no relationship, and nothing but this line says so. A manifest that takes no record, a field of `props_from` that no entry has, and a pattern that covers no file are listed here too.
+No record has a field `regoin`. The field `region` of the data is then a property and gives no relationship, and nothing but this line says so. A manifest that takes no record, a name in `props_from`, `flatten` or `ignore_fields` that no record has, and a pattern that covers no file are listed here too.
 
 ### Errors in a plan
 
@@ -722,7 +737,7 @@ Each error names the file and the place, and most say what to write. Two need mo
 
 | Code | Do |
 |---|---|
-| `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key or the path, add the record, or leave the reference out. When the reference leads to a record of another kind, `target` is wrong |
+| `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key or the path, add the record, set `on_missing="defer"` in the rule when a later commit brings the record, or leave the reference out. When the reference leads to a record of another kind, `target` is wrong |
 | `UNREAD_FIELD` | An entry has a field that `props_from` does not name, or a `project` without `super().project(ctx, node)` passes over a field. Read it, or list it in `ignore_fields` |
 
 The reference lists [all codes](SPEC.md#11-error-and-warning-codes).
