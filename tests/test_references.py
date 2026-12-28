@@ -503,7 +503,10 @@ def test_the_new_path_of_a_folder_has_the_form_of_the_old_one(
 
 @pytest.mark.parametrize(
     ("reference", "became"),
-    [(BY_PATH, "the record person-ana is gone"), (BY_ID, "the record that had it is gone")],
+    [
+        (BY_PATH, "the record that had it, person-ana, is gone"),
+        (BY_ID, f"the record that had it, {ANA}, is gone"),
+    ],
     ids=["a path", "an id"],
 )
 def test_a_reference_to_a_record_that_the_commit_deletes_is_an_error(
@@ -542,6 +545,19 @@ def test_a_reference_to_the_old_id_of_a_record_that_lost_it_is_no_second_mistake
     errors = planned(tmp_path, before, before | {ANA: "name: Ana\n"}).errors
 
     assert [error.code for error in errors] == ["MISSING_IDENTITY_FIELD"]
+
+
+def test_a_record_that_had_no_key_and_is_gone_has_none_in_the_message(
+    tmp_path,
+):
+    before = with_note(BY_PATH) | {ANA: "name: Ana\n"}
+    errors = planned(tmp_path, before, without(before, ANA)).errors
+
+    assert [
+        error.detail.rpartition("; ")[2]
+        for error in errors
+        if error.code == "DANGLING_REF"
+    ] == ["the record that had it is gone"]
 
 
 def test_a_reference_that_waits_because_its_record_moved_is_a_warning(

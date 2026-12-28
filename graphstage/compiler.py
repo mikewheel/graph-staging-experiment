@@ -37,7 +37,7 @@ from .references import PathReference, Statement, type_problem
 from .rules import Gate, Rules
 from .sources import Found, Records, Source, find_sources, unclaimed_warnings
 from .step import plan_between
-from .text import NO_RECORD, arrow, near, shown
+from .text import GIVES_NOTHING, NO_RECORD, arrow, near, shown
 from .twice import Evaluator
 from .values import Value, same_value
 
@@ -59,10 +59,10 @@ class Compiled:
     `sources` has every data file and folder that a manifest takes, also those
     with a mistake. `errors` lists all mistakes, which `mistakes` holds one by
     one, and `warnings` the data files that no manifest takes and the texts
-    that look like a misspelled path of one that is taken. `unused` names the
-    rules that applied to nothing, without those for which an error can be the
-    reason. `labels` holds those that each manifest declares, by its name in
-    `Facts.matched`."""
+    that look like a misspelled path of one that is taken, which `slips` holds
+    one by one. `unused` names the rules that applied to nothing, without those
+    for which an error can be the reason. `labels` holds those that each
+    manifest declares, by its name in `Facts.matched`."""
 
     commit: str | None  # None for a tree that no commit names
     tree: str
@@ -75,6 +75,7 @@ class Compiled:
     errors: tuple[CompileError, ...]
     mistakes: tuple[Mistake, ...]
     warnings: tuple[CompileWarning, ...]
+    slips: tuple[Mistake, ...]
     unused: tuple[str, ...]
     labels: Mapping[str, frozenset[str]]
 
@@ -225,8 +226,9 @@ def _put_together(
         mistakes=tuple(together.mistakes),
         warnings=(
             *unclaimed_warnings(found.unclaimed),
-            *entries(CompileWarning, [*_of_several_kinds(rules, found), *together.warnings]),
+            *entries(CompileWarning, [*_of_several_kinds(rules, found), *together.slips]),
         ),
+        slips=tuple(together.slips),
         unused=() if rules is None else _unused(rules, found, is_sound=not errors),
         labels=MappingProxyType({
             loaded.qualname: loaded.labels
@@ -300,7 +302,7 @@ _MOST_SEARCHES = 20  # for a close key, and for a close path; each goes through 
 class _Together:
     """Resolves the keys, the references and the relationships of a commit.
     `mistakes` holds what is wrong with the sources and between them, and
-    `warnings` what looks wrong."""
+    `slips` the paths that look wrong."""
 
     def __init__(
         self,
@@ -312,7 +314,7 @@ class _Together:
         self.rules = rules
         self.found = found
         self.mistakes: list[Mistake] = []
-        self.warnings: list[Mistake] = []
+        self.slips: list[Mistake] = []
         self.records = Records(found.sources)
         self.holders = self.records.by_key
         self.stated: dict[Edge, list[_Stated]] = {}
@@ -391,12 +393,12 @@ class _Together:
         other = self.records.by_file.get(close)
 
         if other is not None and other is not source:
-            self.warnings.append(
+            self.slips.append(
                 Mistake(
                     "BROKEN_PATH",
                     source.path_of(reference.file),
                     reference.place,
-                    f"no record has the path {reference.path}, so this field gives no relationship; {close} is close",
+                    f"no record has the path {reference.path}, {GIVES_NOTHING}; {close} is close",
                     key=source.facts.key,
                 )
             )

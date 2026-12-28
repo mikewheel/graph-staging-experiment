@@ -1,15 +1,16 @@
 """The plan between two compiled commits, and the checks that compare them.
 
 A node can go although both commits are fine: its record was deleted, or has
-another key. The checks look at the sources of both sides, and follow one that
-moved by the files that it reads.
+another key. The checks look at the sources of both sides, and find a record
+again by its key, its path, its files or what it says.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
+from functools import cached_property
 from itertools import chain
 from os.path import commonprefix
 from typing import TYPE_CHECKING
@@ -31,7 +32,7 @@ from .ops import (
 from .plan import Plan, Side
 from .references import PathReference, Statement
 from .sources import Source
-from .text import NO_RECORD, printable
+from .text import GIVES_NOTHING, NO_RECORD, printable
 from .values import Value, type_name
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -63,18 +64,26 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
         if old is not None:
             step = Step(old, new)
             errors = entries(CompileError, step.refused_keys())
+            changed = [] if errors else [*step.changed_keys(), *step.changed_parents()]  # A refused plan changes none.
             broken = [*step.broken_paths()]
-            told = {  # Where the record is now says more than a path that is close. One that is gone has no group.
-                (printable(mistake.path), printable(mistake.place))
+            told = {
+                (mistake.path, mistake.place)
                 for mistake in broken
-                if mistake.group is not None
             }
-            warnings = tuple(
-                warning
-                for warning in warnings
-                if told.isdisjoint(warning.places)
+            slips = [
+                slip
+                for slip in new.slips
+                if (slip.path, slip.place) not in told
+            ]
+            warnings = (
+                *(
+                    warning
+                    for warning in warnings
+                    if warning.code != "BROKEN_PATH"
+                ),
+                *_of_side(entries(CompileWarning, slips), "to"),
+                *entries(CompileWarning, [*broken, *changed]),
             )
-            warnings += entries(CompileWarning, [*broken, *step.changed_keys(), *step.changed_parents()])
 
     return Plan(
         source=old and _side(old),
@@ -113,8 +122,9 @@ class Step:
 
     `old_keys` and `new_keys` hold the records of each side by key. `now`
     leads from the path of a record of the from side to what it is on the to
-    side. `rekeyed` holds the records with another key as pairs of a source
-    before and after, and `refused` those whose key only the rules changed."""
+    side, and `taken` holds the paths of these. `rekeyed` holds the records
+    with another key as pairs of a source before and after, and `refused` those
+    whose key only the rules changed."""
 
     def __init__(self, old: Compiled, new: Compiled):
         self.old = old
@@ -122,6 +132,7 @@ class Step:
         self.old_keys = _by_key(old.sources)
         self.new_keys = _by_key(new.sources)
         self.now = self._found_again()
+        self.taken = _paths_of(self.now.values())
         self.rekeyed: list[tuple[Source, Source]] = []
         self.refused: list[tuple[Source, Source]] = []
 
@@ -138,17 +149,19 @@ class Step:
                 (self.refused if by_the_rules else self.rekeyed).append((was, now))
 
     def _found_again(self) -> dict[str, Source]:
-        """The records that both sides have. One with the same key and the
-        same files is the same record at any path. Another one is the record
-        that had its path before. A record that left its path is the first
-        one, in path order, that has its files now and had not before, and
-        else the one that gives the same apart from its key."""
-        old, new = self.old.sources, self.new.sources
+        """The records that both sides have, by the path of before. Two are the
+        same for the first of these reasons that holds:
+
+        1. They have the same key and the same files, at any path.
+        2. They have the same path, and the same key or the same files.
+        3. The files of one that left its path lie at another one now.
+        4. They have the same path.
+        5. They say the same apart from their keys."""
+        old = self.old.sources
         found: dict[str, Source] = {}
         others: list[Source] = []
-        arrived: dict[tuple, list[Source]] = {}
 
-        for now in new.values():
+        for now in self.new.sources.values():
             was = self.old_keys.get(now.facts.key)
 
             if was is not None and content_of(was) == content_of(now):
@@ -156,61 +169,135 @@ class Step:
             else:
                 others.append(now)
 
-        for now in others:
-            was = old.get(now.path)
-
-            if was is not None:
-                found.setdefault(now.path, now)
-
-            if was is None or content_of(was) != content_of(now):
-                arrived.setdefault(content_of(now), []).append(now)
-
-        for path, was in old.items():
-            if path not in found and arrived.get(content_of(was)):
-                found[path] = arrived[content_of(was)].pop(0)
-
+        stayed = [
+            now
+            for now in others
+            if now.path in old and now.path not in found
+        ]
+        found.update({
+            now.path: now
+            for now in stayed
+            if old[now.path].facts.key == now.facts.key or content_of(old[now.path]) == content_of(now)
+        })
+        found.update(self._moved_with_their_files(found, others))
+        taken = _paths_of(found.values())
+        found.update({
+            now.path: now
+            for now in stayed
+            if now.path not in found and now.path not in taken
+        })
         found.update(self._moved_with_another_key(found))
 
         return found
+
+    def _moved_with_their_files(
+        self,
+        found: Mapping[str, Source],
+        others: Iterable[Source],
+    ) -> dict[str, Source]:
+        """The records that left their path, each with one that has its files
+        now and had not before. Of several, it is the one with the longest end
+        of the path in common, as in a folder that has another name."""
+        old = self.old.sources
+        arrived = [
+            now
+            for now in others
+            if now.path not in old or content_of(old[now.path]) != content_of(now)
+        ]
+        contents = set(map(content_of, arrived))
+        left = [
+            was
+            for path, was in old.items()
+            if path not in found and content_of(was) in contents
+        ]
+        moved: dict[str, Source] = {}
+        longest = max(
+            (
+                was.path.count("/") + 1
+                for was in left
+            ),
+            default=0,
+        )
+
+        for names in range(longest, -1, -1):
+            alike: dict[tuple, deque[Source]] = defaultdict(deque)
+
+            for now in arrived:
+                alike[content_of(now), _end_of(now.path, names)].append(now)
+
+            for was in left:
+                there = alike[content_of(was), _end_of(was.path, names)]
+
+                if there:
+                    moved[was.path] = there.popleft()
+
+            taken = _paths_of(moved.values())
+            left = [
+                was
+                for was in left
+                if was.path not in moved
+            ]
+            arrived = [
+                now
+                for now in arrived
+                if now.path not in taken
+            ]
+
+        return moved
 
     def _moved_with_another_key(
         self,
         found: Mapping[str, Source],
     ) -> dict[str, Source]:
         """The records that left their path and their key, by that path, with
-        the new record that gives the same apart from its key. One that says
-        no more than another record of its commit is not recognised."""
-        old, new = self.old.sources, self.new.sources
-        taken = {
-            now.path
-            for now in found.values()
-        }
+        the new record that says the same apart from its key. One that says no
+        more than another record of its commit is not recognised."""
+        taken = _paths_of(found.values())
         left = {
-            _apart_from_the_key(was): was
-            for path, was in old.items()
-            if path not in found and was.facts.key not in self.new_keys
+            said: was
+            for path, was in self.old.sources.items()
+            if path not in found and self._can_be_another(self.old, was, self.new_keys)
+            for said in _apart_from_the_key(self.old, was)
         }
         came = {
-            _apart_from_the_key(now): now
-            for path, now in new.items()
-            if path not in taken and now.facts.key not in self.old_keys
+            said: now
+            for path, now in self.new.sources.items()
+            if path not in taken and self._can_be_another(self.new, now, self.old_keys)
+            for said in _apart_from_the_key(self.new, now)
         }
-        alike = left.keys() & came.keys() - {None}
+        alike = left.keys() & came.keys()
 
         if alike:
-            for sources in (old, new):
-                counts = Counter(map(_apart_from_the_key, sources.values()))
+            for side in (self.old, self.new):
+                counts = Counter(chain.from_iterable(
+                    _apart_from_the_key(side, source)
+                    for source in side.sources.values()
+                ))
                 alike = {
                     given
                     for given in alike
                     if counts[given] == 1
                 }
 
-        return {
-            was.path: came[given]
-            for given, was in left.items()
-            if given in alike
-        }
+        moved: dict[str, Source] = {}
+
+        for given, was in sorted(left.items(), key=lambda item: len(item[0][0])):  # the fewest left out first
+            if given in alike and was.path not in moved and came[given].path not in taken:
+                moved[was.path] = came[given]
+                taken.add(came[given].path)
+
+        return moved
+
+    @staticmethod
+    def _can_be_another(
+        compiled: Compiled,
+        source: Source,
+        keys: Mapping[Key, Source],
+    ) -> bool:
+        """Whether a record can have another key on the other side, which has
+        these. A key within that of the record around is a place that one
+        record leaves to another, as when all numbers move up."""
+        return source.facts.key not in keys or _own_part(compiled, source) is not None
 
     def _is_within_another_key(self, was: Source, now: Source) -> bool:
         """Whether two keys start with that of the record around and go on
@@ -243,8 +330,19 @@ class Step:
                 "",
                 f"{moved}The key was {old_key} and is {key}: {left}, and {taken}",
                 key=key,
-                group=_renamed(old_key, key),
+                group=self._change_of(was, now),
             )
+
+    def _change_of(self, was: Source, now: Source) -> str:
+        """What changed in the key of a record, the same for all records that
+        one change gave another key. The records in a folder that are numbered
+        anew are such a change."""
+        own, other = _own_part(self.old, was), _own_part(self.new, now)
+
+        if None in (own, other) or own == other:
+            return _renamed(was.facts.key, now.facts.key)
+
+        return f"{was.facts.key.removesuffix(own)} {now.facts.key.removesuffix(other)}"
 
     def refused_keys(self) -> Iterator[Mistake]:
         for was, now in self.refused:
@@ -309,7 +407,7 @@ class Step:
                 if was is None or reference.path in after.by_file or self._again(was) is source:
                     continue
 
-                yield self._broken(source, reference, reference.path, was, "this field gives no relationship")
+                yield self._broken(source, reference, reference.path, was, GIVES_NOTHING)
 
             for statement in source.facts.statements:
                 was = before.at(statement.other) if statement.on_missing == "defer" else None
@@ -317,7 +415,7 @@ class Step:
                 if was is None or after.named(statement.other) or self._again(was) is None:
                     continue
 
-                yield self._broken(source, statement, statement.other, was, "the relationship waits")
+                yield self._broken(source, statement, statement.other, was, "so the relationship waits")
 
     def _broken(
         self,
@@ -327,16 +425,27 @@ class Step:
         was: Source,
         so: str,
     ) -> Mistake:
+        file = source.path_of(stated.file)
         became, group = self._what_became(path, was)
+        close = "" if group else self._close.get((file, stated.place), "")
 
         return Mistake(
             "BROKEN_PATH",
-            source.path_of(stated.file),
+            file,
             stated.place,
-            f"no record has the path {path} any more, so {so}; {became}",
+            f"no record has the path {path} any more, {so}; {became}{close}",
             key=source.facts.key,
-            group=group,
+            group=group and f"{so} {group}",
         )
+
+    @cached_property
+    def _close(self) -> dict[tuple[str, str], str]:
+        """The ends of the messages about paths that lead to no record and are
+        close to that of one, by file and place."""
+        return {
+            (slip.path, slip.place): slip.message.partition(GIVES_NOTHING)[2]
+            for slip in self.new.slips
+        }
 
     def with_what_became(
         self,
@@ -356,11 +465,39 @@ class Step:
             became, group = self._what_became(mistake.lacks, led_to[0])
 
             if became is not None:
-                yield replace(mistake, message=f"{NO_RECORD} {mistake.lacks}; {became}", group=group)
+                lacks = f"{NO_RECORD} {mistake.lacks}"
+                close = mistake.message.removeprefix(lacks) if group is None else ""  # for a record that is gone
+                yield replace(mistake, message=f"{lacks}; {became}{close}", group=group)
+
+    @cached_property
+    def _keyless(self) -> tuple[str, ...]:
+        """The folders of the records of the to side that have no key. What
+        lies in them is not compiled."""
+        return tuple(
+            f"{path}/"
+            for path, source in self.new.sources.items()
+            if source.facts.key is None
+        )
+
+    @cached_property
+    def _unclaimed(self) -> set[str]:
+        """The data files of the to side that no manifest takes."""
+        return {
+            path
+            for warning in self.new.warnings
+            if warning.code == "UNCLAIMED_FILE"
+            for path, _ in warning.places
+        }
 
     def _again(self, was: Source) -> Source | None:
-        """What a record of the from side is on the to side."""
-        return self.new_keys.get(was.facts.key) or self.now.get(was.path)
+        """What a record of the from side is on the to side. A key that can
+        pass to another record says less than the files."""
+        by_key, by_files = self.new_keys.get(was.facts.key), self.now.get(was.path)
+
+        if _own_part(self.old, was) is None:
+            return by_key or by_files
+
+        return by_files or (by_key if by_key and by_key.path not in self.taken else None)
 
     def _what_became(
         self,
@@ -369,20 +506,31 @@ class Step:
     ) -> tuple[str | None, str | None]:
         """What to say of the record that a reference with this text led to, and
         the group of the message: a folder that moved and a prefix that all
-        keys changed are one mistake. The record is None for one that has no
-        key now, when the text was its key."""
+        keys changed are one mistake, and so is a file that no manifest takes.
+        A record that is gone has no group.
+
+        There is nothing to say when the text was a key, and the record or the
+        one around it has none now."""
         now = self._again(was)
         by_key = text == was.facts.key
 
+        if now is None and was.path.startswith(self._keyless):
+            return None, None
+
+        if now is None and printable(was.main) in self._unclaimed:
+            return f"the record that had it is gone, because no manifest takes {was.main} now", was.main
+
         if now is None:
-            return f"the record {'that had it' if by_key else was.facts.key} is gone", None
+            other = was.path if by_key else was.facts.key
+
+            return f"the record that had it{'' if other in (None, text) else f', {other},'} is gone", None
 
         if by_key and text != was.path:
             key = now.facts.key
 
             return key and f"the record that had it has the key {key} now", key and _renamed(text, key)
 
-        path = now.path if text == was.path else now.main
+        path = now.path if text == was.path != was.main else now.main  # The path of a file leads to a file.
 
         return f"the record that had it is at {path}", _renamed(text, path)
 
@@ -393,6 +541,18 @@ def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
         for source in sources.values()
         if source.facts.key is not None
     }
+
+
+def _paths_of(sources: Iterable[Source]) -> set[str]:
+    return {
+        source.path
+        for source in sources
+    }
+
+
+def _end_of(path: str, names: int) -> tuple[str, ...]:
+    """The last names of a path. A shorter path is its own end alone."""
+    return (*[""] * (names - path.count("/") - 1), *path.split("/")[-names:]) if names else ()
 
 
 def content_of(source: Source) -> tuple:
@@ -406,30 +566,45 @@ def content_of(source: Source) -> tuple:
     ))
 
 
-def _apart_from_the_key(source: Source) -> tuple[frozenset, frozenset] | None:
-    """The labels, and the properties and references without the key and what
-    comes from the folder. None when there are no such properties and
-    references."""
+def _apart_from_the_key(
+    compiled: Compiled,
+    source: Source,
+) -> Iterator[tuple[tuple[str, ...], frozenset, frozenset]]:
+    """What a record says apart from its key and its folder: its labels, and its
+    properties and references. Several properties can hold the key, so it comes
+    without each of these and without all of them, with the names that are left
+    out. Nothing comes for a record that says no more than its key."""
     facts = source.facts
-    is_text = facts.key in facts.props.values()
-    given = frozenset(chain(
-        (
-            (name, repr(value))  # 1, 1.0 and True are equal
-            for name, value in facts.props.items()
-            if (value if is_text else str(value)) != facts.key  # a key can come from a whole number
-        ),
-        (
+    keys = {facts.key, _own_part(compiled, source)} - {None}
+    holders = tuple(
+        name
+        for name, value in facts.props.items()
+        if str(value) in keys  # a key can come from a whole number
+    )
+    references = [
+        *(
             (statement.type, statement.other, statement.incoming)
             for statement in facts.statements
             if statement.giver != "ParentEdge"
         ),
-        (
+        *(
             (reference.type, reference.path)
             for reference in facts.paths
         ),
-    ))
+    ]
 
-    return (facts.labels, given) if given else None
+    for left_out in dict.fromkeys([*zip(holders), holders]):
+        said = frozenset((
+            *(
+                (name, repr(value))  # 1, 1.0 and True are equal
+                for name, value in facts.props.items()
+                if name not in left_out
+            ),
+            *references,
+        ))
+
+        if said:
+            yield left_out, facts.labels, said
 
 
 def _have_other_files(was: Source, now: Source) -> bool:
@@ -451,10 +626,10 @@ def _left_its_key(was: Source, now: Source) -> bool:
 def _own_part(compiled: Compiled, source: Source) -> str | None:
     """What a key has after that of the record around and a slash, or None for
     one that does not start with it."""
-    around = compiled.sources.get(source.parent)
+    around, key = compiled.sources.get(source.parent), source.facts.key
     start = around and f"{around.facts.key}/"
 
-    return source.facts.key.removeprefix(start) if start and source.facts.key.startswith(start) else None
+    return key.removeprefix(start) if start and key and key.startswith(start) else None
 
 
 def _renamed(was: Key, now: Key) -> str:

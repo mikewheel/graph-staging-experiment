@@ -688,6 +688,153 @@ def test_another_key_of_the_record_around_is_one_warning_for_all_in_it(
     assert (warning.code, warning.count) == ("REIDENTIFICATION", 4)
 
 
+OTTER = f"{MARSH}/tracks/otter.yaml"
+NUMBERED = rules() | {f"{MARSH}/refuge.yaml": "id: refuge-marsh\n", f"{FERN}/refuge.yaml": "id: refuge-fern\n"}
+CROSSING = f"{FERN}/tracks/crossing.yaml"
+
+
+def crossing(*others: str, field: str = "crosses") -> Files:
+    """A track in another refuge that refers to these."""
+    return {CROSSING: f"number: 90\n{field}: [{', '.join(others)}]\n"}
+
+
+def said_of(found, code: str = "DANGLING_REF") -> list[str]:
+    """What became of the record of each reference that leads to none."""
+    return [
+        entry.detail.rpartition("; ")[2]
+        for entry in (*found.errors, *found.warnings)
+        if entry.code == code
+    ]
+
+
+@pytest.mark.parametrize("fields", ["name: Otter Loop\n", "disc: 1\nname: Otter Loop\n"])
+@pytest.mark.parametrize(
+    "now",
+    [f"{MARSH}/tracks/7.yaml", f"{FERN}/tracks/loop.yaml"],
+    ids=["in its folder", "in another one"],
+)
+def test_a_record_that_moves_and_gets_another_number_is_recognised(
+    tmp_path,
+    fields,
+    now,
+):
+    """A new number is the usual case in another folder, where the old one is
+    taken. `disc` holds the same as the number of before."""
+    before = NUMBERED | {OTTER: f"number: 1\n{fields}"}
+    after = NUMBERED | {now: f"number: 7\n{fields}"}
+    key = "refuge-marsh/7" if now.startswith(MARSH) else "refuge-fern/7"
+
+    for held, became in (
+        (OTTER, f"the record that had it is at {now}"),
+        ("refuge-marsh/1", f"the record that had it has the key {key} now"),
+    ):
+        assert said_of(planned(tmp_path, before | crossing(held), after | crossing(held))) == [became]
+
+    assert listed(planned(tmp_path, before, after).warnings) == [
+        f"REIDENTIFICATION {now}: {OTTER} moved here. The key was refuge-marsh/1 and is {key}: the node "
+        f"refuge-marsh/1 is deleted, and {key} is created"
+    ]
+
+
+def tracks_of_marsh(*names: str) -> Files:
+    """Tracks with these names in the order of their numbers. The name of a
+    file starts with the number."""
+    return {
+        f"{MARSH}/tracks/{number:02}-{name}.yaml": f"number: {number}\nname: {name}\n"
+        for number, name in enumerate(names, start=1)
+    }
+
+
+def test_a_new_first_record_moves_the_numbers_of_the_others_up(tmp_path):
+    """Each node takes the fields of another record, so what other programs
+    linked to it stays with the number. It is one change."""
+    path = f"{MARSH}/tracks/01-fog.yaml"
+    before = NUMBERED | tracks_of_marsh("fog", "moss", "reed")
+    after = NUMBERED | tracks_of_marsh("dew", "fog", "moss", "reed")
+
+    assert said_of(planned(tmp_path, before | crossing(path), after | crossing(path))) == [
+        f"the record that had it is at {MARSH}/tracks/02-fog.yaml"
+    ]
+
+    plan = planned(tmp_path, before, after)
+    [warning] = plan.warnings
+    assert (plan.deleted, plan.created) == ((), ("refuge-marsh/4",))
+    assert (warning.code, warning.count) == ("REIDENTIFICATION", 3)
+    assert warning.detail == (
+        f"{path} moved here. The key was refuge-marsh/1 and is refuge-marsh/2: another record takes over the node "
+        "refuge-marsh/1, and this one takes over the node refuge-marsh/2"
+    )
+
+
+def test_a_record_that_takes_the_number_of_a_deleted_one_is_another_record(
+    tmp_path,
+):
+    """The number says which node it is, and the file which record."""
+    heron = f"{MARSH}/tracks/heron.yaml"
+    before = NUMBERED | {heron: "number: 1\nname: Heron\n", OTTER: "number: 2\nname: Otter\n"}
+    after = NUMBERED | {OTTER: "number: 1\nname: Otter\n"}
+    follows = {CROSSING: f"number: 90\nfollows: {heron}\n"}
+    gone = ["the record that had it, refuge-marsh/1, is gone"]
+
+    assert said_of(planned(tmp_path, before | crossing(heron), after | crossing(heron))) == gone
+    assert said_of(planned(tmp_path, before | follows, after | follows), "BROKEN_PATH") == gone
+
+
+def test_a_record_that_moves_is_not_taken_for_the_one_that_takes_its_path(
+    tmp_path,
+):
+    before = NUMBERED | crossing("refuge-marsh/1") | {OTTER: "number: 1\nname: Reed\n"}
+    after = before | {OTTER: "number: 2\nname: Rush\n", f"{FERN}/tracks/otter.yaml": before[OTTER]}
+
+    assert said_of(planned(tmp_path, before, after)) == ["the record that had it has the key refuge-fern/1 now"]
+
+
+def test_a_renamed_file_with_the_same_number_and_an_edit_is_the_same_record(
+    tmp_path,
+):
+    before = NUMBERED | crossing(OTTER) | {OTTER: "number: 1\nname: Otter\n"}
+    after = without(before, OTTER) | {f"{MARSH}/tracks/loop.yaml": "number: 1\nname: Otter Loop\n"}
+
+    assert said_of(planned(tmp_path, before, after)) == [f"the record that had it is at {MARSH}/tracks/loop.yaml"]
+
+
+def test_a_reference_into_a_record_that_lost_its_key_is_no_second_mistake(
+    tmp_path,
+):
+    before = SIGNED | crossing("refuge-marsh", "refuge-marsh/1", "refuge-marsh/2/1")
+    plan = planned(tmp_path, before, before | {f"{MARSH}/refuge.yaml": "name: Marsh\n"})
+
+    assert [error.code for error in plan.errors] == ["MISSING_IDENTITY_FIELD"]
+
+
+@pytest.mark.parametrize("identity", ['FieldIdentity("number", within_parent=True)', "PathIdentity()"])
+def test_a_plan_with_other_rules_and_a_record_without_a_key_lists_the_errors(
+    tmp_path,
+    identity,
+):
+    before = NUMBERED | rules(identity=identity) | {OTTER: "number: 1\n"}
+    after = before | rules(identity='FieldIdentity("code")') | {CROSSING: "code: a\ncrosses: refuge-nowhere\n"}
+
+    assert [
+        (error.code, error.subject)
+        for error in planned(tmp_path, before, after).errors
+    ] == [("DANGLING_REF", CROSSING), ("MISSING_IDENTITY_FIELD", OTTER)]
+
+
+def test_rules_that_give_a_record_another_key_warn_of_no_record_in_it(
+    tmp_path,
+):
+    """The plan is refused, so it changes no key."""
+    before = SIGNED | {
+        f"{MARSH}/refuge.yaml": "id: refuge-marsh\ncode: marsh\n",
+        f"{FERN}/refuge.yaml": "id: refuge-fern\ncode: fern\n",
+    }
+    other = SIGNED["manifests/reserves.py"].replace('FieldIdentity("id")', 'FieldIdentity("code")', 1)
+    plan = planned(tmp_path, before, before | {"manifests/reserves.py": other})
+
+    assert ([error.code for error in plan.errors], plan.warnings) == (["REIDENTIFICATION_UNSUPPORTED"], ())
+
+
 def test_rules_that_put_the_key_of_the_record_around_before_the_own_one_are_refused(
     tmp_path,
 ):

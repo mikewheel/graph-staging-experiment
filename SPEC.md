@@ -415,7 +415,7 @@ A path that leads to no record is plain text too, since a record can also hold t
 
 | Path | Warning |
 |---|---|
-| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record agency-tamberly-lands is gone` |
+| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record that had it, agency-tamberly-lands, is gone` |
 | No file has it, and it is that of another record with one slip in the name of the file or of a folder: a letter added, left out, changed or swapped | `no record has the path agencies/tamberley.yaml, so this field gives no relationship; agencies/tamberly.yaml is close` |
 
 The first stands in the plan that moves or deletes the record, and in none that starts after it. With an `EdgeRule` for the field, every wrong path is an error.

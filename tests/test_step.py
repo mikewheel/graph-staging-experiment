@@ -240,7 +240,7 @@ def test_a_deleted_record_that_a_field_without_a_rule_names_is_a_warning(
     assert DeleteEdge(NOTE, "AGENCY", "agency-tamberly") in plan.ops
     assert listed(plan.warnings)[0] == (
         f"BROKEN_PATH {note}: agency: no record has the path {TAMBERLY} any more, so this field gives no "
-        "relationship; the record agency-tamberly is gone"
+        "relationship; the record that had it, agency-tamberly, is gone"
     )
 
 
@@ -482,15 +482,140 @@ def test_where_a_record_moved_says_more_than_a_path_that_is_close(tmp_path):
 
 def test_a_path_that_is_close_is_named_beside_a_record_that_is_gone(tmp_path):
     """A file that got another name and another key in one commit looks like
-    that."""
+    that. A slip in another record has a warning of its own."""
     close = {"agencies/tamberley.yaml": "id: agency-other\ncode: a-3\n"}
-    plan = planned(tmp_path, BY_PATH, without(BY_PATH, TAMBERLY) | close)
+    slip = {"notes/slip.yaml": "agency: agencies/fernn.yaml\n"}
+    plan = planned(tmp_path, BY_PATH | slip, without(BY_PATH, TAMBERLY) | close | slip)
 
-    assert codes(plan) == [("BROKEN_PATH", NOTE)] * 2
-    assert {
-        warning.detail.rpartition("; ")[2]
+    assert listed(plan.warnings) == [
+        f"BROKEN_PATH {NOTE}: agency: no record has the path {TAMBERLY} any more, so this field gives no "
+        "relationship; the record that had it, agency-tamberly, is gone; agencies/tamberley.yaml is close",
+        "BROKEN_PATH notes/slip.yaml: agency: no record has the path agencies/fernn.yaml, so this field gives no "
+        "relationship; agencies/fern.yaml is close",
+    ]
+    assert (plan.warnings[0].side, plan.warnings[1].side) == (None, "to")
+
+
+@pytest.mark.parametrize("now", ["agencies/tamberly/agency.yaml", "agencies/lands.yaml"], ids=["a folder", "a file"])
+def test_the_path_that_a_warning_names_gives_the_relationship_back(
+    tmp_path,
+    now,
+):
+    """The path of a folder is plain text in a field without a rule."""
+    layout = 'identity = FieldIdentity("id")\n    layout = any_of(File(), Folder("agency.yaml"))'
+    rules = {"manifests/agencies.py": AGENCIES.replace('identity = FieldIdentity("id")', layout)}
+    before = BY_PATH | rules
+    after = without(before, TAMBERLY) | {now: before[TAMBERLY]}
+
+    [warning] = planned(tmp_path, before, after).warnings
+    assert warning.detail.endswith(f"; the record that had it is at {now}")
+
+    corrected = planned(tmp_path, before, after | {NOTE: f"agency: {now}\n"})
+    assert corrected.ops == (SetProps(NOTE, {"agency": now}, ()),)
+    assert not corrected.warnings
+
+
+def test_a_field_and_a_reference_that_waits_are_two_warnings(tmp_path):
+    """The one gives no relationship any more, and the other one gives it when
+    its record is back."""
+    before = BY_PATH | {QUILLBROOK: f"id: refuge-quillbrook\nmanager: {TAMBERLY}\n"}
+    plan = planned(tmp_path, before, without(before, TAMBERLY) | {"agencies/lands.yaml": before[TAMBERLY]})
+
+    assert [
+        (warning.subject, warning.count, warning.detail.partition("any more, ")[2].partition(";")[0])
         for warning in plan.warnings
-    } == {"agencies/tamberley.yaml is close", "the record agency-tamberly is gone"}
+    ] == [
+        (NOTE, 1, "so this field gives no relationship"),
+        (QUILLBROOK, 1, "so the relationship waits"),
+    ]
+
+
+def test_a_reference_that_waits_hides_no_other_warning_of_its_record(tmp_path):
+    """A `node.refer` without `at` speaks of the record as a whole, as the
+    warning about several kinds does."""
+    waits = """
+class Visited(NodeManifest):
+    label = "Visited"
+    identity = PathIdentity()
+
+    def matches(self, ctx):
+        return ctx.path.startswith("notes/")
+
+    def project(self, ctx, node):
+        super().project(ctx, node)
+        node.refer("NEAR", "agencies/tamberly.yaml", on_missing="defer")
+"""
+    before = RESERVES | {"manifests/visited.py": waits, NOTE: "text: Dry\n", QUILLBROOK: "id: refuge-quillbrook\n"}
+    after = without(before, TAMBERLY) | {"agencies/lands.yaml": before[TAMBERLY]}
+
+    assert sorted(codes(planned(tmp_path, before, after))) == [("BROKEN_PATH", NOTE), ("SEVERAL_KINDS", NOTE)]
+
+
+@pytest.mark.parametrize("reference", [TAMBERLY, "agency-tamberly"])
+@pytest.mark.parametrize("field", ["agency", "asks"], ids=["without a rule", "with a rule"])
+def test_a_record_whose_file_no_manifest_takes_any_more_is_told_with_the_file(
+    tmp_path,
+    reference,
+    field,
+):
+    """A slip in `matches` is the usual reason, and the file is still there."""
+    asks = NOTES.replace("identity = PathIdentity()", 'identity = PathIdentity()\n    edges = [EdgeRule("asks", "ASKS")]')
+    before = RESERVES | {
+        "manifests/notes.py": asks,
+        NOTE: f"{field}: {reference}\n",
+        QUILLBROOK: "id: refuge-quillbrook\n",
+    }
+    plan = planned(tmp_path, before, before | {"manifests/agencies.py": AGENCIES.replace('"agencies/"', '"agency/"')})
+    told = [
+        entry.detail
+        for entry in (*plan.errors, *plan.warnings)
+        if entry.subject == NOTE
+    ]
+
+    because = f"; the record that had it is gone, because no manifest takes {TAMBERLY} now"
+
+    assert len(told) == (field == "asks" or reference == TAMBERLY)
+    assert all(
+        detail.endswith(because)
+        for detail in told
+    )
+
+
+def test_a_reference_to_a_record_that_is_gone_names_one_that_is_close(
+    tmp_path,
+):
+    """A corrected name stands in the key, in the name of the file and in a
+    field, so the record of before is not recognised."""
+    rules = {"manifests/refuges.py": REFUGES.replace(', on_missing="defer"', "")}
+    after = without(RESERVES, TAMBERLY) | rules | {
+        "agencies/tamberley.yaml": "id: agency-tamberley\ncode: a-1\nname: Tamberley Lands\n",
+    }
+
+    assert listed(planned(tmp_path, RESERVES | rules, after).errors) == [
+        f"DANGLING_REF {QUILLBROOK}: manager: no record has the key or the path agency-tamberly; the record that had "
+        f"it, {TAMBERLY}, is gone; agency-tamberley is close"
+    ]
+
+
+def test_two_records_with_equal_files_are_told_apart_by_the_ends_of_their_paths(
+    tmp_path,
+):
+    """The first of them is deleted, and the other one moves."""
+    before = RESERVES | {
+        "notes/north/alder.yaml": "text: Open\n",
+        "notes/north/birch.yaml": "text: Open\n",
+        NOTE: "first: notes/north/alder.yaml\nsecond: notes/north/birch.yaml\n",
+    }
+    after = without(before, "notes/north/") | {"notes/south/birch.yaml": "text: Open\n"}
+
+    assert [
+        warning.detail.partition("; ")[2]
+        for warning in planned(tmp_path, before, after).warnings
+        if warning.code == "BROKEN_PATH"
+    ] == [
+        "the record that had it is gone",
+        "the record that had it is at notes/south/birch.yaml",
+    ]
 
 
 # --- records with another key -------------------------------------------------
@@ -681,6 +806,42 @@ def test_a_record_that_moves_and_gets_another_id_is_a_warning(
         f"REIDENTIFICATION {MOVED}: agencies/fern.yaml moved here. The key was agency-fern and is agency-north: "
         "the node agency-fern is deleted, and agency-north is created"
     ] * is_seen
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["name: agency-dale", "name: agency-north", "code: a-9"],
+    ids=["like the old id", "like the new one", "like none of them"],
+)
+def test_a_field_that_holds_the_same_as_the_id_is_a_field_like_any_other(
+    tmp_path,
+    field,
+):
+    before = RESERVES | {"agencies/dale.yaml": f"id: agency-dale\n{field}\n"}
+    after = RESERVES | {"agencies/north.yaml": f"id: agency-north\n{field}\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "agencies/north.yaml")]
+
+
+def test_a_record_whose_name_changes_with_its_id_is_followed_too(tmp_path):
+    """A record that has the name of before is the better match."""
+    before = RESERVES | {"agencies/dale.yaml": "id: dale\nname: dale\ncode: a-9\n"}
+    renamed = {"agencies/north.yaml": "id: north\nname: north\ncode: a-9\n"}
+    kept = {"agencies/south.yaml": "id: south\nname: dale\ncode: a-9\n"}
+
+    assert codes(planned(tmp_path, before, RESERVES | renamed)) == [("REIDENTIFICATION", "agencies/north.yaml")]
+    assert codes(planned(tmp_path, before, RESERVES | renamed | kept)) == [("REIDENTIFICATION", "agencies/south.yaml")]
+
+
+def test_no_two_records_are_followed_to_one(tmp_path):
+    before = RESERVES | {
+        "agencies/dale.yaml": "id: dale\nname: north\ncode: a-9\n",
+        "agencies/south.yaml": "id: south\nname: south\ncode: a-9\n",
+    }
+    after = RESERVES | {"agencies/north.yaml": "id: north\nname: north\ncode: a-9\n"}
+    [warning] = planned(tmp_path, before, after).warnings
+
+    assert warning.detail.startswith("agencies/dale.yaml moved here. ")
 
 
 def test_a_record_with_a_number_as_its_id_is_followed_too(tmp_path):

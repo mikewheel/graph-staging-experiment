@@ -15,6 +15,7 @@ from datetime import date, time
 LONGEST = 80  # characters of a value in a message
 MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
 NO_RECORD = "no record has the key or the path"  # what a reference holds follows
+GIVES_NOTHING = "so this field gives no relationship"  # after a path that leads to no record
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
 
 
