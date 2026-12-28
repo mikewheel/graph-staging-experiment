@@ -704,11 +704,12 @@ For a load in several transactions, the message says how many were stored.
 
 | Variable | Default |
 |---|---|
-| `LOCAL_NEO4J_URI` | `neo4j://127.0.0.1:7687` |
-| `LOCAL_NEO4J_USER` | `neo4j` |
-| `LOCAL_NEO4J_PASSWORD` | Empty |
+| `NEO4J_URI` | `neo4j://127.0.0.1:7687` |
+| `NEO4J_USERNAME` | `neo4j` |
+| `NEO4J_PASSWORD` | Empty |
+| `NEO4J_DATABASE` | The default database of the server |
 
-A variable that the environment lacks is read from `.env` in the current folder. The address holds a scheme, a host and a port and nothing else. Inside a container, a local host is replaced with `host.docker.internal`.
+A variable that the environment lacks is read from `.env` in the current folder. The option `--database` wins over `NEO4J_DATABASE`, and an empty name stands for the default database. The address holds a scheme, a host and a port and nothing else. Inside a container, a local host is replaced with `host.docker.internal`.
 
 ## 8. Loading, checking, repairing, clearing
 
@@ -793,7 +794,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | Option | For |
 |---|---|
 | `--repo <path>` | `plan`, `load`, `check`, `show`: the data repository, by default the current folder |
-| `--database <name>` | All but `show`: a database of the server other than its default one |
+| `--database <name>` | All but `show`: a database of the server, in place of that of [`NEO4J_DATABASE`](#settings) |
 | `--out <file>` | `plan`: another name for the plan file |
 | `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
 | `--allow-rewind` | `load`: a commit that does not come after the one that the graph is at |
@@ -865,9 +866,11 @@ from graphstage.load import check_graph, load
 compiler = Compiler("path/to/repository")
 print(render_plan(compiler.plan("HEAD~1", "HEAD")))
 
-with connect(resolve_settings()) as driver:
-    load(driver, compiler, "HEAD")
-    print(check_graph(driver, compiler).is_equal)
+settings = resolve_settings()
+
+with connect(settings) as driver:
+    load(driver, compiler, "HEAD", settings.database)
+    print(check_graph(driver, compiler, settings.database).is_equal)
 ```
 
 | Name | Does |

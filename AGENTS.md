@@ -157,14 +157,16 @@ printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 
 ### 2. Connect a database
 
-`gse` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, or from `.env` in the current folder. Write these three lines for a database that you were given. It holds the graph of one repository, and may hold nodes of other programs beside it.
+`gse` reads `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` from the environment, or from `.env` in the current folder. Write these three lines for a database that you were given, and `NEO4J_DATABASE` with its name when it is not the default one of the server. A database holds the graph of one repository, and may hold nodes of other programs beside it.
+
+A variable of the environment wins over the same one in `.env`. The line `target:` of `gse load` shows the server and the database that are used.
 
 This starts one with Docker:
 
 ```bash
-python3 -c "import secrets; print('LOCAL_NEO4J_URI=bolt://127.0.0.1:7687\nLOCAL_NEO4J_USER=neo4j\nLOCAL_NEO4J_PASSWORD=' + secrets.token_hex(12))" > .env
+python3 -c "import secrets; print('NEO4J_URI=bolt://127.0.0.1:7687\nNEO4J_USERNAME=neo4j\nNEO4J_PASSWORD=' + secrets.token_hex(12))" > .env
 chmod 600 .env
-PASSWORD=$(grep '^LOCAL_NEO4J_PASSWORD=' .env | cut -d= -f2)
+PASSWORD=$(grep '^NEO4J_PASSWORD=' .env | cut -d= -f2)
 docker run -d --name my-graph-neo4j \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH=neo4j/$PASSWORD -v my-graph-neo4j:/data neo4j:5
@@ -175,6 +177,7 @@ done
 ```
 
 - The loop prints `1` once the database answers, after about ten seconds.
+- The container gets `NEO4J_AUTH` alone. Its image takes each `NEO4J_*` variable for a setting of the server, and does not start with those of `.env`.
 - `docker rm -f my-graph-neo4j` and `docker volume rm my-graph-neo4j` remove the database. The volume keeps the first password, so a new `.env` needs a new volume.
 - When port 7474 or 7687 is taken, run `docker rm my-graph-neo4j`, choose another host port, such as `-p 127.0.0.1:7688:7687`, and correct the address in `.env`.
 
@@ -601,7 +604,7 @@ A plan runs in any direction, so also back to an older commit. `gse load` alone 
 Any client of Neo4j can read the graph. With the container of step 2:
 
 ```bash
-docker exec my-graph-neo4j cypher-shell -u neo4j -p "$(grep '^LOCAL_NEO4J_PASSWORD=' .env | cut -d= -f2)" \
+docker exec my-graph-neo4j cypher-shell -u neo4j -p "$(grep '^NEO4J_PASSWORD=' .env | cut -d= -f2)" \
   "MATCH (r:Refuge)-[m:MANAGED_BY]->(a:Agency) RETURN r.name, m.role, a.name"
 ```
 

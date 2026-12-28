@@ -26,17 +26,38 @@ def test_no_database_is_wiped_unless_one_is_named(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)  # away from a `.env` that names one
     monkeypatch.setattr(database, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(database.settings, "connect", connect)
-    monkeypatch.delenv("LOCAL_NEO4J_URI", raising=False)
+    monkeypatch.delenv("NEO4J_URI", raising=False)
+    monkeypatch.delenv("NEO4J_DATABASE", raising=False)
     monkeypatch.delenv("GRAPHSTAGE_NEEDS_NEO4J", raising=False)
 
-    with pytest.raises(pytest.skip.Exception, match="LOCAL_NEO4J_URI names no database"):
+    with pytest.raises(pytest.skip.Exception, match="NEO4J_URI names no database"):
         next(database.driver_to_wipe())
 
     connect.assert_not_called()
-    monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://127.0.0.1:1")
+    monkeypatch.setenv("NEO4J_URI", "bolt://127.0.0.1:1")
     next(database.driver_to_wipe())
 
     connect.assert_called_once()
+
+
+def test_no_database_is_wiped_when_the_settings_name_another_than_the_default_one(
+    monkeypatch,
+    tmp_path,
+):
+    """The tests use the default database of the server, so they would wipe one
+    that the settings do not name."""
+    connect = MagicMock()
+    monkeypatch.setattr(database, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(database.settings, "connect", connect)
+    monkeypatch.setenv("NEO4J_URI", "bolt://127.0.0.1:1")
+    monkeypatch.setenv("NEO4J_DATABASE", "refuges")
+    monkeypatch.delenv("GRAPHSTAGE_NEEDS_NEO4J", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(pytest.skip.Exception, match="NEO4J_DATABASE is set"):
+        next(database.driver_to_wipe())
+
+    connect.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -50,7 +71,8 @@ def test_a_database_that_does_not_answer_is_a_failure_where_one_is_needed(
 ):
     """Otherwise a workflow whose database did not start would pass."""
     pytest.importorskip("neo4j")
-    monkeypatch.setenv("LOCAL_NEO4J_URI", "bolt://127.0.0.1:1")
+    monkeypatch.setenv("NEO4J_URI", "bolt://127.0.0.1:1")
+    monkeypatch.setenv("NEO4J_DATABASE", "")
     monkeypatch.setenv("GRAPHSTAGE_NEEDS_NEO4J", needed)
 
     with pytest.raises(outcome, match="Neo4j is not reachable at bolt://127.0.0.1:1"):
