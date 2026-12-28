@@ -222,7 +222,7 @@ To bring a repository from 0.3.0:
 | 0.3.0 | 0.4.0 |
 |---|---|
 | `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER`, `LOCAL_NEO4J_PASSWORD` | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` |
-| `on_delete` in a manifest | Take the line out. What a deleted record leaves behind follows from [the rule that refers to it](../SPEC.md#deletes) |
+| `on_delete` in a manifest | Take the line out, since nothing reads it. What a deleted record leaves behind follows from [the rule that refers to it](../SPEC.md#deletes) |
 | A manifest of data files without an `identity`, whose keys were the paths | Add `identity = PathIdentity()` |
 | `gse load --max-deletes` and `--allow-empty`, and these arguments of `load` | Take them out |
 | A program that calls `connect(settings)` | Pass `settings.database` to `load`, `check_graph` and the others, so that `NEO4J_DATABASE` counts |
