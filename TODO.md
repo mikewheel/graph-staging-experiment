@@ -2,10 +2,6 @@
 
 Pending work on graphstage, highest priority first. An item marked "decide" waits for a choice of the owner. The pages under [plans/](plans/README.md) have the options and the steps of the larger features.
 
-## Release 0.3.0
-
-1. **Publish the release** (the owner). Everything in it is on `main`. The install lines of `README.md` and `AGENTS.md` name the tag `v0.3.0` and fail until it exists. Finished when the tag is published on the newest commit of `main`, and an installation from it in an empty environment prints `0.3.0` for `gse --version`.
-
 ## Speed on large graphs
 
 With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed record when an earlier command has filled the cache: a new process reads what every record gave, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-move-gives) says what the first item gives.
@@ -62,8 +58,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## A graph in regular use
 
-1. **A workflow for a data repository** (Claude). The commands fit a workflow, and no page shows one that has run on GitHub. Finished when `docs/ci.md` holds the two workflows of [A workflow for a data repository](plans/operations.md#a-workflow-for-a-data-repository), after both have run in a scratch repository on GitHub, which the owner creates or allows.
-2. **The guards of `gse plan` and `gse apply`** (decide). `gse plan main feature` with a wrong ref, or `gse plan HEAD HEAD~40`, gives a plan that deletes nodes with exit status 0, and `gse apply` runs it. `gse load` refuses the same step. Under each option but the last, the first line of a plan says how its commits relate, and tests plan every pair of commits of a history with merges. Finished with the chosen option and those tests.
+1. **The guards of `gse plan` and `gse apply`** (decide). `gse plan main feature` with a wrong ref, or `gse plan HEAD HEAD~40`, gives a plan that deletes nodes with exit status 0, and `gse apply` runs it. `gse load` refuses the same step. Under each option but the last, the first line of a plan says how its commits relate, and tests plan every pair of commits of a history with merges. Finished with the chosen option and those tests.
 
    Background:
    - **`gse load`** plans and applies in one call. It refuses a commit that does not come after the one the graph is at, a commit without nodes, and a load that deletes more than 100 nodes and more than half of the graph. A flag lifts each.
@@ -81,7 +76,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
       - Cons: a job that goes by the exit status loads the wrong commit.
 
    Recommended: option 1, because the guard then stands at every write.
-3. **New and older pending references** (decide). Each plan lists every reference that waits for its record, so a misspelled key waits among those that are meant to. Finished when a plan tells them apart in the chosen way, with a test.
+2. **New and older pending references** (decide). Each plan lists every reference that waits for its record, so a misspelled key waits among those that are meant to. Finished when a plan tells them apart in the chosen way, with a test.
 
    Background:
    - **A pending reference** comes from a rule with `on_missing="defer"`: `track: track-heron-walk` in a refuge, where no record has that key yet. The plan prints `? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)` and ends with status 0. The commit that adds the track creates the relationship.
@@ -99,7 +94,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
       - Cons: a misspelled key under `"defer"` never fails.
 
    Recommended: option 1, because it shows the mistake in the change that makes it.
-4. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
+3. **The names of the settings** (decide). The address, the user and the password are `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, also for a server that is not local. Finished when the code, `.env.example`, the scripts and the guides agree on the chosen names.
 
    Background:
    - **`cypher-shell`**, the command line client of Neo4j, reads `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`.
@@ -118,26 +113,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 ## Loading into Neo4j
 
 1. **The driver release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused, when threads share a driver ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)). The issue is open and no release fixes it. Finished when a release closes it, `just driver-wait` passes with it in each `--form`, and these name that release: `graphstage/transactions.py`, `graphstage/constraints.py`, `tests/test_constraints_neo4j.py`, `scripts/driver_wait.py` and `scripts/README.md`.
-2. **The driver's endless loop after a killed connection** (decide). A Neo4j that closes a connection just before it handles a `PULL` can answer that message with `IGNORED`, and releases 5.21.0 to 6.4.1 of the neo4j driver then loop without end in `Result.__iter__`. `just driver-loop` shows it every time, and [scripts/README.md](scripts/README.md#driver_looppy) has the steps and how often it happens. The driver's tracker has no report of it. Finished when the chosen option is carried out and, after a report, a release passes `just driver-loop` and `SPEC.md` and `scripts/` name it.
-
-   Background:
-   - **What a user of graphstage sees** is a `gse` command that keeps a processor busy and prints nothing more. Ctrl-C ends it, twice for `apply`, `load` and `clear`, and the command can be run again. It takes a server that closes the connection at the wrong moment: 3 of 800 connections killed during a long read, and 3 of about 8,200 killed during short statements.
-   - **What graphstage can do** is little. No setting of the driver ends the loop, because the loop neither waits nor reads. `fetch_size=-1` asks for all records at once, which leaves one such moment for each statement. A replacement for the driver's own method would end the loop, and would depend on inner modules that moved between two releases.
-   - **The correction in the driver** belongs in `Response.on_ignored`, in `_common.py` of its `_sync/io/_bolt` and `_async/io/_bolt`: an `IGNORED` that follows no failure and no `RESET` is a lost connection. With it, a read that looped in 44 of 400 killed connections looped in none of 400, and the driver's own unit tests of `io` and `work` pass.
-   - **A lost commit.** When the server ignores a `COMMIT`, it stores nothing and `tx.commit()` returns without an error. The same correction makes it raise. Most lost commits come from a fault of the server: as it closes the connection of an open transaction, it sends a `SUCCESS` that nobody asked for, and the driver takes it for the answer to `COMMIT`. Of 2,039 lost commits, 40 had `IGNORED` and 1,999 this `SUCCESS`. graphstage notices both by the missing bookmark (`graphstage/transactions.py`).
-
-   Options:
-   1. **Report it.** An issue with a short program, the place and the correction. The `SUCCESS` that the server sends would be an issue of its own, for neo4j/neo4j.
-      - Pros: the driver's maintainers can correct the loop for everybody, and graphstage needs no code. Under an hour.
-      - Cons: the issue stands under the owner's name, with questions to answer. The loop stays until a release.
-   2. **Report it with a pull request.** The correction for both forms of the driver, with tests.
-      - Pros: likely to be released sooner.
-      - Cons: Neo4j asks for a signed contributor agreement. About a day, and the maintainers may want another correction.
-   3. **Leave it.**
-      - Pros: nothing to do, and Ctrl-C ends the loop.
-      - Cons: a job without a time limit runs until somebody stops it, and nobody is known to work on the fault.
-
-   Recommended: option 1, because the cause and a correction are known and nobody else has reported them.
+2. **Report the driver's endless loop** (the owner). A Neo4j that closes a connection just before it handles a `PULL` can answer that message with `IGNORED`, and releases 5.21.0 to 6.4.1 of the neo4j driver then loop without end in `Result.__iter__`. A user of graphstage sees a `gse` command that keeps a processor busy and prints nothing more. Ctrl-C ends it, and the command can be run again. `just driver-loop` shows the fault every time, and [scripts/README.md](scripts/README.md#driver_looppy) has the steps and how often it happens. The report is written, in `neo4j-driver-loop-report-draft.md`, which git ignores. In issue 1388 the driver's maintainer asks for short reports, and for no pull request that is mostly the work of an AI. Finished when the report is filed, a release passes `just driver-loop`, and `SPEC.md` and `scripts/` name that release.
 
 ## Manifest modules that share code
 
@@ -174,7 +150,7 @@ Each waits for a change in how graphstage is used.
    - **A compile** has no time limit, so a loop without an end runs until somebody stops it.
 
    Options:
-   1. **Nothing in graphstage.** The workflow plans in a job without a secret and with a time limit of its own.
+   1. **Nothing in graphstage.** The workflows of [GitHub Actions](docs/ci.md) plan in a job without a secret and with a time limit.
       - Pros: nothing to build, and the password is out of reach.
       - Cons: on a laptop a manifest can read what its user can read.
    2. **The rules of a reviewed commit.** `gse plan main feature --rules-from main` reads the data of the branch with the manifests of `main`.
@@ -226,6 +202,8 @@ Each waits for a change in how graphstage is used.
 
 ## Done recently
 
+- 2026-12-28: Release 0.3.0. An installation from the tag in an empty environment prints `0.3.0` for `gse --version`.
+- 2026-12-28: `docs/ci.md`, with workflows for GitHub that plan each pull request and load each merge. They ran in a scratch repository: pull requests with and without an error, merges close together, loads that were cancelled part of the way, and a rewritten `main`.
 - 2026-12-28: A plan from the graph is refused once any later load has moved the graph, also after `gse clear` and a load of the same commit. After each transaction, a load with `--foreign detach` names the relationships that went with it, so one that is refused or interrupted part of the way has named them all. After a lost connection its message says what to run.
 - 2026-12-28: A review of 0.3.0 as a whole: random histories, cut connections and a graph built from the guide alone, with corrections in the guide, the reference and the messages.
 - 2026-12-26: The cause of the driver's endless loop after a killed connection, with `just driver-loop` to show it and the releases that have it.

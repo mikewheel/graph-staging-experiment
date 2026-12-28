@@ -20,7 +20,7 @@ from graphstage import errors
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.mark.parametrize("guide", ["README.md", "AGENTS.md"])
+@pytest.mark.parametrize("guide", ["README.md", "AGENTS.md", "docs/ci.md"])
 def test_the_install_line_names_the_release_of_this_version(guide):
     text = (REPO_ROOT / guide).read_text(encoding="utf-8")
     refs = re.findall(r"git\+https://\S+?\.git([^\s\"]*)", text)

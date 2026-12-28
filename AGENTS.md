@@ -584,7 +584,7 @@ Then load it:
 .venv/bin/gse check; echo "exit status $?"
 ```
 
-`gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed, and refuses the file when somebody edited it. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository.
+`gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed, and refuses the file when somebody edited it. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository. [GitHub Actions](docs/ci.md) has workflows that plan each pull request and load each merge.
 
 | Change in the commit | What to know |
 |---|---|

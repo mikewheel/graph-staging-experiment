@@ -11,6 +11,7 @@ graphstage keeps a graph database in step with a git repository of data files. A
 | Build a graph from a new repository, as a coding agent | [Agent guide](../AGENTS.md) |
 | Look up a rule, an error or a limit | [Reference](../SPEC.md) |
 | Share code between manifest modules | [Shared manifest code](shared-manifest-code.md) |
+| Plan pull requests and load merges on GitHub | [GitHub Actions](ci.md) |
 | Look up a term | [Glossary](glossary.md) |
 | Read the code | [The package](../graphstage/README.md), [API reference](api/index.md) |
 | Run or add tests | [Tests](../tests/README.md) |
@@ -28,6 +29,7 @@ Tutorial <tutorial>
 Agent guide <../AGENTS>
 Reference <../SPEC>
 Shared manifest code <shared-manifest-code>
+GitHub Actions <ci>
 Glossary <glossary>
 ```
 
