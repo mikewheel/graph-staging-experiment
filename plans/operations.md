@@ -2,45 +2,44 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [Plans that go back or delete much](#plans-that-go-back-or-delete-much) | The guards of `gse load` for `gse plan` and `gse apply` | S |
+| [Guards of a load](#guards-of-a-load) | One guard, against a step back to an older commit | S |
 | [Checking against a plan file](#checking-against-a-plan-file) | `gse check plan.json`, which runs no manifest | S |
 | [Names of the settings](#names-of-the-settings) | The names that `cypher-shell` reads, and one for the database | S |
-| [Amazon Neptune](#amazon-neptune) | Neo4j only, until somebody has a cluster and a use for it | S, then L |
+| [Amazon Neptune](#amazon-neptune) | A probe on a cluster, then statements for a second kind of server | S, then L |
 | [Smaller gaps](#smaller-gaps) | Four fixes | S to M |
 
-## Plans that go back or delete much
+## Guards of a load
 
 ### Today
 
-- `gse load` refuses a commit that does not come after the one in the ledger, a commit without nodes, and a load that deletes more than 100 nodes and more than half of the graph.
-- `gse plan` compares any two commits. A wrong ref gives a plan that deletes nodes, with status 0 and no word about the direction.
-- `gse apply` applies such a plan without a question. The workflow [in three jobs](../docs/ci.md#keep-the-password-away-from-the-manifests) has a check of its own for the direction, and none for the number of deletes.
-- A range can be refused while each commit in it passes: a reference is removed, its target is deleted under `on_delete="block"`, and the reference comes back under `on_missing="defer"`.
-- No test plans across a merge commit.
+| Guard of `gse load` | Refuses | Lifted by |
+|---|---|---|
+| A step back | A commit that does not come after the one in the ledger | `--allow-rewind` |
+| Many deletes | A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
+| An empty graph | A commit without nodes | `--allow-empty` |
+
+`gse plan` compares any two commits, and `gse apply` applies any plan that starts at the commit of the database.
+
+A graph that was loaded from the wrong commit is loaded again from the right one, because git has every version of it. What a load can destroy for good are the relationships that other programs put on a deleted node. For these there is `foreign_relationships`: `"fail"`, the default, refuses such a load.
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
-| A. The direction in the plan | The first line says `2 commits forward`, `3 commits back` or `on another branch`, and the plan file holds it | S | A shallow clone, which cannot tell |
-| B. The guards of `gse load` in `gse apply` | `--allow-rewind`, `--allow-empty` and `--max-deletes`, with status 3 | S, after A | |
-| C. A refusal in `gse plan` | A plan that goes back ends with status 2 without `--allow-rewind` | S, after A | A look at a rollback takes the flag as well |
-| D. Tests over merges | Every ordered pair of 10 to 20 commits with a clean merge, one resolved by hand and one of three branches | S | |
+| A. As today | | | A repository that deletes much on purpose passes an option |
+| B. The step back alone | `--max-deletes` and `--allow-empty` go | S | A commit that deletes most of the graph by mistake is loaded, and the plan and the output of the load are where it shows |
+| C. No guard | `--allow-rewind` goes too | S | Two jobs that load `main` at the same time: when the one for the older commit comes second, it takes the graph back, and nothing brings it forward until the next merge |
+| D. The same guards for `gse apply` | `gse apply` refuses what `gse load` refuses | S to M | |
 
 ### Recommended
 
-A, B and D. The two commands that write then have the same guards, and `gse plan` still compares any two commits.
+B. The size of a change says nothing about whether it is meant. The order of two jobs is not something that the author of a commit can see.
 
 ### Steps
 
-1. `gitio.py`: the relation of two commits, `unknown` in a shallow clone.
-2. `plan.py`: the direction in the printed form and in the file.
-3. `load.py`, `db.py`, `__main__.py`: one set of guards for both commands.
-4. `tests/support/commits.py`: commits with several parents, and the test over all pairs.
-
-### Decide
-
-- Whether `unknown` is refused like a step back.
+1. `load.py`, `__main__.py`: the two guards and their options go.
+2. `SPEC.md`, `AGENTS.md`, `docs/ci.md`: the options, and one line that a plan runs in any direction.
+3. Tests: a commit without nodes, and a load that deletes all nodes but one.
 
 ## Checking against a plan file
 
@@ -114,12 +113,15 @@ graphstage writes to Neo4j 5, and nothing has run on Neptune. Its documentation,
 
 ### Recommended
 
-A. B when somebody has a cluster and a use for it, and C only after the probe.
+B, then C with what the probe finds.
 
-### Steps for A
+### Steps
 
-1. `db.py`: the name of the server from the first answer of the driver, checked before the constraints.
-2. Tests: a driver that gives another name.
+1. `scripts/neptune_probe.py`: each statement of `statements.py`, `constraints.py` and `ledger.py`, two loads at the same time, and a connection that is cut during a commit.
+2. A form for lists. A text such as `["a", "b"]` is stored, and a query cannot search it with `IN`.
+3. A way to see that a commit was stored, such as reading the counter of the ledger again.
+4. `db.py`: the address with signed requests. `statements.py`: a second set of statements.
+5. Tests: the load tests of today against both servers.
 
 ## Smaller gaps
 

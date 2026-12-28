@@ -4,10 +4,9 @@ What graphstage lacks, the ways to build each part, and a recommendation.
 
 | Page | Covers |
 |---|---|
-| [Data model](data-model.md) | Declarations in place of code, several nodes from one file, several relationships of one type, pending references, changed keys |
-| [Operations](operations.md) | Guards for plans, checks, settings, Amazon Neptune |
+| [Data model](data-model.md) | References by path, labels, declarations in place of code, several nodes from one file, several relationships of one type |
+| [Operations](operations.md) | Guards of a load, checks, settings, Amazon Neptune |
 | [Scale](scale.md) | A commit that costs what it changes, several processes |
-| [Trust](trust.md) | Manifest code |
 
 Each feature has the same parts:
 
@@ -33,11 +32,8 @@ Each feature has the same parts:
 | When | Feature | Size |
 |---|---|---|
 | A plan for one changed record takes longer than somebody wants to wait, from about 100,000 records | [The move](scale.md#the-move) | L |
+| Records have ids and are to name each other by path | [References by path](data-model.md#references-by-path) | M |
 | Several manifests repeat the same `project` method | [Declarations in place of code](data-model.md#declarations-in-place-of-code) | S to M |
-| Loads run in a job | [Plans that go back or delete much](operations.md#plans-that-go-back-or-delete-much) | S |
-| References wait for records that come later | [Pending references](data-model.md#pending-references) | S |
-| Somebody else writes manifests | [Manifest code](trust.md#manifest-code) | S to M |
 | Tags or other plain values become nodes | [Several nodes from one file](data-model.md#several-nodes-from-one-file) | M |
-| Ids change, and other programs have relationships on the nodes | [Changing a key](data-model.md#changing-a-key) | M to L |
 | Two nodes are related twice in the same way | [Several relationships of one type](data-model.md#several-relationships-of-one-type) | L |
 | The graph has to run on Neptune | [Amazon Neptune](operations.md#amazon-neptune) | S, then L |
