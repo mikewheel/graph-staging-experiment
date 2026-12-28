@@ -4,7 +4,7 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 
 ## Release 0.4.0
 
-1. **The tag `v0.4.0`** (Claude, once the owner agrees). The code, the guides and the version are on `main`, and the install lines name a tag that does not exist yet. Finished when the tag is on the merge commit, an installation from it in an empty environment prints `0.4.0` for `gse --version`, and the job `upgrade` starts from it.
+1. **The tag `v0.4.0`** (Claude). The code, the guides and the version are on `main`, and the install lines name a tag that does not exist yet. Finished when the tag is on the merge commit, an installation from it in an empty environment prints `0.4.0` for `gse --version`, and the job `upgrade` starts from it.
 
 ## Release 1.0.0
 
@@ -59,7 +59,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 ## Done recently
 
 - 2026-12-28: Each pull request tests an upgrade. The last release loads every commit of its demo repository and, from 0.4.0 on, a repository with every declaration. `gse check` of the branch finds each graph equal, and `gse load` of the branch goes on from one of them. From 0.3.0 to 0.4.0 both hold.
-- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
+- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, the plans of 0.3.0 and 0.4.0 side by side for 610 random repositories, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
 - 2026-12-28: A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key.
 - 2026-12-28: `FieldIdentity("number", within_parent=True)`, `position_as`, an `EdgeRule` for a field in a mapping, and `flatten` at any depth. [Further declarations](plans/data-model.md#further-declarations) has the kinds of data that keep their present answer.
 - 2026-12-28: A manifest that adds a label needs no `layout`, and is asked about files and folders alike.
