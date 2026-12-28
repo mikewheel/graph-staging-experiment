@@ -238,6 +238,21 @@ def test_a_load_deletes_all_nodes_that_the_commit_lacks(
     ]
 
 
+def test_an_exception_of_the_caller_ends_a_load_before_it_writes(db, tmp_path):
+    compiler, (one, two) = repository(tmp_path, refuges(1, 2, 3), refuges(1))
+    load(db, compiler, one)
+
+    def at_most_one_delete(plan: Plan, why: str, lost: Sequence[str]) -> None:
+        if len(plan.deleted) > 1:
+            raise PermissionError(f"{len(plan.deleted)} deletes")
+
+    with pytest.raises(PermissionError, match="^2 deletes$"):
+        load(db, compiler, two, planned=at_most_one_delete)
+
+    assert read_ledger(db).loads == 1
+    assert_at(db, compiler, one)
+
+
 @pytest.mark.parametrize("change", [{"rules": "those of another Python"}, {"compile_version": 0}])
 def test_a_graph_of_other_rules_is_planned_from_as_it_is(
     db,

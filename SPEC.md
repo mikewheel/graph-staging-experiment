@@ -995,6 +995,7 @@ with connect(settings) as driver:
 | `graphstage.load` | `load`, `check_graph`, `plan_from_graph`, `compare_with_a_new_process` |
 
 - A compiler keeps what it has read, so later calls evaluate only the records that differ.
+- `load` calls the function in `planned` with each plan before it applies the plan. An exception from it ends the load, so a limit of your own goes there, such as one on `len(plan.deleted)`.
 - The mistakes of a commit are data: `Compiled.errors` and `Plan.errors`. A refused call raises a `GraphStageError`.
 - `graphstage.db` and `graphstage.load` need the Neo4j driver of `pip install "graphstage[apply]"`.
 

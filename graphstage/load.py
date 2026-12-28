@@ -149,10 +149,14 @@ def load(
 
     `planned` is called with a plan before it is applied. For a plan from the
     graph it also gets the reason, and a line for each thing in the database
-    that the plan removes or replaces. `unanswered` is called with a plan when
-    the connection was lost during one of its commits and the load goes on. The
-    other arguments and errors are those of `apply_plan`. A target with errors raises PlanUnappliable before the
-    database is read."""
+    that the plan removes or replaces. An exception that it raises ends the
+    load before that plan is applied, so a limit of the caller's own, such as
+    one on `len(plan.deleted)`, has its place there. `unanswered` is called
+    with a plan when the connection was lost during one of its commits and the
+    load goes on. The other arguments and errors are those of `apply_plan`.
+
+    A target with errors raises PlanUnappliable before the database is
+    read."""
     goal = _compiled(compiler, str(resolve_commit(compiler.repo, target).id))
     stop_if_asked(stopped)
 
