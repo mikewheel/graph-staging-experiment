@@ -126,8 +126,8 @@ class Step:
 
                 if (
                     was.parent in self.by_the_rules
-                    and (was.main == now.main or self.pairs.now[was.parent] is new.sources.get(now.parent))
                     and self._keeps_its_own_part(was, now)
+                    and self._keeps_its_start(was, now)
                 ):
                     self.by_the_rules.add(path)
 
@@ -150,14 +150,16 @@ class Step:
         if had_its_path or own_part(self.old, was) is None:
             return True
 
-        return not self._keeps_its_own_part(was, now) and self._keeps_its_start(was, now)
+        follows = was.parent in self.by_the_rules and self._keeps_its_own_part(was, now)
+
+        return not follows and self._keeps_its_start(was, now)
 
     def _is_of_another_kind(self, was: Source, now: Source) -> bool:
         """Whether other manifests take a record, and not the same ones under
         other names. Two kinds can have a label in common, so labels tell this
         only when neither commit has a manifest of the other."""
-        before = self.old.kinds.intersection(was.facts.matched)
-        after = self.new.kinds.intersection(now.facts.matched)
+        before = self.old.kinds.keys() & was.facts.matched
+        after = self.new.kinds.keys() & now.facts.matched
         are_known = not before.isdisjoint(self.new.kinds) or not after.isdisjoint(self.old.kinds)
 
         return before.isdisjoint(after) and (
@@ -173,12 +175,18 @@ class Step:
 
     def _keeps_its_start(self, was: Source, now: Source) -> bool:
         """Whether the record around one has the key that it had, or would have
-        it under the manifests of before."""
-        around, around_now = self.old.sources[was.parent], self.new.sources.get(now.parent)
+        it under the manifests of before. Those of now can make a data file of
+        its folder."""
+        around = self.old.sources[was.parent]
+        around_now, found = self.new.sources.get(now.parent), self.pairs.now.get(around.path)
 
-        return around_now is not None and (
-            around_now.facts.key == around.facts.key
-            or around.path in self.by_the_rules and self.pairs.now[around.path] is around_now
+        if around_now is not None and around_now.facts.key == around.facts.key:
+            return True
+
+        return (
+            found is not None
+            and (found is around_now or was.main == now.main and found.path == around.main)
+            and (found.facts.key == around.facts.key or around.path in self.by_the_rules)
         )
 
     @cached_property
@@ -252,8 +260,9 @@ class Step:
         one change gave another key. The records in a folder that are numbered
         anew are such a change. Files that get other names are one each."""
         own, other = own_part(self.old, was), own_part(self.new, now)
+        are_paths = was.facts.key == was.path and now.facts.key == now.path
 
-        if None in (own, other) or own == other or was.facts.key == was.path:
+        if None in (own, other) or own == other or are_paths:
             return renamed(was.facts.key, now.facts.key)
 
         return f"{was.facts.key.removesuffix(own)} {now.facts.key.removesuffix(other)}"
@@ -378,11 +387,10 @@ class Step:
                 continue
 
             [was] = led_to
-            names_the_key = mistake.lacks == was.facts.key
 
             if was.path in self.by_the_rules and (
-                names_the_key
-                or mistake.lacks in (was.path, was.main) and self.pairs.now[was.path].main == was.main
+                mistake.lacks == was.facts.key
+                or mistake.lacks == was.path and self.pairs.now[was.path].main == was.main
             ):
                 continue
 
@@ -417,11 +425,11 @@ class Step:
         now. The folder can have moved."""
         around = self.old.sources.get(was.parent)
 
-        while around is not None and self._again(around) is None:
+        while around is not None and around.path not in self.pairs.now:
             around = self.old.sources.get(around.parent)
 
         return was.path.startswith(self._keyless) or (
-            around is not None and self._again(around).facts.key is None
+            around is not None and self.pairs.now[around.path].facts.key is None
         )
 
     def _what_became(

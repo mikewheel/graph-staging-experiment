@@ -422,6 +422,33 @@ def test_the_path_of_a_part_that_is_gone_leads_to_the_record_that_had_it(
     assert warning.detail.endswith(f"the record that had it is at {QUILLBROOK}")
 
 
+def test_a_path_leads_to_the_record_with_the_key_and_not_to_the_one_at_its_place(
+    tmp_path,
+):
+    """The refuge at the old place says more of what the first one said, and
+    the node is that of the key."""
+    contact = "refuges/quillbrook/contact.yaml"
+    before = BY_PATH | {
+        "manifests/refuges.py": REFUGES.replace(
+            'Folder("refuge.yaml")', 'Folder("refuge.yaml", Part("contact.yaml", optional=True))'
+        ),
+        QUILLBROOK: "id: refuge-quillbrook\nname: Quillbrook\nopened: 1987\n",
+        contact: 'phone: "5550134"\n',
+        NOTE: f"contact: {contact}\n",
+    }
+    after = without(before, contact) | {
+        QUILLBROOK: "id: refuge-reed\nname: Quillbrook\nopened: 1987\n",
+        FERNHOLLOW: "id: refuge-quillbrook\n",
+    }
+    [warning] = [
+        warning
+        for warning in planned(tmp_path, before, after).warnings
+        if warning.code == "BROKEN_PATH"
+    ]
+
+    assert warning.detail.endswith(f"the record that had it is at {FERNHOLLOW}")
+
+
 def test_a_new_record_with_a_path_that_another_one_left_is_a_warning(tmp_path):
     """Two branches can do that, and neither of them alone has the
     mistake."""
@@ -1150,6 +1177,46 @@ def test_rules_that_give_other_keys_are_refused_when_the_files_move_too(
     assert {path for path, _ in error.places} == {fern, tamberly}
 
 
+@pytest.mark.parametrize(
+    "rules",
+    [BY_FILE, BY_CODE.replace('label = "Agency"', 'labels = ("Agency", "Office")')],
+    ids=["the path in place of a field", "another field and one more label"],
+)
+def test_rules_that_give_moved_files_another_key_are_refused(tmp_path, rules):
+    """The id would be the key at the new path too, and the kind is the
+    same."""
+    after = {
+        path.replace("agencies/", "agencies/north/"): text
+        for path, text in RESERVES.items()
+    }
+    [error] = planned(tmp_path, RESERVES, after | {"manifests/agencies.py": rules}).errors
+
+    assert (error.code, error.count) == ("REIDENTIFICATION_UNSUPPORTED", 2)
+
+
+def test_a_path_that_was_a_key_is_refused_beside_an_edit_of_the_record_around(
+    tmp_path,
+):
+    """It starts with the path of the refuge, and does not follow from it."""
+    before = RESERVES | {"manifests/refuges.py": REFUGES.replace('FieldIdentity("id")', "PathIdentity()")}
+    after = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\nname: Quillbrook\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("REIDENTIFICATION_UNSUPPORTED", "refuges/quillbrook/tracks/otter"),
+    ]
+
+
+def test_a_record_without_a_key_under_the_new_rules_is_not_refused_too(
+    tmp_path,
+):
+    before = RESERVES | {"agencies/fern.yaml": "id: agency-fern\n"}
+
+    assert codes(planned(tmp_path, before, before | {"manifests/agencies.py": BY_CODE})) == [
+        ("MISSING_IDENTITY_FIELD", "agencies/fern.yaml"),
+        ("REIDENTIFICATION_UNSUPPORTED", TAMBERLY),
+    ]
+
+
 @pytest.mark.parametrize("part", ["", ', Part("signs.yaml")'], ids=["one file", "two files"])
 @pytest.mark.parametrize("backwards", [False, True], ids=["a data file now", "a folder now"])
 def test_a_layout_that_gives_an_unchanged_file_another_path_is_refused(
@@ -1453,6 +1520,381 @@ def test_a_numbered_record_in_another_one_is_a_warning_under_other_rules_too(
     }
 
     assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "refuges/fern/tracks/loop")]
+
+
+# --- records in one with another key ------------------------------------------
+
+OF_A_PLACE = NUMBERED.replace('FieldIdentity("number"', 'FieldIdentity("place"', 1)
+TRACKS_BY_ID = NUMBERED.replace('FieldIdentity("number", within_parent=True)', 'FieldIdentity("id")')
+REFUGES_IN_FILES = TRACKS_BY_ID.replace(
+    '''    layout = Folder("refuge.yaml", Part("contact.yaml", optional=True))
+''',
+    '''    def matches(self, ctx):
+        return ctx.path.endswith("/refuge.yaml")
+
+''',
+)
+MARSH_LOOP = "refuges/marsh/tracks/loop/track.yaml"
+
+
+def test_an_edited_key_in_a_record_with_a_refused_one_is_told(tmp_path):
+    """The reference to it is wrong under the old rules too."""
+    before = {
+        "manifests/refuges.py": TRACKS_BY_ID,
+        "refuges/marsh/refuge.yaml": "id: marsh\ncode: r-1\n",
+        "refuges/fern/refuge.yaml": "id: fern\ncode: r-2\ngate: otter\n",
+        MARSH_LOOP: "id: otter\n",
+    }
+    after = before | {
+        "manifests/refuges.py": TRACKS_BY_ID.replace('FieldIdentity("id")', 'FieldIdentity("code")', 1),
+        MARSH_LOOP: "id: heron\n",
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("DANGLING_REF", "refuges/fern/refuge.yaml"),
+        ("REIDENTIFICATION_UNSUPPORTED", "refuges/fern"),
+    ]
+
+
+def test_an_id_that_starts_with_that_of_the_record_around_is_refused_like_any_other(
+    tmp_path,
+):
+    """That one gets another id by an edit, and the manifests take the key of
+    the track from another field."""
+    before = {
+        "manifests/refuges.py": TRACKS_BY_ID,
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        MARSH_LOOP: "id: marsh/loop\ncode: t-1\n",
+    }
+    after = before | {
+        "manifests/refuges.py": NUMBERED.replace('FieldIdentity("number", within_parent=True)', 'FieldIdentity("code")'),
+        "refuges/marsh/refuge.yaml": "id: reed\n",
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION_UNSUPPORTED", "refuges/marsh/tracks/loop")]
+
+
+@pytest.mark.parametrize("rules", [TRACKS_BY_ID, REFUGES_IN_FILES], ids=["a folder", "a data file now"])
+def test_a_numbered_record_that_leaves_its_refuge_is_a_warning_under_other_rules_too(
+    tmp_path,
+    rules,
+):
+    """The rules of before would give it no key there."""
+    before = without(A_GATE, "refuges/") | {
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        MARSH_LOOP: "id: track-loop\nnumber: 1\n",
+    }
+    after = without(before, "refuges/marsh/tracks/") | {
+        "manifests/refuges.py": rules,
+        "tracks/loop/track.yaml": before[MARSH_LOOP],
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "tracks/loop")]
+
+
+def test_another_number_by_the_rules_is_refused_in_a_refuge_that_keeps_its_key(
+    tmp_path,
+):
+    assert codes(planned(tmp_path, A_GATE, A_GATE | {"manifests/refuges.py": OF_A_PLACE})) == [
+        ("REIDENTIFICATION_UNSUPPORTED", "refuges/marsh/tracks/loop"),
+    ]
+
+
+def test_another_number_by_the_rules_is_refused_where_the_key_of_the_refuge_goes(
+    tmp_path,
+):
+    """The refuge at the old place says more of what the first one said."""
+    before = {
+        "manifests/refuges.py": NUMBERED,
+        "refuges/marsh/refuge.yaml": "id: marsh\nname: Marsh\nopened: 1987\n",
+        MARSH_LOOP: LOOP["track.yaml"],
+    }
+    after = {
+        "manifests/refuges.py": OF_A_PLACE,
+        "refuges/marsh/refuge.yaml": "id: reed\nname: Marsh\nopened: 1987\n",
+        "refuges/fern/refuge.yaml": "id: marsh\n",
+        "refuges/fern/tracks/loop/track.yaml": LOOP["track.yaml"],
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION_UNSUPPORTED", "refuges/fern/tracks/loop")]
+
+
+@pytest.mark.parametrize(
+    ("rules", "marsh", "around", "refused"),
+    [
+        (OF_A_PLACE.replace('FieldIdentity("id")', 'FieldIdentity("code")'), "id: marsh\n", "fern", ["refuges/fern"]),
+        (OF_A_PLACE, "id: reed\n", "marsh", []),
+    ],
+    ids=["in another refuge", "in a refuge with another id"],
+)
+def test_another_number_by_the_rules_is_replaced_where_the_start_is_another_one(
+    tmp_path,
+    rules,
+    marsh,
+    around,
+    refused,
+):
+    before = A_GATE | {"refuges/fern/refuge.yaml": "id: fern\ncode: r-2\n"}
+    after = without(before, "refuges/marsh/") | {
+        "manifests/refuges.py": rules,
+        "refuges/marsh/refuge.yaml": f"{marsh}code: r-1\n",
+        **{
+            f"refuges/{around}/tracks/loop/{name}": text
+            for name, text in LOOP.items()
+        },
+    }
+
+    assert [
+        error.subject
+        for error in planned(tmp_path, before, after).errors
+    ] == refused
+
+
+@pytest.mark.parametrize(
+    ("sign", "found"),
+    [
+        ("number: 7\n", ("REIDENTIFICATION_UNSUPPORTED", GATE)),
+        ("number: 7\nname: Gate\n", ("DANGLING_REF", "refuges/fern/refuge.yaml")),
+    ],
+    ids=["the same file", "an edited one"],
+)
+def test_a_number_that_starts_with_another_key_by_the_rules_alone_is_refused(
+    tmp_path,
+    sign,
+    found,
+):
+    """The manifests make a file of the folder of the track, so the sign in it
+    lies in the refuge itself. The track keeps its key. An edited sign is
+    replaced, and the reference to it leads to nothing."""
+    of_folders = NUMBERED.replace(
+        '''FieldIdentity("number", within_parent=True)
+    layout = Folder("track.yaml")
+''',
+        '''FieldIdentity("id")
+    layout = Folder("track.yaml")
+
+    def matches(self, ctx):
+        return ctx.path.endswith(("/loop", "/track.yaml"))
+''',
+    )
+    before = A_GATE | {
+        "manifests/refuges.py": of_folders,
+        "refuges/fern/refuge.yaml": "id: fern\ngate: track-loop/7\n",
+        MARSH_LOOP: "id: track-loop\n",
+    }
+    after = before | {"manifests/refuges.py": of_folders.replace('Folder("track.yaml")', "File()"), GATE: sign}
+
+    assert codes(planned(tmp_path, before, after)) == [found]
+
+
+def test_a_record_with_a_new_one_around_it_is_a_warning_under_other_rules_too(
+    tmp_path,
+):
+    """The new refuge lies between the sign and the refuge that it was in."""
+    before = {
+        "manifests/refuges.py": NUMBERED,
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        "refuges/marsh/north/signs/gate.yaml": "number: 7\n",
+    }
+    after = before | {
+        "manifests/refuges.py": NUMBERED + "\n# Since May.\n",
+        "refuges/marsh/north/refuge.yaml": "id: north\n",
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "refuges/marsh/north/signs/gate.yaml")]
+
+
+def test_a_track_that_gets_a_number_in_place_of_its_id_is_a_warning(tmp_path):
+    before = without(A_GATE, "refuges/") | {
+        "manifests/refuges.py": TRACKS_BY_ID,
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        MARSH_LOOP: "id: track-loop\n",
+    }
+    after = before | {"manifests/refuges.py": NUMBERED, MARSH_LOOP: "id: track-loop\nnumber: 1\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION", "refuges/marsh/tracks/loop")]
+
+
+@pytest.mark.parametrize("backwards", [False, True], ids=["numbers now", "paths now"])
+def test_paths_and_numbers_that_take_the_place_of_each_other_are_one_warning(
+    tmp_path,
+    backwards,
+):
+    by_number = NUMBERED.replace('FieldIdentity("id")', "PathIdentity()")
+    by_path = by_number.replace('FieldIdentity("number", within_parent=True)', "PathIdentity()")
+    paths, numbers = (
+        {
+            "manifests/refuges.py": rules,
+            "refuges/marsh/refuge.yaml": "name: Marsh\n",
+            "refuges/marsh/tracks/heron/track.yaml": f"{heron}name: Heron\n",
+            "refuges/marsh/tracks/otter/track.yaml": f"{otter}name: Otter\n",
+        }
+        for rules, heron, otter in ((by_path, "", ""), (by_number, "number: 1\n", "number: 2\n"))
+    )
+    [warning] = planned(tmp_path, *((numbers, paths) if backwards else (paths, numbers))).warnings
+
+    assert (warning.code, warning.count) == ("REIDENTIFICATION", 2)
+
+
+def test_tracks_that_get_other_numbers_in_two_refuges_are_two_warnings(
+    tmp_path,
+):
+    before = without(A_GATE, "refuges/") | {
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        "refuges/fern/refuge.yaml": "id: fern\n",
+        "refuges/reed/refuge.yaml": "id: reed\n",
+        "refuges/marsh/tracks/heron/track.yaml": "number: 1\nname: Heron\n",
+        "refuges/marsh/tracks/otter/track.yaml": "number: 2\nname: Otter\n",
+    }
+    after = without(before, "refuges/marsh/tracks/") | {
+        "refuges/fern/tracks/heron/track.yaml": "number: 3\nname: Heron\n",
+        "refuges/reed/tracks/otter/track.yaml": "number: 4\nname: Otter\n",
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("REIDENTIFICATION", "refuges/fern/tracks/heron"),
+        ("REIDENTIFICATION", "refuges/reed/tracks/otter"),
+    ]
+
+
+def test_a_path_to_a_record_that_is_gone_is_not_told_with_the_one_that_has_its_number(
+    tmp_path,
+):
+    tracks = "refuges/marsh/tracks"
+    before = without(A_GATE, "refuges/") | {
+        "manifests/notes.py": NOTES,
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        f"{tracks}/heron/track.yaml": "number: 1\nname: Heron\n",
+        f"{tracks}/otter/track.yaml": "number: 2\nname: Otter\n",
+        NOTE: f"track: {tracks}/heron/track.yaml\n",
+    }
+    after = without(before, f"{tracks}/heron/") | {f"{tracks}/otter/track.yaml": "number: 1\nname: Otter\n"}
+    [warning] = [
+        warning
+        for warning in planned(tmp_path, before, after).warnings
+        if warning.code == "BROKEN_PATH"
+    ]
+
+    assert warning.detail.endswith("the record that had it, marsh/1, is gone")
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [GATE, "refuges/marsh/tracks/", "refuges/marsh/"],
+    ids=["the sign", "the track around it too", "the refuge too"],
+)
+def test_a_reference_to_a_record_that_is_gone_from_its_refuge_is_an_error(
+    tmp_path,
+    gone,
+):
+    assert codes(planned(tmp_path, A_GATE, without(A_GATE, gone))) == [("DANGLING_REF", "refuges/fern/refuge.yaml")]
+
+
+def test_a_reference_that_starts_with_the_old_key_of_a_refuge_is_an_error(
+    tmp_path,
+):
+    [error] = planned(tmp_path, A_GATE, A_GATE | {"refuges/marsh/refuge.yaml": "id: reed\n"}).errors
+
+    assert error.code == "DANGLING_REF"
+    assert error.detail.endswith("the record that had it has the key reed/1/7 now")
+
+
+def test_nothing_is_said_about_a_record_in_a_folder_that_becomes_one_without_a_key(
+    tmp_path,
+):
+    """The sign stays where it is, and is not compiled until the refuge around
+    it has an id. PyYAML writes such a letter by its number."""
+    before = {
+        "manifests/refuges.py": TRACKS_BY_ID,
+        "refuges/fern/refuge.yaml": "id: fern\ngate: gate-é\n",
+        "refuges/marsh/signs/gate.yaml": 'id: "gate-\\xE9"\n',
+    }
+    after = before | {"refuges/marsh/refuge.yaml": "name: Marsh\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [("MISSING_IDENTITY_FIELD", "refuges/marsh/refuge.yaml")]
+
+
+def test_a_reference_to_a_record_beside_a_folder_without_a_key_is_an_error(
+    tmp_path,
+):
+    before = {
+        "manifests/refuges.py": NUMBERED,
+        "refuges/fern/refuge.yaml": "id: fern\ngate: marsh-north\n",
+        "refuges/marsh/refuge.yaml": "id: marsh\n",
+        "refuges/marsh-north/refuge.yaml": "id: marsh-north\n",
+    }
+    after = without(before, "refuges/marsh-north/") | {"refuges/marsh/refuge.yaml": "name: Marsh\n"}
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("DANGLING_REF", "refuges/fern/refuge.yaml"),
+        ("MISSING_IDENTITY_FIELD", "refuges/marsh/refuge.yaml"),
+    ]
+
+
+def test_nothing_is_said_about_a_sign_that_waits_when_another_refuge_has_the_id_of_its_own(
+    tmp_path,
+):
+    """The track around the refuge moved out of its own refuge, and waits
+    with all that lies in it."""
+    loop = {
+        "track.yaml": "number: 1\n",
+        "north/refuge.yaml": "id: north\nname: North\n",
+        "north/signs/gate.yaml": "number: 7\n",
+    }
+    before, after = (
+        {
+            "manifests/refuges.py": NUMBERED,
+            "refuges/marsh/refuge.yaml": "id: marsh\n",
+            "refuges/reed/refuge.yaml": "id: reed\ngate: north/7\n",
+            "refuges/otter/refuge.yaml": f"id: {otter}\nname: Otter\nopened: 1987\n",
+            **{
+                f"{folder}/{name}": text
+                for name, text in loop.items()
+            },
+        }
+        for folder, otter in (("refuges/marsh/tracks/loop", "otter"), ("tracks/loop", "north"))
+    )
+
+    assert codes(planned(tmp_path, before, after)) == [("NEEDS_PARENT", "tracks/loop")]
+
+
+def test_a_track_that_stays_when_its_refuge_with_a_refused_key_moves_is_told(
+    tmp_path,
+):
+    """Another refuge takes the folder, so the reference is wrong under the
+    old rules too."""
+    before = {
+        "manifests/refuges.py": NUMBERED,
+        "refuges/fern/refuge.yaml": "id: fern\ncode: r-2\ngate: marsh/1\n",
+        "refuges/marsh/refuge.yaml": "id: marsh\ncode: r-1\n",
+        MARSH_LOOP: "number: 1\n",
+    }
+    after = before | {
+        "manifests/refuges.py": OF_A_CODE,
+        "refuges/north/refuge.yaml": before["refuges/marsh/refuge.yaml"],
+        "refuges/marsh/refuge.yaml": "id: reed\ncode: r-3\n",
+    }
+
+    assert ("DANGLING_REF", "refuges/fern/refuge.yaml") in codes(planned(tmp_path, before, after))
+
+
+def test_nothing_is_said_about_a_track_in_a_refuge_with_a_refused_key_that_moves_up(
+    tmp_path,
+):
+    """The marker goes to the folder around, and the track stays where it
+    is."""
+    before = {
+        "manifests/refuges.py": NUMBERED,
+        "fern/refuge.yaml": "id: fern\ncode: r-2\ngate: marsh/1\n",
+        "refuges/marsh/refuge.yaml": "id: marsh\ncode: r-1\n",
+        MARSH_LOOP: "number: 1\n",
+    }
+    after = without(before, "refuges/marsh/refuge.yaml") | {
+        "manifests/refuges.py": OF_A_CODE,
+        "refuges/refuge.yaml": before["refuges/marsh/refuge.yaml"],
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [("REIDENTIFICATION_UNSUPPORTED", "fern")]
 
 
 # --- records under another parent ---------------------------------------------
