@@ -577,6 +577,14 @@ def test_a_reference_by_the_own_part_of_a_key_names_the_whole_one(
     assert listed(found.errors) == [f"DANGLING_REF {path}: {field}: no record has the key or the path {text}{hint}"]
 
 
+def test_references_by_the_own_part_in_one_record_are_one_error(tmp_path):
+    files = SIGNED | {f"{MARSH}/tracks/reed.yaml": "number: 9\ncrosses: [1, 2]\n"}
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.count) == ("DANGLING_REF", 2)
+    assert error.detail.endswith("no record has the key or the path 1; write refuge-marsh/1, the whole key")
+
+
 @pytest.mark.parametrize("on_missing", ["fail", "defer"])
 @pytest.mark.parametrize("text", ["refuge-marsh/", "refuge-marsh/2/", "/2", f"{MARSH}/"])
 def test_a_reference_with_a_slash_at_an_end_is_told(

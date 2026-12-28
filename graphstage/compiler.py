@@ -458,8 +458,10 @@ class _Together:
                     "BROKEN_PATH",
                     source.path_of(reference.file),
                     reference.place,
-                    f"no record has the path {reference.path}, {GIVES_NOTHING}; {hint}",
+                    f"no record has the path {reference.path}, {GIVES_NOTHING}; {hint.text}",
                     key=source.facts.key,
+                    group=hint.group,
+                    lacks=reference.path,
                 )
             )
 
@@ -603,8 +605,9 @@ class _Together:
             self.waiting.setdefault((*edge, missing, *reason), []).append((source, statement))
         elif key is None:
             hint = self.hints.for_a_reference(source, statement)
-            message = f"{NO_RECORD} {text}" + (f"; {hint}" if hint else "")
-            self._refuse("DANGLING_REF", source, statement, message, statement.rule, lacks=text)
+            message = f"{NO_RECORD} {text}" + (f"; {hint.text}" if hint else "")
+            group = hint and hint.group
+            self._refuse("DANGLING_REF", source, statement, message, statement.rule, lacks=text, group=group)
         else:
             labels = ", ".join(sorted(named[0].facts.labels))
             message = f"{text} is no {gate.text}; its labels are {labels}"

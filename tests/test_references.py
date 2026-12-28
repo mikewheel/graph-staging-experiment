@@ -332,6 +332,41 @@ def test_a_reference_that_leads_nowhere_says_what_to_write(
     )
 
 
+@pytest.mark.parametrize(
+    ("written", "message"),
+    [
+        ("staff/{name}.yaml", "write people/staff/ana.yaml, the whole path from the root of the repository"),
+        ("poeple/staff/{name}.yaml", "people/staff/ana.yaml is close"),
+        ("agencies/{name}.yaml", "that file is no record, because no manifest takes it"),
+    ],
+    ids=["paths from another folder", "a misspelled folder", "a folder that no manifest takes"],
+)
+def test_references_with_one_cause_are_one_error(tmp_path, written, message):
+    names = ("ana", "ben", "zoe")
+    others = {
+        f"{folder}/{name}.yaml": f"id: {folder.rpartition('/')[2]}-{name}\n"
+        for folder in ("people/staff", "agencies")
+        for name in names
+    }
+    near = [
+        written.format(name=name)
+        for name in names
+    ]
+    files = without(with_note(f"near: [{', '.join(near)}]"), ANA) | others
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.count) == ("DANGLING_REF", 3)
+    assert error.detail == f"near[0]: no record has the key or the path {near[0]}; {message}"
+
+
+def test_paths_without_a_rule_from_one_folder_are_one_warning(tmp_path):
+    fields = "guide: ../../people/ana.yaml\nwarden: ../../regions/harbor.yaml"
+    [warning] = compiled(tmp_path, with_note(fields)).warnings
+
+    assert (warning.code, warning.count) == ("BROKEN_PATH", 2)
+    assert warning.places == ((NOTE, "guide"), (NOTE, "warden"))
+
+
 def test_a_short_name_that_a_target_excludes_is_not_proposed(tmp_path):
     [error] = compiled(tmp_path, with_note("region: ana\nnear: harbor")).errors[1:]
 

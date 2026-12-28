@@ -470,6 +470,17 @@ def test_a_move_that_breaks_no_path_has_no_warning(tmp_path, change):
     assert not plan.warnings and not plan.errors
 
 
+def test_a_plan_with_an_error_names_no_other_record_for_one_that_moved(
+    tmp_path,
+):
+    """Where the record is now is said once both commits compile."""
+    close = {"agencies/tamberley.yaml": "id: agency-other\ncode: a-3\n", "agencies/lands.yaml": RESERVES[TAMBERLY]}
+    after = without(BY_PATH, TAMBERLY) | close | {"agencies/marsh.yaml": "code: a-4\n"}
+    plan = planned(tmp_path, BY_PATH, after)
+
+    assert ([error.code for error in plan.errors], plan.warnings) == (["MISSING_IDENTITY_FIELD"], ())
+
+
 def test_where_a_record_moved_says_more_than_a_path_that_is_close(tmp_path):
     """The commit alone has a warning at this place too, about the file with
     the close name."""

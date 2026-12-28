@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import date, time
+from os.path import commonprefix
 
 LONGEST = 80  # characters of a value in a message
 MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
@@ -99,6 +100,14 @@ def failure(exc: BaseException) -> str:
         text = ""
 
     return stable(f"{name}: {text}") if text else name
+
+
+def renamed(was: str, now: str) -> str:
+    """The starts of two keys or paths, up to the end that they share. They are
+    the same for all that got another prefix, as in a folder that moved."""
+    shared = len(commonprefix((was[::-1], now[::-1])))
+
+    return f"{was[:len(was) - shared]} {now[:len(now) - shared]}"
 
 
 def is_unicode(text: str) -> bool:

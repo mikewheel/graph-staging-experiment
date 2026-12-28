@@ -12,15 +12,24 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable
 from functools import cached_property
+from typing import NamedTuple
 
 from .gitio import DATA_SUFFIXES, TreeView, is_data_name, join, suffix_of
 from .references import PathReference, Statement
 from .rules import Gate, Rules
 from .sources import Records, Source, is_ignored
-from .text import near
+from .text import near, renamed
 
 _WHOLE_PATH = "the whole path from the root of the repository"
 _MOST_SEARCHES = 20  # for a close key, and for a close path; each goes through all keys or a whole folder
+
+
+class Hint(NamedTuple):
+    """The end of a message. References with one `group` are one mistake, such
+    as all paths that lack the same folder."""
+
+    text: str
+    group: str
 
 
 class Hints:
@@ -45,7 +54,7 @@ class Hints:
         self,
         source: Source,
         reference: PathReference,
-    ) -> str | None:
+    ) -> Hint | None:
         """For the path in a field without a rule. It gets a hint when it leads
         to the file of another record from the folder of its own, or is one
         slip away from it. Any other path can be that of a file outside the
@@ -53,25 +62,28 @@ class Hints:
         meant = self._meant(source, reference.path, ["", source.main.rpartition("/")[0]])
 
         if meant is not None:
-            return f"write {meant}, {_WHOLE_PATH}"
+            return Hint(f"write {meant}, {_WHOLE_PATH}", renamed(reference.path, meant))
 
         close = self._close_path(reference.path)
         other = close and self.records.with_file(close)
 
-        return f"{close} is close" if other and other is not source else None
+        if not other or other is source:
+            return None
+
+        return Hint(f"{close} is close", renamed(reference.path, close))
 
     def for_a_reference(
         self,
         source: Source,
         statement: Statement,
-    ) -> str | None:
+    ) -> Hint | None:
         """For what a rule reads: a key, or a path from the root of the
         repository."""
         text, gate = statement.other, statement.gate
         whole_key = self._whole_key(source, statement)
 
         if whole_key is not None:
-            return f"write {whole_key}, the whole key"
+            return Hint(f"write {whole_key}, the whole key", renamed(text, whole_key))
 
         folders = _folders_around(source.main)
         is_a_path = text.strip("/") != "" and ("/" in text or is_data_name(text))
@@ -82,7 +94,7 @@ class Hints:
         if meant is None and kind is not None:
             why = "GraphRules.ignore_paths leaves it out" if is_ignored(self.rules, end) else "no manifest takes it"
 
-            return f"that {kind} is no record, because {why}"
+            return Hint(f"that {kind} is no record, because {why}", f"{posixpath.dirname(end)} {why}")
 
         ending = self._by_end.get(end)
         other = ending and self.records.at(ending)
@@ -91,7 +103,7 @@ class Hints:
             ending = None
 
         if is_a_path and (meant or ending):
-            return f"write {meant or ending}, {_WHOLE_PATH}"
+            return Hint(f"write {meant or ending}, {_WHOLE_PATH}", renamed(text, meant or ending))
 
         spelled = [end, posixpath.normpath(join("".join(folders[:1]), text))] if is_a_path else []
         close = (
@@ -100,7 +112,7 @@ class Hints:
             or ending
         )
 
-        return f"{close} is close" if close else None
+        return Hint(f"{close} is close", renamed(text, close)) if close else None
 
     # --- a part of a key or of a path -----------------------------------------
 

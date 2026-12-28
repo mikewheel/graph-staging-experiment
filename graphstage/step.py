@@ -12,7 +12,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import cached_property
 from itertools import chain, product
-from os.path import commonprefix
 from typing import TYPE_CHECKING
 
 from .mistakes import Mistake, entries
@@ -32,7 +31,7 @@ from .ops import (
 from .plan import Plan, Side
 from .references import PathReference, Statement
 from .sources import Source
-from .text import GIVES_NOTHING, NO_RECORD, printable
+from .text import GIVES_NOTHING, NO_RECORD, printable, renamed
 from .values import Value, type_name
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -44,7 +43,8 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
     nothing when `old` is None. When a side has an error, or a check of the
     step finds one, the plan lists the errors and has no ops."""
     errors = _of_side(new.errors, "to")
-    warnings = _of_side(new.warnings, "to")
+    slips = new.slips
+    found: list[Mistake] = []
     ops = ()
 
     if old is not None:
@@ -56,34 +56,33 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
             )
 
         errors = _of_side(old.errors, "from") + errors
+        slips = [
+            slip
+            for slip in slips
+            if old.records.with_file(slip.lacks) is None  # `broken_paths` tells the others, once both sides compile.
+        ]
 
     if not errors:
         ops = diff(old.graph if old else Snapshot(), new.graph)
-        warnings += entries(CompileWarning, _mixed_types(new, ops))
+        found += _mixed_types(new, ops)
 
         if old is not None:
             step = Step(old, new)
             errors = entries(CompileError, step.refused_keys())
-            changed = [] if errors else [*step.changed_keys(), *step.changed_parents()]  # A refused plan changes none.
-            broken = [*step.broken_paths()]
-            told = {
-                (mistake.path, mistake.place)
-                for mistake in broken
-            }
-            slips = [
-                slip
-                for slip in new.slips
-                if (slip.path, slip.place) not in told
-            ]
-            warnings = (
-                *(
-                    warning
-                    for warning in warnings
-                    if warning.code != "BROKEN_PATH"
-                ),
-                *_of_side(entries(CompileWarning, slips), "to"),
-                *entries(CompileWarning, [*broken, *changed]),
-            )
+            found += step.broken_paths()
+
+            if not errors:  # A refused plan changes none.
+                found += [*step.changed_keys(), *step.changed_parents()]
+
+    others = [
+        warning
+        for warning in new.warnings
+        if warning.code != "BROKEN_PATH"
+    ]
+    warnings = (
+        *_of_side((*others, *entries(CompileWarning, slips)), "to"),
+        *entries(CompileWarning, found),
+    )
 
     return Plan(
         source=old and _side(old),
@@ -407,7 +406,7 @@ class Step:
         own, other = _own_part(self.old, was), _own_part(self.new, now)
 
         if None in (own, other) or own == other:
-            return _renamed(was.facts.key, now.facts.key)
+            return renamed(was.facts.key, now.facts.key)
 
         return f"{was.facts.key.removesuffix(own)} {now.facts.key.removesuffix(other)}"
 
@@ -604,11 +603,11 @@ class Step:
         if by_key and text != was.path:
             key = now.facts.key
 
-            return key and f"the record that had it has the key {key} now", key and _renamed(text, key)
+            return key and f"the record that had it has the key {key} now", key and renamed(text, key)
 
         path = now.path if text == was.path != was.main else now.main  # The path of a file leads to a file.
 
-        return f"the record that had it is at {path}", _renamed(text, path)
+        return f"the record that had it is at {path}", renamed(text, path)
 
 
 def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
@@ -727,15 +726,6 @@ def _own_part(compiled: Compiled, source: Source) -> str | None:
     start = around and f"{around.facts.key}/"
 
     return key.removeprefix(start) if start and key and key.startswith(start) else None
-
-
-def _renamed(was: Key, now: Key) -> str:
-    """The starts of two keys, up to the end that they share. They are the
-    same for all records that moved with one folder and have their paths as
-    their keys, or whose keys got another prefix."""
-    shared = len(commonprefix((was[::-1], now[::-1])))
-
-    return f"{was[:len(was) - shared]} {now[:len(now) - shared]}"
 
 
 # --- the names and the types of a graph ---------------------------------------
