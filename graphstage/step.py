@@ -8,7 +8,7 @@ moved by the files that it reads.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Container, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from itertools import chain
 from os.path import commonprefix
@@ -54,12 +54,11 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
 
         if old is not None:
             step = Step(old, new)
-            blocked = [*step.blocked_deletes()]
-            errors = entries(CompileError, [*step.refused_keys(), *blocked])
-            broken = [*step.broken_paths(_places_of(blocked))]
+            errors = entries(CompileError, step.refused_keys())
+            broken = [*step.broken_paths()]
             told = {  # Where the record is now says more than a path that is close.
-                tuple(map(printable, place))
-                for place in _places_of(broken)
+                (printable(mistake.path), printable(mistake.place))
+                for mistake in broken
             }
             warnings = tuple(
                 warning
@@ -93,13 +92,6 @@ def _of_side(
         replace(entry, side=side)
         for entry in found
     )
-
-
-def _places_of(mistakes: Iterable[Mistake]) -> set[tuple[str, str]]:
-    return {
-        (mistake.path, mistake.place)
-        for mistake in mistakes
-    }
 
 
 # --- the sources of the two sides ---------------------------------------------
@@ -285,21 +277,16 @@ class Step:
 
     # --- paths that led to a record -------------------------------------------
 
-    def broken_paths(
-        self,
-        said: Container[tuple[str, str]],
-    ) -> Iterator[Mistake]:
+    def broken_paths(self) -> Iterator[Mistake]:
         """The path references to a file that was one of a record and is one of
-        none now, apart from those at the places in `said`, which have an error.
-        A record can keep the path of a file that it had itself."""
+        none now. A record can keep the path of a file that it had itself."""
         files = by_file(self.old.sources.values())
 
         for source in self.new.sources.values():
             for reference in source.facts.paths:
                 was = files.get(reference.path)
-                path = source.path_of(reference.file)
 
-                if was is None or reference.path in self.new_files or (path, reference.place) in said:
+                if was is None or reference.path in self.new_files:
                     continue
 
                 now = self.new_keys.get(was.facts.key) or self.now.get(was.path)
@@ -311,97 +298,12 @@ class Step:
 
                 yield Mistake(
                     "BROKEN_PATH",
-                    path,
+                    source.path_of(reference.file),
                     reference.place,
                     f"no record has the path {reference.path} any more, so this field gives no relationship; {became}",
                     key=source.facts.key,
                     group=now and _renamed(reference.path, now.main),
                 )
-
-    # --- records that others still refer to -----------------------------------
-
-    def blocked_deletes(self) -> Iterator[Mistake]:
-        """The references to a node that goes under `on_delete="block"`, by
-        its key or by the path of its file, from the sources that had a
-        relationship with it. The entry of a node stands at the first of them
-        and has the key of the node. A path at which a record still lies leads
-        to the node of that one."""
-        refused = {
-            was.facts.key
-            for was, _ in self.refused
-        }
-        going = {
-            key: source
-            for key, source in self.old_keys.items()
-            if key not in self.new_keys and key not in refused and source.facts.on_delete == "block"
-        }
-
-        if not going:
-            return
-
-        related = self._related(going)
-
-        for key, by, path, place in self._references(going):
-            if by in related[key]:
-                yield Mistake(
-                    "BLOCKED_DELETE",
-                    path,
-                    place,
-                    f"still refers to {key}. The node goes, because {self._why_it_goes(going[key])}, and its "
-                    'manifest says on_delete = "block" in the commit that the plan starts from. Change the '
-                    'reference in the same commit, or set on_delete = "cascade" in one that is loaded before it',
-                    key=key,
-                    group=key,
-                )
-
-    def _related(self, going: Mapping[Key, Source]) -> dict[Key, set[Key]]:
-        """For each node that goes, the keys of the sources that had a
-        relationship with it, those of before and those of now."""
-        related: dict[Key, set[Key]] = {
-            key: set()
-            for key in going
-        }
-
-        for src, _, dst in self.old.graph.edges:
-            for gone, other in ((src, dst), (dst, src)):
-                if gone in related and other != gone:
-                    now = self.now.get(self.old_keys[other].path)
-                    related[gone].update({other} if now is None else {other, now.facts.key})
-
-        return related
-
-    def _references(
-        self,
-        going: Mapping[Key, Source],
-    ) -> Iterator[tuple[Key, Key, str, str]]:
-        """The references of the to side to nodes that go: the key of the
-        node, the key of the source that refers to it, and the place."""
-        for edge in self.new.pending:
-            gone, by = (edge.src, edge.dst) if edge.missing == "src" else (edge.dst, edge.src)
-
-            if gone in going:
-                for path, place in edge.places:
-                    yield gone, by, path, place
-
-        files = by_file(going.values())
-
-        for source in self.new.sources.values():
-            for reference in source.facts.paths:
-                if reference.path in files and reference.path not in self.new_files:
-                    path = source.path_of(reference.file)
-
-                    yield files[reference.path].facts.key, source.facts.key, path, reference.place
-
-    def _why_it_goes(self, source: Source) -> str:
-        now = self.now.get(source.path) or self.new.sources.get(source.path)
-
-        if now is None:
-            return f"{source.path} is no record any more"
-
-        moved = "" if now.path == source.path else f"moved to {now.path} and "
-
-        return f"{source.path} {moved}has the key {now.facts.key} now"
-
 
 def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     return {

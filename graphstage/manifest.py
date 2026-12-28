@@ -727,10 +727,6 @@ class NodeManifest:
         ``True`` makes a record that lies in no other record an error. A
         method ``(self, ctx)`` answers for each record.
 
-    `on_delete`
-        ``"block"``, the default, refuses a commit that deletes a record while
-        another record still refers to it. ``"cascade"`` allows it.
-
     `flatten`
         Fields that hold a mapping whose values become properties:
         ``flatten = ("address",)`` gives `address_street` and `address_village`.
@@ -760,7 +756,6 @@ class NodeManifest:
     edges: ClassVar[Sequence[EdgeRule]] = ()
     parent_edges: ClassVar[Sequence[ParentEdge]] = ()
     parent_required: ClassVar[bool | Callable[..., bool]] = False
-    on_delete: ClassVar[str] = "block"
     flatten: ClassVar[Sequence[str] | Mapping[str, str]] = ()
     ignore_fields: ClassVar[Sequence[str]] = ()
 

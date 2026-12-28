@@ -85,7 +85,6 @@ class Loaded:
     edges: tuple[EdgeRule, ...]
     parent_edges: tuple[ParentEdge, ...]
     parent_required: bool | Callable[[object], object]  # a method takes the context
-    on_delete: str
     flatten: Mapping[str, str]  # from a field to the prefix of its properties
     ignore_fields: tuple[str, ...]
     projects: bool  # it defines `project`
@@ -418,7 +417,6 @@ _ATTRIBUTES = (
     "edges",
     "parent_edges",
     "parent_required",
-    "on_delete",
     "flatten",
     "ignore_fields",
 )
@@ -738,7 +736,6 @@ def _loaded(
         edges=read("edges", _list_of(EdgeRule)) or (),
         parent_edges=read("parent_edges", _list_of(ParentEdge)) or (),
         parent_required=read("parent_required", _yes_no_or_method),
-        on_delete=read("on_delete", _one_of("block", "cascade")),
         flatten=read("flatten", _prefixes),
         ignore_fields=read("ignore_fields", _names),
         projects=getattr(project, "__func__", None) is not NodeManifest.project,
