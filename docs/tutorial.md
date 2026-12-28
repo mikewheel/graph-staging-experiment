@@ -23,31 +23,31 @@ alias gse="python -m graphstage"
 
 ```
 $ git log --oneline --reverse main
-68cd52a A0: the rules for people and teams
-b266d81 A1: add alice and the analytics team
-39eaf21 A2: add bob, whose team has no file yet
-f10fdf1 A3: add the team of bob
-257482a A4: change the name of alice
-ea99c6d B1: rename bob.yaml to robert.yaml
-cd39f69 B2: change the id of alice to alicia
-2ff2464 C1: add carol, whose mentor is the path of alice.yaml
-e94e963 C2: add dave, whose buddy is a path without a file
-d852d45 C3: add the buddy of dave
-e57e1d1 C4: change the mentor of carol
-553b1f8 D1: add frank and heidi, and a label for employees
-053fc25 D2: remove the employee number of frank
-7e18bcb E1: delete the analytics team
-1d7626b E2: alice joins the team of bob
-d76ec17 F1: add the project atlas, which is a folder
-02fd1f5 F2: list the members of atlas
-8f80747 F3: add two milestones in the folder of atlas
-b6e04e2 F4: name the relationship between a project and a milestone
-a3827ae F5: add links that name their own type
-92e03a2 F6: move the folder of atlas
-f82fdbe F7: add the project borealis, with a slip in the name of its file
-4f97412 F8: correct the name of the file
-e93aab4 G1: add a label for people who come from an agency
-1dde8ce G2: take the name of a milestone as its key
+17d7ff2 A0: the rules for people and teams
+698fe2b A1: add alice and the analytics team
+305bb99 A2: add bob, whose team has no file yet
+9c1bf02 A3: add the team of bob
+0f7da0c A4: change the name of alice
+1f4fbb3 B1: rename bob.yaml to robert.yaml
+47eb6a2 B2: change the id of alice to alicia
+d5fc7a2 C1: add carol, whose mentor is the path of alice.yaml
+8d2f768 C2: add dave, whose buddy is a path without a file
+2c9edb7 C3: add the buddy of dave
+2090c04 C4: change the mentor of carol
+c556f05 D1: add frank and heidi, and a label for employees
+27bc10a D2: remove the employee number of frank
+643ea79 E1: delete the analytics team
+31c7dda E2: alice joins the team of bob
+8bf7629 F1: add the project atlas, which is a folder
+80d6760 F2: list the members of atlas
+9b8a1e3 F3: add two milestones in the folder of atlas
+127eef0 F4: name the relationship between a project and a milestone
+bcb715f F5: add links that name their own type
+1b33f97 F6: move the folder of atlas
+5be3af5 F7: add the project borealis, with a slip in the name of its file
+24cd9de F8: correct the name of the file
+d40eddd G1: add a label for people who come from an agency
+eaeea90 G2: take the name of a milestone as its key
 ```
 
 Data files lie under `people/`, `teams/` and `projects/`, and the rules under `manifests/`. The first commit has the rules for people and teams, and no data.
@@ -57,11 +57,11 @@ Data files lie under `people/`, `teams/` and `projects/`, and the rules under `m
 A1 adds a person and a team:
 
 ```
-$ git show b266d81:people/alice.yaml
+$ git show 698fe2b:people/alice.yaml
 id: alice
 name: Alice Nguyen
 team: analytics
-$ git show b266d81:teams/analytics.yaml
+$ git show 698fe2b:teams/analytics.yaml
 id: analytics
 name: Analytics
 ```
@@ -69,7 +69,7 @@ name: Analytics
 The rules for people are one class:
 
 ```
-$ git show b266d81:manifests/people.py
+$ git show 698fe2b:manifests/people.py
 from graphstage import EdgeRule, FieldIdentity, NodeManifest
 
 
@@ -85,8 +85,8 @@ class People(NodeManifest):
 The plan from the commit before:
 
 ```
-$ gse plan 68cd52a b266d81
-Plan: 68cd52a -> b266d81
+$ gse plan 17d7ff2 698fe2b
+Plan: 17d7ff2 -> 698fe2b
 Phase 1 — create nodes:
   + (alice :Person) props: id, name, team
   + (analytics :Team) props: id, name
@@ -118,8 +118,8 @@ wrote plan.json
 The next commit adds bob, whose file says `team: mna`. No file has that key yet.
 
 ```
-$ gse plan b266d81 39eaf21
-Plan: b266d81 -> 39eaf21
+$ gse plan 698fe2b 305bb99
+Plan: 698fe2b -> 305bb99
 Phase 1 — create nodes:
   + (bob :Person) props: id, name, team
 Pending references (each waits for a record):
@@ -132,8 +132,8 @@ wrote plan.json
 The rule for `team` says `on_missing="defer"`, so the relationship waits, and every plan lists it until the team is there. Without that argument the plan would hold an error. The next commit adds the team and leaves the file of bob alone:
 
 ```
-$ gse plan 39eaf21 f10fdf1
-Plan: 39eaf21 -> f10fdf1
+$ gse plan 305bb99 9c1bf02
+Plan: 305bb99 -> 9c1bf02
 Phase 1 — create nodes:
   + (mna :Team) props: id, name
 Phase 3 — create edges / set edge props:
@@ -148,8 +148,8 @@ wrote plan.json
 B1 renames `people/bob.yaml` to `people/robert.yaml`. The key is a field of the file, so the node stays the same:
 
 ```
-$ gse plan 257482a ea99c6d
-Plan: 257482a -> ea99c6d
+$ gse plan 0f7da0c 1f4fbb3
+Plan: 0f7da0c -> 1f4fbb3
   (no state changes)
 Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
@@ -159,8 +159,8 @@ wrote plan.json
 B2 changes the `id` of alice to `alicia`, which makes another node:
 
 ```
-$ gse plan ea99c6d cd39f69
-Plan: ea99c6d -> cd39f69
+$ gse plan 1f4fbb3 47eb6a2
+Plan: 1f4fbb3 -> 47eb6a2
 Phase 1 — create nodes:
   + (alicia :Person) props: id, name, team
 Phase 3 — create edges / set edge props:
@@ -183,14 +183,14 @@ The warning is there because anything that other programs added to the node `ali
 F1 adds a project, which has its data in two files:
 
 ```
-$ git show d76ec17:projects/atlas/project.yaml
+$ git show 8bf7629:projects/atlas/project.yaml
 id: atlas
 name: Atlas
 starts: 2026-03-02
-$ git show d76ec17:projects/atlas/budget.yaml
+$ git show 8bf7629:projects/atlas/budget.yaml
 budget_eur: 120000
 approved: 2026-02-10
-$ git show d76ec17:manifests/projects.py
+$ git show 8bf7629:manifests/projects.py
 from graphstage import FieldIdentity, Folder, NodeManifest, Part
 
 
@@ -203,8 +203,8 @@ class Projects(NodeManifest):
 A folder with a `project.yaml` is a project, and the fields of its `budget.yaml` join it:
 
 ```
-$ gse plan 1d7626b d76ec17
-Plan: 1d7626b -> d76ec17
+$ gse plan 31c7dda 8bf7629
+Plan: 31c7dda -> 8bf7629
 Phase 1 — create nodes:
   + (atlas :Project) props: approved, budget_eur, id, name, starts
 New names:
@@ -224,7 +224,7 @@ wrote plan.json
 F2 lists the members of the project, each with a role and a date:
 
 ```
-$ git show 02fd1f5:projects/atlas/project.yaml
+$ git show 80d6760:projects/atlas/project.yaml
 id: atlas
 name: Atlas
 starts: 2026-03-02
@@ -235,7 +235,7 @@ members:
   - person: carol
     role: engineer
     since: 2026-04-13
-$ git show 02fd1f5:manifests/projects.py
+$ git show 80d6760:manifests/projects.py
 from graphstage import EdgeRule, FieldIdentity, Folder, NodeManifest, Part
 
 
@@ -257,8 +257,8 @@ class Projects(NodeManifest):
 `key_from` names the field of an entry that holds the key of the person. `props_from` names the fields that become properties of the relationship:
 
 ```
-$ gse plan d76ec17 02fd1f5
-Plan: d76ec17 -> 02fd1f5
+$ gse plan 8bf7629 80d6760
+Plan: 8bf7629 -> 80d6760
 Phase 3 — create edges / set edge props:
   + (atlas)-[HAS_MEMBER]->(bob) props: role, since
   + (atlas)-[HAS_MEMBER]->(carol) props: role, since
@@ -276,7 +276,7 @@ wrote plan.json
 F3 adds two milestones in the folder of the project:
 
 ```
-$ git show 8f80747:projects/atlas/milestones/beta.yaml
+$ git show 9b8a1e3:projects/atlas/milestones/beta.yaml
 id: atlas-beta
 name: Public beta
 due: 2026-06-30
@@ -285,8 +285,8 @@ due: 2026-06-30
 A record that lies in the folder of another one gets a relationship with it. As no rule names it, its type is `PARENT_OF`:
 
 ```
-$ gse plan 02fd1f5 8f80747
-Plan: 02fd1f5 -> 8f80747
+$ gse plan 80d6760 9b8a1e3
+Plan: 80d6760 -> 9b8a1e3
 Phase 1 — create nodes:
   + (atlas-beta :Milestone) props: due, id, name
   + (atlas-launch :Milestone) props: due, id, name
@@ -305,7 +305,7 @@ wrote plan.json
 F4 names it with a `ParentEdge` in the rules for milestones. No data file changes:
 
 ```
-$ git show b6e04e2:manifests/milestones.py
+$ git show 127eef0:manifests/milestones.py
 from graphstage import FieldIdentity, NodeManifest, ParentEdge
 
 
@@ -316,8 +316,8 @@ class Milestones(NodeManifest):
 
     def matches(self, ctx):
         return "/milestones/" in ctx.path
-$ gse plan 8f80747 b6e04e2
-Plan: 8f80747 -> b6e04e2
+$ gse plan 9b8a1e3 127eef0
+Plan: 9b8a1e3 -> 127eef0
 Phase 3 — create edges / set edge props:
   + (atlas)-[HAS_MILESTONE]->(atlas-beta)
   + (atlas)-[HAS_MILESTONE]->(atlas-launch)
@@ -334,8 +334,8 @@ wrote plan.json
 `gse show <key> <from>..<to>` prints what changed in one record, with the file and the rule behind each change:
 
 ```
-$ gse show atlas 8f80747..b6e04e2
-atlas, 8f80747 -> b6e04e2
+$ gse show atlas 9b8a1e3..127eef0
+atlas, 9b8a1e3 -> 127eef0
   path: projects/atlas
   changed: the rules
   relationships:
@@ -350,8 +350,8 @@ atlas, 8f80747 -> b6e04e2
 F6 moves the project to `projects/2026/atlas`, with its milestones. All keys are fields, so nothing changes in the graph:
 
 ```
-$ gse plan a3827ae 92e03a2
-Plan: a3827ae -> 92e03a2
+$ gse plan bcb715f 1b33f97
+Plan: bcb715f -> 1b33f97
   (no state changes)
 Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
@@ -361,8 +361,8 @@ wrote plan.json
 F7 adds a second project and misspells the name of its file:
 
 ```
-$ gse plan 92e03a2 f82fdbe
-Plan: 92e03a2 -> f82fdbe
+$ gse plan 1b33f97 5be3af5
+Plan: 1b33f97 -> 5be3af5
   (no state changes)
 Warnings:
   ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
@@ -374,7 +374,7 @@ wrote plan.json
 The file is not in the graph, and every plan says so until its name is corrected or `ignore_paths` in the rules covers it. `gse show <path>` gives the reason for one file or folder:
 
 ```
-$ gse show projects/2026/borealis f82fdbe
+$ gse show projects/2026/borealis 5be3af5
 error: projects/2026/borealis is not in the graph
   ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
 $ echo $?
@@ -383,16 +383,15 @@ $ echo $?
 
 ## 9. A refused delete
 
-The branch `e1-block` sets `on_delete = "block"` for teams, and its last commit deletes a team that alicia still refers to:
+On the branch `e1-fail`, the rule for `team` has no `on_missing="defer"`, so the team of a person has to be there. Its last commit deletes a team that alicia still refers to:
 
 ```
-$ gse plan 3fe8208 67deb47
-Plan: 3fe8208 -> 67deb47
-Pending references (each waits for a record):
-  ? (alicia)-[MEMBER_OF]->(analytics)  [no source has the key analytics]
+$ gse plan fdcdc8d 94cf918
+Plan: fdcdc8d -> 94cf918
 Errors (plan is UNAPPLIABLE):
-  x BLOCKED_DELETE people/alice.yaml: team: still refers to analytics. The node goes, because teams/analytics.yaml is no record any more, and its manifest says on_delete = "block" in the commit that the plan starts from. Change the reference in the same commit, or set on_delete = "cascade" in one that is loaded before it
-Summary: 0 op(s), 1 pending, 0 new name(s), 0 warning(s), 1 error(s)
+  x DANGLING_REF people/alice.yaml: team: no source has the key analytics
+      rule: manifests/people.py: People.edges[0] (team MEMBER_OF)
+Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 1 error(s)
 
 wrote plan.json
 plan.json holds errors, so it cannot be applied; correct them, commit and plan again
@@ -400,16 +399,16 @@ $ echo $?
 2
 ```
 
-A plan with an error holds no changes and cannot be applied. On `main` the teams have `on_delete = "cascade"`, so E1 deletes the same team.
+A plan with an error holds no changes and cannot be applied. On `main` the rule has `on_missing="defer"`, so E1 deletes the same team and leaves the reference pending.
 
 ## 10. The database
 
 `gse load` brings the database to a commit. When the database holds a graph from an earlier try, run `gse clear` first. An empty one gets the whole graph:
 
 ```
-$ gse load f82fdbe
+$ gse load 5be3af5
 target: neo4j://neo4j:7687, the default database, user neo4j
-Plan: ∅ -> f82fdbe
+Plan: ∅ -> 5be3af5
   nodes: 11 created, 0 changed, 0 deleted
   relationships: 10 created, 0 changed, 0 deleted
 New names:
@@ -442,9 +441,9 @@ New names:
 Warnings:
   ! UNCLAIMED_FILE projects/2026/borealis: projct.yaml is not loaded, because no manifest takes it (close to project.yaml, the marker of Projects)
 Summary: 21 op(s), 0 pending, 26 new name(s), 1 warning(s), 0 error(s)
-loaded: the graph is at f82fdbe
+loaded: the graph is at 5be3af5
 $ gse check
-the graph equals f82fdbe: 11 node(s), 10 relationship(s)
+the graph equals 5be3af5: 11 node(s), 10 relationship(s)
 ```
 
 Dates can be compared in Cypher. In the Neo4j browser at http://localhost:7474, this returns Bob Okafor with the role lead:
@@ -467,9 +466,9 @@ SET atlas.name = "Atlas 2"
 
 ```
 $ gse check
-the graph differs from f82fdbe in 1 place(s):
+the graph differs from 5be3af5 in 1 place(s):
   (atlas) name: "Atlas 2" in the database, "Atlas" in the commit
-`gse plan --from-graph f82fdbe` and `gse apply plan.json` bring the graph back to f82fdbe
+`gse plan --from-graph 5be3af5` and `gse apply plan.json` bring the graph back to 5be3af5
 $ echo $?
 1
 ```
@@ -477,8 +476,8 @@ $ echo $?
 A plan from the graph puts the name back:
 
 ```
-$ gse plan --from-graph f82fdbe
-Plan: the graph as read -> f82fdbe
+$ gse plan --from-graph 5be3af5
+Plan: the graph as read -> 5be3af5
 Phase 2 — set props / flip labels:
   ~ (atlas) set: name
 Warnings:
@@ -488,27 +487,27 @@ Summary: 1 op(s), 0 pending, 0 new name(s), 1 warning(s), 0 error(s)
 wrote plan.json
 $ gse apply plan.json
 target: neo4j://neo4j:7687, the default database, user neo4j
-applied: the graph is at f82fdbe
+applied: the graph is at 5be3af5
 ```
 
 The next load starts from the commit that the database is at:
 
 ```
-$ gse load e93aab4
+$ gse load d40eddd
 target: neo4j://neo4j:7687, the default database, user neo4j
-Plan: f82fdbe -> e93aab4
+Plan: 5be3af5 -> d40eddd
   nodes: 1 created, 2 changed, 0 deleted
   relationships: 0 created, 0 changed, 0 deleted
 New names:
   label Contractor: 2 node(s)
 Summary: 3 op(s), 0 pending, 1 new name(s), 0 warning(s), 0 error(s)
-loaded: the graph is at e93aab4
+loaded: the graph is at d40eddd
 ```
 
 `gse show <key>` prints what became of one record, with the place that each property comes from:
 
 ```
-$ gse show atlas e93aab4
+$ gse show atlas d40eddd
 projects/2026/atlas
   key: atlas
   labels: Project

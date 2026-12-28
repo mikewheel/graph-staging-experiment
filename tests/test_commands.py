@@ -73,7 +73,6 @@ class Graph(GraphRules):
 class Refuges(NodeManifest):
     label = "Refuge"
     identity = FieldIdentity("id")
-    on_delete = "cascade"
     layout = Folder("refuge.yaml", Part("contact.yaml", optional=True), Ignored("history.yaml"))
     edges = [
         EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role",)),
@@ -976,7 +975,8 @@ def test_show_names_the_rules_when_they_alone_changed_a_record(shown):
         SECOND,
         "manifests/reserves.py",
         ('"MANAGED_BY"', '"RUN_BY"'),
-        ('    on_delete = "cascade"\n', '''\
+        ('    label = "Refuge"\n', '''\
+    label = "Refuge"
 
     def project(self, ctx, node):
         super().project(ctx, node)
@@ -1196,12 +1196,18 @@ def test_show_compares_a_record_beside_an_error_of_a_reference_or_of_another_rec
     )
 
 
-def test_show_prints_the_error_that_refuses_a_delete(shown):
-    before = edited(SECOND, "manifests/reserves.py", ('on_delete = "cascade"', 'on_delete = "block"'))
-    printed = shown("refuge-otterbank", before, without(before, "refuges/otterbank/"))
+def test_show_prints_what_becomes_of_a_reference_to_a_deleted_record(shown):
+    deferred = edited(SECOND, REFUGE, ("refuge-fernhollow, ", ""))
+    failing = edited(deferred, "manifests/reserves.py", (', on_missing="defer"', ""))
+    waits, refused = (
+        shown("refuge-quillbrook", files, without(files, "refuges/otterbank/"))
+        for files in (deferred, failing)
+    )
 
-    assert "\n  deleted: B has no refuges/otterbank\n" in printed
-    assert "\n  errors:\n    in B: x BLOCKED_DELETE refuges/quillbrook/refuge.yaml: near[1]: " in printed
+    assert "\n    - -[NEAR]-> refuge-otterbank  from refuge.yaml: near[0], by " in waits
+    assert "\n  waiting for a node:\n    + -[NEAR]-> refuge-otterbank: " in waits
+    assert "errors:" not in waits
+    assert "\n  errors:\n    in B: x DANGLING_REF refuges/quillbrook/refuge.yaml: near[0]: " in refused
 
 
 def test_a_side_of_the_range_that_is_left_out_is_head(gse, data):
@@ -1653,28 +1659,21 @@ def test_a_guard_has_an_exit_status_of_its_own(keep, data):
 
 
 @pytest.mark.neo4j
-def test_a_step_back_that_is_blocked_says_how_to_load_the_commit_all_the_same(
+def test_a_step_back_to_a_commit_with_a_reference_that_waits_is_loaded(
     gse,
     tmp_path,
     db,
 ):
     """The first commit refers to a refuge that the second one adds."""
-    files = FIRST | {"manifests/reserves.py": RULES.replace('    on_delete = "cascade"\n', "")}
     mini_repo(
         tmp_path / "data",
-        files | {"refuges/otterbank/refuge.yaml": "id: refuge-otterbank\n"},
-        parent_files=files,
+        FIRST | {"refuges/otterbank/refuge.yaml": "id: refuge-otterbank\n"},
+        parent_files=FIRST,
     )
     gse("load", "--repo", "data")
 
-    refused = gse("load", "HEAD~1", "--allow-rewind", "--repo", "data").error()
-
-    assert refused.startswith(
-        "HEAD~1 deletes nodes that it still refers to; change the references and commit, or load it as it is "
-        "with `gse plan --from-graph HEAD~1` and `gse apply plan.json`:\n  x BLOCKED_DELETE "
-    )
-    assert gse("plan", "--from-graph", "HEAD~1", "--repo", "data").status == 0
-    assert gse("apply", "plan.json").status == 0
+    assert gse("load", "HEAD~1", "--allow-rewind", "--repo", "data").status == 0
+    assert "2 reference(s) of the commit wait for a node\n" in gse("check", "--repo", "data").out
 
 
 @pytest.mark.neo4j

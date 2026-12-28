@@ -225,7 +225,7 @@ wrote plan.json
 | Exit status | 0. With 2, the plan lists errors, each with its file and place |
 | `New names` | Only names that you meant. A misspelled field shows here as a property of few nodes |
 | `Unused` | Absent. See [Unused rules](#unused-rules) |
-| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one. See [Unclaimed files](#unclaimed-files) for the most common one |
+| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one, or says that the record is gone. See [Unclaimed files](#unclaimed-files) for the most common one |
 | `pending` in the summary | 0, or the references that a later commit resolves |
 
 Correct the files, commit and plan again until this holds. One plan lists the mistakes of all records, once every module under `manifests/` loads.
@@ -303,7 +303,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 - A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same key and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
 
 Each example below stands for itself: its classes fit the files that it shows, and take the place of the class with the same name in `manifests/graph.py` or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
@@ -590,7 +590,7 @@ Then load it:
 |---|---|
 | A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
-| A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
+| A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
 | A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
 
@@ -644,13 +644,12 @@ No record has a field `regoin`. The field `region` of the data is then a propert
 
 ### Errors in a plan
 
-Each error names the file and the place, and most say what to write. Three need more than that:
+Each error names the file and the place, and most say what to write. Two need more than that:
 
 | Code | Do |
 |---|---|
 | `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key, add the record, or leave the reference out. When the key belongs to a record of another kind, `target` is wrong |
 | `UNREAD_FIELD` | An entry has a field that `props_from` does not name, or a `project` without `super().project(ctx, node)` passes over a field. Read it, or list it in `ignore_fields` |
-| `BLOCKED_DELETE` | A reference with `on_missing="defer"` still leads to a record that the commit deletes. Change the reference in the same commit, or first load a commit that sets `on_delete = "cascade"` in the manifest of that record |
 
 The reference lists [all codes](SPEC.md#11-error-and-warning-codes).
 

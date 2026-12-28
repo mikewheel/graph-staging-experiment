@@ -56,9 +56,10 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
             step = Step(old, new)
             errors = entries(CompileError, step.refused_keys())
             broken = [*step.broken_paths()]
-            told = {  # Where the record is now says more than a path that is close.
+            told = {  # Where the record is now says more than a path that is close. One that is gone has no group.
                 (printable(mistake.path), printable(mistake.place))
                 for mistake in broken
+                if mistake.group is not None
             }
             warnings = tuple(
                 warning
@@ -304,6 +305,7 @@ class Step:
                     key=source.facts.key,
                     group=now and _renamed(reference.path, now.main),
                 )
+
 
 def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     return {

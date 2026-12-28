@@ -22,7 +22,7 @@
 | Identity | Where a manifest takes the key from: a field with `FieldIdentity("id")`, or the path with `PathIdentity()` |
 | Reference | A value of a record that names another record, by its key or by the path of its file |
 | Target | Which nodes a reference can lead to |
-| Pending reference | A reference under `on_missing="defer"` to a record that does not exist yet. Every plan lists it until a commit adds the record |
+| Pending reference | A reference under `on_missing="defer"` to a record that the commit lacks. Every plan lists it until a commit adds the record |
 | Parent | The record of the nearest folder around a record |
 | Nesting | The relationship between a record and its parent: `PARENT_OF`, unless a `ParentEdge` names another type |
 | Unclaimed file | A data file that no manifest takes and that `ignore_paths` does not cover. It is not in the graph, and gives an `UNCLAIMED_FILE` warning |

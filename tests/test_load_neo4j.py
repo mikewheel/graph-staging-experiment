@@ -49,7 +49,6 @@ RESERVES = '''
 class Refuges(NodeManifest):
     label = "Refuge"
     identity = FieldIdentity("id")
-    on_delete = "cascade"
     edges = [
         EdgeRule("near", "NEAR", on_missing="defer"),
         EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role",)),
@@ -79,6 +78,9 @@ ONE = {
 TWO = ONE | {"refuges/otterbank.yaml": "id: refuge-otterbank\nname: Otterbank\nnear: refuge-quillbrook\n"}
 THREE = TWO | {"refuges/otterbank.yaml": "id: refuge-otterbank\nname: Otterbank Marsh\nnear: refuge-quillbrook\n"}
 OTHER_RULES = {"manifests/reserves.py": RESERVES.replace('label = "Agency"', 'labels = ("Agency", "Office")')}
+
+# The refuges have their paths as their keys.
+OTHER_KEYS = {"manifests/reserves.py": RESERVES.replace('    identity = FieldIdentity("id")\n    edges', "    edges")}
 
 
 def repository(tmp_path: Path, *commits: Files) -> tuple[Compiler, list[str]]:
@@ -276,9 +278,7 @@ def test_a_ref_that_names_no_commit_is_refused(db, tmp_path):
         (ONE | {"refuges/quillbrook.yaml": "id: ["}, "PARSE_ERROR"),
         (ONE | {"manifests/reserves.py": "class Refuges(NodeManifest):\n    pass\n"}, "MANIFEST_LOAD_ERROR"),
         (without(ONE, "agencies/"), "DANGLING_REF"),
-        (without(ONE, "agencies/") | {
-            "manifests/reserves.py": RESERVES.replace('props_from=("role",)', 'on_missing="defer", props_from=("role",)'),
-        }, "BLOCKED_DELETE"),
+        (ONE | OTHER_KEYS, "REIDENTIFICATION_UNSUPPORTED"),
     ],
     ids=["a file", "a manifest", "a reference", "a step"],
 )
@@ -425,20 +425,14 @@ def test_the_guard_against_a_rewind_speaks_before_the_errors_of_the_step_back(
     db,
     tmp_path,
 ):
-    """Fernhollow waited for Quillbrook in the first commit, and nobody can
-    correct that commit. A plan from the graph asks no such question."""
-    waiting = {
-        "manifests/reserves.py": RESERVES.replace('    on_delete = "cascade"\n', ""),
-        "refuges/fernhollow.yaml": ONE["refuges/fernhollow.yaml"],
-    }
-    compiler, (one, two) = repository(tmp_path, waiting, waiting | {
-        "refuges/quillbrook.yaml": "id: refuge-quillbrook\n",
-    })
+    """The rules of the first commit give the refuges other keys, and nobody
+    can correct that commit. A plan from the graph has no such check."""
+    compiler, (one, two) = repository(tmp_path, ONE | OTHER_KEYS, ONE)
     load(db, compiler, two)
 
     assert refusal(db, compiler, one).guard == "allow_rewind"
 
-    with pytest.raises(PlanUnappliable, match="BLOCKED_DELETE"):
+    with pytest.raises(PlanUnappliable, match="REIDENTIFICATION_UNSUPPORTED"):
         load(db, compiler, one, allow_rewind=True)
 
     apply_plan(db, plan_from_graph(db, compiler.compile(one)))
@@ -572,20 +566,20 @@ def test_a_load_past_one_that_did_not_end_has_the_checks_of_the_step(
     tmp_path,
 ):
     """A plan from the graph has no sources to compare, so it cannot tell that
-    an agency goes while a refuge refers to it."""
+    the rules alone gave a refuge another key."""
     late = RESERVES.replace('props_from=("role",)', 'on_missing="defer", props_from=("role",)')
     waiting = ONE | {"manifests/reserves.py": late}
     compiler, (one, two, three, four) = repository(
         tmp_path,
         waiting,
-        waiting | THREE | {"manifests/reserves.py": late},
-        without(waiting, "agencies/"),
+        THREE | {"manifests/reserves.py": late},
+        THREE | OTHER_KEYS,
         waiting | {"agencies/tamberly.yaml": "id: agency-tamberly\n", "refuges/quillbrook.yaml": "id: refuge-q\n"},
     )
     load(db, compiler, one)
     kill(db, compiler, two)
 
-    with pytest.raises(PlanUnappliable, match="BLOCKED_DELETE"):
+    with pytest.raises(PlanUnappliable, match="REIDENTIFICATION_UNSUPPORTED"):
         load(db, compiler, three, takeover_wait=0)
 
     loaded = load(db, compiler, four, takeover_wait=0)
@@ -1037,7 +1031,7 @@ def test_a_plan_from_the_graph_removes_what_it_found_and_no_more(db, tmp_path):
     run(db, "MATCH (n:_Staged {_key: 'refuge-fernhollow'}) REMOVE n._key")
     plan = plan_from_graph(db, compiler.compile(one))
     run(db, "MATCH (n:_Staged {id: 'refuge-fernhollow'}) SET n._key = n.id, n.visits = 3")
-    run(db, "MATCH (a:_Staged)-[:MANAGED_BY]->(b) CREATE (a)-[:MANAGED_BY {_staged: true}]->(b)")
+    run(db, "MATCH (a:_Staged)-[:MANAGED_BY]->(b) CREATE (a)-[:MANAGED_BY {_staged: true, role: 'owner'}]->(b)")
 
     apply_plan(db, plan)
     visits, copy = check_graph(db, compiler).differences
