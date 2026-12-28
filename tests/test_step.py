@@ -1062,16 +1062,27 @@ class Walks(NodeManifest):
     assert codes(plan)[0] == ("REIDENTIFICATION_UNSUPPORTED", "walks/otter")
 
 
+@pytest.mark.parametrize(
+    ("fern", "tamberly"),
+    [
+        ("agencies/north/fern.yaml", "agencies/north/tamberly.yaml"),
+        ("agencies/tamberly.yaml", "agencies/fern.yaml"),
+    ],
+    ids=["to another folder", "each to the path of the other"],
+)
 def test_rules_that_give_other_keys_are_refused_when_the_files_move_too(
     tmp_path,
+    fern,
+    tamberly,
 ):
-    moved = {
-        path.replace("agencies/", "agencies/north/"): text
-        for path, text in RESERVES.items()
+    moved = without(RESERVES, "agencies/") | {
+        fern: RESERVES["agencies/fern.yaml"],
+        tamberly: RESERVES["agencies/tamberly.yaml"],
     }
-    plan = planned(tmp_path, RESERVES, moved | {"manifests/agencies.py": BY_CODE})
+    [error] = planned(tmp_path, RESERVES, moved | {"manifests/agencies.py": BY_CODE}).errors
 
-    assert ("REIDENTIFICATION_UNSUPPORTED", "agencies/north/fern.yaml") in codes(plan)
+    assert error.code == "REIDENTIFICATION_UNSUPPORTED"
+    assert {path for path, _ in error.places} == {fern, tamberly}
 
 
 @pytest.mark.parametrize("backwards", [False, True], ids=["a data file now", "a folder now"])
