@@ -56,5 +56,4 @@ Overview <../plans/README>
 Data model <../plans/data-model>
 Operations <../plans/operations>
 Scale <../plans/scale>
-Trust <../plans/trust>
 ```
