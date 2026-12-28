@@ -232,10 +232,11 @@ def statements_of(
     file: str,
     value: object,
     rules: Rules,
-) -> Iterator[Statement | tuple[str, str, str]]:
+) -> Iterator[Statement | tuple[str, ...]]:
     """What a rule gives for the value of its field: a statement for each
-    reference or entry, and a code, a place and a message for each problem.
-    `name` is that of the rule, and `file` the one that holds the field.
+    reference or entry, and a code, a place and a message for each problem,
+    with a group after a message that shows what the entry holds. `name` is
+    that of the rule, and `file` the one that holds the field.
 
     Two entries of one field that give one relationship are a problem. Joined,
     the properties of both would be those of one relationship, and the graph
@@ -251,8 +252,8 @@ def statements_of(
 
         if problems:
             yield from (
-                (code, below(place, field) if field else place, message)
-                for code, field, message in problems
+                (code, below(place, field) if field else place, *said)
+                for code, field, *said in problems
             )
 
             continue
@@ -328,9 +329,10 @@ def _problems_of(
     rule: EdgeRule,
     element: object,
     rules: Rules,
-) -> Iterator[tuple[str, str, str]]:
+) -> Iterator[tuple[str, ...]]:
     """What is wrong with a key or an entry that a rule reads: a code, the
-    field of the entry or "" for the element itself, and a message."""
+    field of the entry or "" for the element itself, and a message, with a
+    group after one that shows what the entry holds."""
     if element is None:
         yield "BAD_REFERENCE", "", "has no value; leave it out"
 
@@ -384,6 +386,7 @@ def _problems_of(
             problem = value_problem(value)
 
             if problem is not None:
-                advice = f"; {how_to_write(field, value)}" if value and is_nested(value) else ""
-
-                yield "BAD_VALUE", field, f"{problem}{advice}"
+                if value and is_nested(value):
+                    yield "BAD_VALUE", field, f"{problem}; {how_to_write(field, value)}", f"{field} {problem}"
+                else:
+                    yield "BAD_VALUE", field, problem

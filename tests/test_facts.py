@@ -128,23 +128,9 @@ class Refuges(NodeManifest):
     ]
 
 
-@pytest.mark.parametrize(
-    ("answer", "also"),
-    [
-        ('ctx.data()["phone"] != ""', []),
-        ('ctx.data().get("phone").startswith("555")', []),
-        ('ctx.data()["office"]["phone"] != ""', []),
-        ('ctx.data()["id"] > 5', ["RULE_ERROR"]),
-    ],
-)
-def test_a_predicate_that_stops_at_a_field_of_a_missing_part_is_no_second_problem(
-    tmp_path,
-    answer,
-    also,
-):
-    """One that stops at another field is."""
-    refuges = REFUGES.replace('"contact.yaml", optional=True', '"contact.yaml"')
-    reachable = f"""
+def reachable(answer: str) -> str:
+    """A manifest that adds a label where its `matches` returns this."""
+    return f"""
 
 class Reachable(NodeManifest):
     label = "Reachable"
@@ -153,11 +139,78 @@ class Reachable(NodeManifest):
         return {answer}
 """
 
-    for manifests in (refuges + reachable, f"{refuges}\n    def matches(self, ctx):\n        return {answer}\n"):
+
+@pytest.mark.parametrize(
+    ("fields", "answer", "also"),
+    [
+        ("", 'ctx.data()["phone"] != ""', []),
+        ("", 'ctx.data().get("phone").startswith("555")', []),
+        ("", 'ctx.data()["office"]["phone"] != ""', []),
+        ("", 'ctx.data().get("office.phone").startswith("555")', []),
+        ("", 'ctx.data()["id"] > 5', ["RULE_ERROR"]),
+        ("office: {gate: 17}\n", 'ctx.data()["office"]["phone"] != ""', ["MISSING_FIELD"]),
+        ("office: {gate: 17}\n", 'ctx.data()["office"].get("phone").startswith("555")', ["RULE_ERROR"]),
+    ],
+)
+def test_a_predicate_that_stops_at_a_field_of_a_missing_part_is_no_second_problem(
+    tmp_path,
+    fields,
+    answer,
+    also,
+):
+    """One that stops at another field is. A part adds nothing to a mapping of
+    the marker."""
+    refuges = REFUGES.replace('"contact.yaml", optional=True', '"contact.yaml"')
+    in_the_kind = f"{refuges}\n    def matches(self, ctx):\n        return {answer}\n"
+
+    for manifests in (refuges + reachable(answer), in_the_kind):
         assert [
             problem.partition(" ")[0]
-            for problem in problems(refuge(tmp_path, {}, manifests))
+            for problem in problems(refuge(tmp_path, {"refuge.yaml": MARKER + fields}, manifests))
         ] == [*also, "MISSING_PART"]
+
+
+CONTACT, OFFICE = 'Part("contact.yaml")', 'Part("office.yaml")'
+
+
+@pytest.mark.parametrize(
+    ("parts", "answer", "missing"),
+    [
+        ((CONTACT, ""), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((CONTACT, OFFICE), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((CONTACT, 'Part("contact.yaml", optional=True)'), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((f"{CONTACT}, {OFFICE}", CONTACT), 'ctx.data()["kind"] == self.label', ["contact.yaml"]),
+        ((CONTACT, ""), "True", ["contact.yaml"]),
+    ],
+    ids=["of one kind", "one of each kind", "optional for one kind", "one of both kinds", "of a kind that takes it"],
+)
+def test_a_part_of_one_kind_is_missing_only_when_that_kind_takes_the_folder(
+    tmp_path,
+    parts,
+    answer,
+    missing,
+):
+    """The record lacks `kind`, which the manifests of both kinds need, and one
+    that adds a label. In the last case both kinds take the record without
+    it."""
+    manifests = reachable('ctx.data()["kind"] != ""') + "".join(
+        f"""
+
+class {name}(NodeManifest):
+    label = "{name}"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml", {its})
+
+    def matches(self, ctx):
+        return {answer}
+"""
+        for name, its in zip(("Refuge", "Agency"), parts)
+    )
+
+    assert [
+        found.message.partition(" is missing")[0]
+        for found in refuge(tmp_path, {}, manifests).problems
+    ] == missing
 
 
 @pytest.mark.parametrize(
@@ -589,6 +642,33 @@ def test_a_manifest_that_is_asked_about_every_kind_is_told_how_to_read_a_field(
     ]
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        'def matches(self, ctx):\n        return ctx.data()["season"] != ""',
+        "def matches(self, ctx):\n        return True\n\n"
+        '    def project(self, ctx, node):\n        node.label(ctx.data()["season"])',
+    ],
+    ids=["matches", "project"],
+)
+def test_a_missing_field_that_a_kind_needs_too_is_one_problem(
+    tmp_path,
+    lines,
+):
+    """A record of this kind cannot do without the field."""
+    label = '\n\nclass Seasonal(NodeManifest):\n    label = "Seasonal"\n'
+    one, two = (
+        refuge(tmp_path, {}, f"{REFUGES}\n    {lines}\n{label}\n    {other}\n")
+        for other in (lines, lines.replace("season", "closed"))
+    )
+
+    assert problems(one) == ["MISSING_FIELD refuge.yaml: : season is missing, and a rule needs it"]
+    assert [
+        found.group
+        for found in two.problems
+    ] == ["season", "closed"]
+
+
 # --- relationships from a field -------------------------------------------------------------
 
 
@@ -940,6 +1020,29 @@ def test_an_unread_field_of_an_entry_names_the_rule_that_reads_the_list(
         ("managers[0].rank", "manifests/refuges.py: Managed.edges[1] (managers MANAGED_BY)"),
         ("managers[0].rol", "manifests/refuges.py: Managed.edges[1] (managers MANAGED_BY)"),
         ("open", "manifests/refuges.py: Refuges"),
+    ]
+
+
+def test_a_misspelled_field_of_an_entry_names_what_looked_for_it(tmp_path):
+    """One of two rules that read the list, or a `project`."""
+    lines = """
+    def project(self, ctx, node):
+        super().project(ctx, node)
+
+        for manager in ctx.data()["managers"]:
+            node.label(manager.get("grade", "Known"))
+"""
+    rules = with_edges('EdgeRule("managers", "KNOWS", key_from="agency")', MANAGED_BY)
+    marker = f"{MARKER}managers: [{{agency: agency-fernhollow, rol: owner, grad: 1, rank: 2}}]\n"
+    facts = refuge(tmp_path, {"refuge.yaml": marker}, rules + lines)
+
+    assert [
+        (found.place, found.rule)
+        for found in facts.problems
+    ] == [
+        ("managers[0].rol", "manifests/refuges.py: Refuges.edges[1] (managers MANAGED_BY)"),
+        ("managers[0].grad", "manifests/refuges.py: Refuges"),
+        ("managers[0].rank", "manifests/refuges.py: Refuges.edges[0] (managers KNOWS)"),
     ]
 
 

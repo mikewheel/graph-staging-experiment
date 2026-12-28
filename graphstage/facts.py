@@ -315,6 +315,7 @@ class _Evaluation:
         self.tested: dict[str, str] = {}
         self.read_last: dict[Problem, str] = {}  # what a rule had read when it raised
         self.at_a_gap: set[Problem] = set()  # of a rule that raised at a field that the record lacks
+        self.is_kind_open = False  # The `matches` of a kind of node gave no answer.
 
     def facts(self) -> Facts:
         takers = self._ask_the_manifests()
@@ -394,13 +395,16 @@ class _Evaluation:
 
         Two manifests can meet one mistake, each with a rule of its own. The
         default projection can meet one with each prefix of a mapping, and
-        names another property each time. A rule can set a property from a
-        value that is a problem already, or raise because of one."""
+        names another property each time. Of two rules that need one missing
+        field, that of a manifest without an identity is told more. A rule can
+        set a property from a value that is a problem already, or raise because
+        of one."""
         once: dict[tuple, Problem] = {}
         bad_values = set()
 
         for found in self.findings.problems:
-            told_apart_by = found.message if found.rule else found.group
+            has_several_messages = found.rule is None or found.code == "MISSING_FIELD"
+            told_apart_by = found.group if has_several_messages else found.message
             once.setdefault((found.code, found.file, found.place, told_apart_by), found)
 
             if found.code == "BAD_VALUE" and found.rule is None:
@@ -457,7 +461,8 @@ class _Evaluation:
         start: int,
     ) -> None:
         """Note what a rule raised. `start` is where its reads begin in the
-        log."""
+        log. A field that the record itself lacks is a gap, which a part of the
+        folder can fill. No part adds a field to a mapping of another file."""
         where, code, group = ("", ""), "RULE_ERROR", type(exc).__name__
 
         if isinstance(exc, MissingField):
@@ -466,7 +471,7 @@ class _Evaluation:
             has = "" if close is None else f"; the record has {close}"
             where, code, group = asked.document.locate(place), "MISSING_FIELD", str(exc.name)
             message, last = f"{exc.name} is missing, and a rule needs it{has}", exc.place
-            is_at_a_gap = True
+            is_at_a_gap = exc.place == ""
 
             if asked.loaded.follows and isinstance(exc.name, str):  # It is asked about records of every kind.
                 read = f"{'' if exc.place else 'ctx.data()'}.get({quoted(exc.name)})"
@@ -474,7 +479,7 @@ class _Evaluation:
         else:
             said, last = self._last_read(asked, start)
             message = failure(exc) + said
-            is_at_a_gap = last != "" and not asked.document.has(last)
+            is_at_a_gap = last != "" and asked.document.locate(last)[1] == ""
 
         self.findings.problem(code, where, message, rule, group)
         problem = self.findings.problems[-1]
@@ -554,6 +559,7 @@ class _Evaluation:
         if not takers:
             return []
 
+        self.is_kind_open = self.findings.stopped
         parts = _parts_of(takers)
 
         return takers + self._takers_among(
@@ -615,12 +621,19 @@ class _Evaluation:
     def _lacks_a_part(self, takers: list[_Asked]) -> bool:
         """Whether the folder lacks a part that it has to have. Each is a
         problem. The problem of a rule that raised at a field that the record
-        lacks is dropped then, since the part can hold the field."""
+        lacks is dropped then, since the part can hold the field.
+
+        When a kind gave no answer, it is open of which kind the record is, and
+        only a part that each of them has to have counts."""
         missing = {
             part.name: taker.loaded
             for taker in takers
             for part in taker.parts
             if part.name not in self.candidate.entries and not part.optional and not taker.loaded.follows
+            if not self.is_kind_open or all(
+                part in other.parts
+                for other in takers
+            )
         }
 
         if missing:
@@ -891,8 +904,8 @@ class _Evaluation:
                     if isinstance(found, Statement):
                         self.findings.statements.append(found)
                     else:
-                        code, place, message = found
-                        self.findings.problem(code, (file, place), message, name)
+                        code, place, message, *group = found
+                        self.findings.problem(code, (file, place), message, name, *group)
 
     def _value_at(
         self,
@@ -1129,45 +1142,47 @@ class _Evaluation:
         nested = self.findings.nested
         readers = _readers_of_entries(takers)
 
-        for mapping, name, missed in unread:
+        for mapping, path, missed in unread:
+            name = path[-1]
             place, pattern = below(mapping._place, name), below(mapping._shape, name)
             value = dict.__getitem__(mapping, name)
-            names = document.names_to(place)
-            reader = readers.get(mapping._shape)
+            reader = readers.get((mapping._shape, missed))
             is_in_an_entry = reader is not None and field_problem(name) is None
             is_beside_a_rule = (
                 reader is None
                 and not loaded.projects
-                and ".".join(names) == place
-                and names[0] in field_rules.around
+                and ".".join(path) == place
+                and path[0] in field_rules.around
             )
             leaves_out = f"ignore_fields = ({quoted(pattern)},) leaves it out"
-            group = pattern
+            group = ""  # set where the advice shows what the record holds, which differs between records
 
             if missed is not None:
                 advice = f"; a rule looked for {missed} and did not find it"
             elif not value and type(value) not in SCALARS:
-                group = ""  # A record with a value there gets other advice.
                 advice = f", and it {value_problem(value)}"
-            elif place in nested:
-                advice = f"; {how_to_take(nested[place])}"
+            elif path in nested:
+                group = pattern
+                advice = f"; {how_to_take(nested[path])}"
             elif is_in_an_entry and is_nested(value):
+                group = pattern
                 advice = f"; {how_to_write(name, value)}; {leaves_out}"
             elif is_in_an_entry:
                 advice = f"; props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
             elif is_beside_a_rule and isinstance(value, list) and is_nested(value):
-                advice = f"; {how_to_take(Nested(names, '_'.join(names), value))}"
+                group = pattern
+                advice = f"; {how_to_take(Nested(path, '_'.join(path), value))}"
             elif is_beside_a_rule:
-                group = names[0]  # One `flatten` takes every value in the mapping.
+                group = path[0]  # One `flatten` takes every value in the mapping.
                 advice = f"; flatten = ({quoted(group)},) makes a property of each value in {group}, and {leaves_out}"
-            elif place in document.files and not is_nested(value):
+            elif len(path) == 1 and not is_nested(value):
                 advice = f"; node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
             else:
                 advice = f"; `project` can read it, and {leaves_out}"
 
             self.findings.problem(
                 "UNREAD_FIELD",
-                document.locate(place),
+                (document.files[path[0]], place),
                 f"no rule reads this field{advice}",
                 reader or _name(loaded),
                 group=group,
@@ -1178,18 +1193,23 @@ def _is_a_kind_with_a_project(taker: _Asked) -> bool:
     return taker.loaded.projects and taker.loaded.identity is not None
 
 
-def _readers_of_entries(takers: list[_Asked]) -> dict[str, str]:
-    """The name of the rule that reads the entries of a list, by the shape of
-    an entry: `managers[]`, and `managers` for one mapping in place of the
-    list."""
+def _readers_of_entries(
+    takers: list[_Asked],
+) -> dict[tuple[str, str | None], str]:
+    """The name of the first rule that reads a field of an entry, by the shape
+    of the entry and the field. With None for the field, it is the first rule
+    that reads the entry. The shape is `managers[]` in a list, and `managers`
+    for one mapping in place of the list."""
     readers = {}
 
     for taker in takers:
         for number, rule in enumerate(taker.loaded.edges):
-            if rule.key_from is not None:
-                name = _edge_name(taker.loaded, number)
-                readers.setdefault(rule.field, name)
-                readers.setdefault(f"{rule.field}[]", name)
+            if rule.key_from is None:
+                continue
+
+            for field in (None, *fields_of_an_entry(rule)):
+                for shape in (rule.field, f"{rule.field}[]"):
+                    readers.setdefault((shape, field), _edge_name(taker.loaded, number))
 
     return readers
 

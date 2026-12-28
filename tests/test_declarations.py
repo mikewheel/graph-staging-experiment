@@ -360,6 +360,115 @@ def test_a_field_beside_that_of_a_rule_has_to_be_read_too(
     assert not taken or listed(compiled(tmp_path, marsh(fields, taken)).errors) == []
 
 
+@pytest.mark.parametrize(
+    ("props_from", "errors"),
+    [
+        (
+            ', props_from=("since",)',
+            [
+                (
+                    3,
+                    "is a mapping, and a property holds one value or a list of values; write each value in it as a "
+                    "field of the entry, such as since_day, and name that field in props_from",
+                ),
+                (
+                    1,
+                    "is a list that holds a mapping; write each value in it as a field of the entry, such as "
+                    "since_year, and name that field in props_from",
+                ),
+            ],
+        ),
+        (
+            "",
+            [
+                (
+                    4,
+                    "no rule reads this field; write each value in it as a field of the entry, such as since_day, "
+                    'and name that field in props_from; ignore_fields = ("managers[].since",) leaves it out',
+                ),
+                (
+                    1,
+                    "no rule reads this field; props_from of the EdgeRule can give it to the relationship, and "
+                    'ignore_fields = ("managers[].since",) leaves it out',
+                ),
+            ],
+        ),
+    ],
+    ids=["a field that the rule names", "one that it does not name"],
+)
+def test_a_field_of_many_entries_is_one_error_for_each_way_to_take_it(
+    tmp_path,
+    props_from,
+    errors,
+):
+    """The mappings hold values with other names, and the message shows one of
+    the first."""
+    files = marsh(
+        "managers: [{agency: agency-lands, since: {month: 5}}, {agency: agency-water, since: {year: 2019}}]",
+        f'edges = [EdgeRule("managers", "MANAGED_BY", key_from="agency"{props_from})]',
+    )
+    others = {
+        "fern": "{day: 2}",
+        "otter": "2019",
+        "reed": "[{year: 2019}]",
+    }
+    files |= {
+        f"refuges/{name}/refuge.yaml": f"id: refuge-{name}\nmanagers: [{{agency: agency-birds, since: {since}}}]\n"
+        for name, since in others.items()
+    }
+
+    assert [
+        (error.count, error.detail.removeprefix("managers[0].since: "))
+        for error in compiled(tmp_path, files).errors
+    ] == errors
+
+
+@pytest.mark.parametrize(
+    ("fields", "refuges"),
+    [
+        ("offices: [{{{name}: 7}}]", "pass"),
+        ("offices: [{{{name}: 7}}]", "def project(self, ctx, node):\n    super().project(ctx, node)"),
+        (
+            "contact: {{agency: agency-lands, offices: [{{{name}: 7}}]}}",
+            'edges = [EdgeRule("contact.agency", "ASKS")]',
+        ),
+    ],
+    ids=["alone", "beside a project", "beside the field of a rule"],
+)
+def test_a_list_of_mappings_in_many_records_is_one_error(
+    tmp_path,
+    fields,
+    refuges,
+):
+    """The message shows the lines for the first."""
+    files = marsh(fields.format(name="village"), refuges) | {
+        f"{FERN}/refuge.yaml": f"id: refuge-fern\n{fields.format(name='street')}\n",
+    }
+    [error] = compiled(tmp_path, files).errors
+
+    assert error.count == 2
+    assert 'entry["street"]' in error.detail
+
+
+def test_a_text_and_a_mapping_in_one_unread_field_are_two_errors(tmp_path):
+    files = marsh('contact: "555"', "def project(self, ctx, node):\n    pass") | {
+        f"{FERN}/refuge.yaml": "id: refuge-fern\ncontact: {phone: 7}\n",
+    }
+    leaves_out = 'ignore_fields = ("contact",) leaves it out'
+
+    assert [
+        (error.file, error.detail)
+        for error in compiled(tmp_path, files).errors
+    ] == [
+        (f"{FERN}/refuge.yaml", f"contact: no rule reads this field; `project` can read it, and {leaves_out}"),
+        (
+            f"{MARSH}/refuge.yaml",
+            "contact: no rule reads this field; node.set or super().project(ctx, node) makes it a property, and "
+            f"{leaves_out}",
+        ),
+    ]
+
+
 def test_the_values_that_one_flatten_takes_are_one_error(tmp_path):
     contact = 'agency: agency-lands, phone: "555", office: {gate: 17}'
     files = marsh(f"contact: {{{contact}, fax: }}", 'edges = [EdgeRule("contact.agency", "ASKS")]') | {
@@ -541,9 +650,21 @@ def test_a_list_of_entries_on_the_way_is_told_about_key_from_once(
     assert advice in error.detail
 
 
-def test_a_mapping_in_a_part_of_the_folder_is_named_with_its_file(tmp_path):
-    files = marsh("", 'edges = [EdgeRule("contact.agency", "ASKS")]') | {
-        f"{MARSH}/contact.yaml": "contact: {agency: agency-gone}\n",
+@pytest.mark.parametrize(
+    ("fields", "contact"),
+    [
+        ("", "{agency: agency-gone}"),
+        ('"contact.phone": 5', "{agency: agency-lands, phone: 7}"),
+    ],
+    ids=["a reference", "a value with the place of a field of the marker"],
+)
+def test_a_mapping_in_a_part_of_the_folder_is_named_with_its_file(
+    tmp_path,
+    fields,
+    contact,
+):
+    files = marsh(fields, 'edges = [EdgeRule("contact.agency", "ASKS")]') | {
+        f"{MARSH}/contact.yaml": f"contact: {contact}\n",
     }
     [error] = compiled(tmp_path, files).errors
 
@@ -557,6 +678,78 @@ def test_a_field_whose_own_name_holds_the_dot_comes_first(tmp_path):
     assert edges(compiled(tmp_path, marsh(fields, refuges))) == {
         ("refuge-marsh", "ASKS", "agency-lands"): {},
     }
+
+
+@pytest.mark.parametrize(
+    ("fields", "refuges", "unread", "given"),
+    [
+        (
+            '"contact.agency": agency-lands\ncontact: {agency: agency-water}',
+            'edges = [EdgeRule("contact.agency", "ASKS")]',
+            "contact",
+            {"contact.agency": "agency-lands", "contact_agency": "agency-water"},
+        ),
+        (
+            '"contact.phone": 5\ncontact: {phone: 7}',
+            "def project(self, ctx, node):\n    super().project(ctx, node)",
+            "contact",
+            {"contact.phone": 5, "contact_phone": 7},
+        ),
+        (
+            '"contact.phone": 5\ncontact: {agency: agency-lands, phone: 7}',
+            'edges = [EdgeRule("contact.agency", "ASKS")]',
+            "contact.phone",
+            {"contact.phone": 5, "contact_agency": "agency-lands", "contact_phone": 7},
+        ),
+    ],
+    ids=["the field of a rule", "a field beside a project", "a field beside that of a rule"],
+)
+def test_a_value_is_told_apart_from_a_field_whose_own_name_is_its_place(
+    tmp_path,
+    fields,
+    refuges,
+    unread,
+    given,
+):
+    [error] = compiled(tmp_path, marsh(fields, refuges)).errors
+    found = compiled(tmp_path, marsh(fields, f'flatten = ("contact",)\n{refuges}'))
+
+    assert (error.code, error.detail.partition(":")[0]) == ("UNREAD_FIELD", unread)
+    assert listed(found.errors) == []
+    assert props(found) == given
+
+
+@pytest.mark.parametrize(
+    ("fields", "field", "given"),
+    [
+        (
+            '"contact.agency": agency-lands\ncontact: {agency: {id: agency-water}}',
+            "contact.agency",
+            {"contact.agency": "agency-lands", "contact_agency_id": "agency-water"},
+        ),
+        (
+            'contact: {"info.agency": {id: agency-water}}',
+            "contact.info.agency",
+            {"contact_info.agency_id": "agency-water"},
+        ),
+    ],
+    ids=["of another field", "of no field"],
+)
+def test_flatten_takes_a_mapping_that_has_the_place_of_a_rule_and_other_names(
+    tmp_path,
+    fields,
+    field,
+    given,
+):
+    """The rule reads another field, or none."""
+    refuges = f'flatten = ("contact",)\nedges = [EdgeRule("{field}", "ASKS")]'
+    found = compiled(tmp_path, marsh(fields, refuges))
+
+    assert listed(found.errors) == []
+    assert props(found) == given
+    assert listed(compiled(tmp_path, marsh(fields.replace("{id: agency-water}", "[]"), refuges)).errors) == [
+        f"BAD_VALUE {MARSH}/refuge.yaml: {field}: is an empty list; leave the field out"
+    ]
 
 
 def test_the_path_of_a_record_in_a_mapping_needs_a_rule(tmp_path):

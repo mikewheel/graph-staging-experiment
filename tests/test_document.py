@@ -31,8 +31,8 @@ def document_of(record: dict, reads: Reads | None = None) -> Document:
 def places(unread) -> list[str]:
     """The places of what `Reads.unread` gives."""
     return [
-        below(mapping._place, name)
-        for mapping, name, _ in unread
+        below(mapping._place, path[-1])
+        for mapping, path, _ in unread
     ]
 
 
@@ -206,9 +206,9 @@ def test_an_unread_field_comes_with_the_close_name_that_a_rule_looked_for():
         manager.get("role")
 
     assert [
-        (name, close)
-        for _, name, close in reads.unread(document, ())
-    ] == [("opend", "opened"), ("rol", "role")]
+        (path, close)
+        for _, path, close in reads.unread(document, ())
+    ] == [(("opend",), "opened"), (("managers", "rol"), "role")]
 
 
 def test_the_notes_can_be_shown():
@@ -223,9 +223,20 @@ def test_a_name_that_the_record_has_was_not_looked_for_in_vain():
     document = document_of({"name": "Quillbrook", "names": "Quillbrook Fen"}, reads)
     document["name"]
 
-    [(mapping, name, close)] = reads.unread(document, ())
+    [(mapping, path, close)] = reads.unread(document, ())
 
-    assert (mapping is document, name, close) == (True, "names", None)
+    assert (mapping is document, path, close) == (True, ("names",), None)
+
+
+def test_a_field_whose_name_holds_a_dot_is_told_apart_from_the_value_at_the_same_place():
+    reads = Reads(taken={("contact.phone",)})
+    document = document_of({"contact.phone": 1, "contact": {"phone": 2, "fax": 3}}, reads)
+    document["contact"]["fax"]
+
+    assert [
+        path
+        for _, path, _ in reads.unread(document, ())
+    ] == [("contact", "phone")]
 
 
 def test_a_place_that_is_ignored_covers_all_that_lies_below_it():
@@ -372,10 +383,3 @@ def test_a_place_without_positions_is_looked_for_in_every_entry(
     files = dict.fromkeys(record, "refuge.yaml")
 
     assert SourceDocument(document_of(record), files, "refuge.yaml").has(place) is is_there
-
-
-def test_a_place_leads_along_the_names_of_its_mappings():
-    record = {"contact": {"a.b": {"offices": [{"c.d": 1}]}}}
-    document = SourceDocument(document_of(record), {"contact": "refuge.yaml"}, "refuge.yaml")
-
-    assert document.names_to("contact.a.b.offices[0].c.d") == ("contact", "a.b", "offices", "c.d")

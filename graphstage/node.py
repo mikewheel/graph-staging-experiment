@@ -112,7 +112,7 @@ class Findings:
     statements: list[Statement] = field(default_factory=list)
     referred: set[str] = field(default_factory=set)  # keys and paths that `node.refer` was given
     paths: list[PathReference] = field(default_factory=list)
-    nested: dict[str, Nested] = field(default_factory=dict)  # by place
+    nested: dict[tuple[str, ...], Nested] = field(default_factory=dict)  # by path
     problems: list[Problem] = field(default_factory=list)
     stopped: bool = False
 
@@ -472,17 +472,19 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
         if name in field_rules.ignored:
             continue
 
+        path = (name,)
+
         if name in field_rules.flatten and isinstance(value, dict):
             for prefix in field_rules.flatten[name]:
-                _flatten(node, document.fields, (name,), prefix, alone)
+                _flatten(node, document.fields, path, prefix, alone)
         elif name in field_rules.flatten:
             problem = value_problem(value) if value is None else f"is {kind_of(value)}, and flatten takes a mapping"
             node._problem("BAD_VALUE", name, problem, None)
-            reads.taken.add(name)
+            reads.taken.add(path)
         elif isinstance(value, dict) and name in field_rules.around:
             continue
-        elif not _is_left_to_a_rule(node, name, value):
-            _take(node, (name,), name, value, alone)
+        elif not _is_left_to_a_rule(node, path, name, value):
+            _take(node, path, name, value, alone)
 
             if type(value) is str and is_data_name(value) and name not in field_rules.references:
                 node._findings.paths.append(PathReference(canon(name), value, document.files[name], name))
@@ -505,7 +507,7 @@ def _flatten(
         inner = (*path, name)
         place = ".".join(inner)
 
-        if place in node._field_rules.ignored or _is_left_to_a_rule(node, place, value):
+        if place in node._field_rules.ignored or _is_left_to_a_rule(node, inner, place, value):
             continue
 
         if isinstance(value, dict):
@@ -516,6 +518,7 @@ def _flatten(
 
 def _is_left_to_a_rule(
     node: Node,
+    path: tuple[str, ...],
     place: str,
     value: object,
 ) -> bool:
@@ -529,7 +532,10 @@ def _is_left_to_a_rule(
     if type(value) in SCALARS or place not in field_rules.references or not value_problem(value):
         return False
 
-    node._reads.taken.add(place)
+    if node._document.names_of(place) != [*path]:  # The rule looks along other names.
+        return False
+
+    node._reads.taken.add(path)
 
     if _holds_keys(value):  # Otherwise the rule that reads the field reports what is wrong with it.
         node._problem("BAD_VALUE", place, value_problem(value), None)
@@ -557,8 +563,8 @@ def _take(
 
     if type(value) not in SCALARS and is_nested(value):
         nested = Nested(path, name, value)
-        is_known = place in node._findings.nested  # by another prefix of the mapping
-        node._findings.nested[place] = nested
+        is_known = path in node._findings.nested  # by another prefix of the mapping
+        node._findings.nested[path] = nested
 
         if not alone or is_known or all_ignored(value, node._field_rules.ignored):
             return
@@ -575,11 +581,11 @@ def _take(
             message = f"is {_form_of(value)}, and a property holds one value or a list of values. {how_to_take(nested)}"
 
         node._problem("BAD_VALUE", place, message, node._manifest, group)
-        node._reads.taken.add(place)
+        node._reads.taken.add(path)
 
         return
 
-    node._reads.taken.add(place)
+    node._reads.taken.add(path)
     problem = _problem_of_a_name(name)
 
     if problem is not None:

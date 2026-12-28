@@ -895,6 +895,9 @@ def project(self, ctx, node):
     if record["length_km"] <= 0:
         node.problem("a track has a length above zero", at="length_km")
 
+    if not isinstance(record["length_km"], float):
+        node.problem("a track has a length with one decimal", at="length_km")
+
     if record["opened"].year < 1900:
         node.problem("is before the first refuge", at="opened", code="BAD_YEAR")
 
@@ -904,6 +907,7 @@ def project(self, ctx, node):
 
     assert problems(facts) == [
         "REFUSED otter.yaml: length_km: a track has a length above zero",
+        "REFUSED otter.yaml: length_km: a track has a length with one decimal",
         "BAD_YEAR otter.yaml: opened: is before the first refuge",
     ]
     assert facts.props == {"id": "track-otter-loop"}
