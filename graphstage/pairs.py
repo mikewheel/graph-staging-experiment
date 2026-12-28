@@ -38,9 +38,9 @@ class Pairs:
     2. They are at the same place, with the same key or the same files.
     3. The files of one that left its place lie at another one now.
     4. They say the same apart from their keys.
-    5. They have the same key, or they are at the same place. A record that
-       shares one of these with each of two others is the one that it has more
-       in common with.
+    5. They have the same key, or they are at the same place, also in a folder
+       that has another name now. A record that shares one of these with each
+       of two others is the one that it has more in common with.
 
     The third and the fourth reason go from the outside in, because a record
     moves with the one around it."""
@@ -52,6 +52,7 @@ class Pairs:
         self.new_keys = by_key(new.sources)
         self.now: dict[str, Source] = {}
         self.was: dict[str, Source] = {}
+        self._renamed: dict[str, dict[str, None]] = defaultdict(dict)
 
         self._take_with_key_and_files()
         self._take_in_place()
@@ -62,18 +63,34 @@ class Pairs:
             if path not in self.was or content_of(self.was[path]) != content_of(now)
         }
 
-        for level in _from_the_outside_in(old.sources):
+        levels = _from_the_outside_in(old.sources)
+
+        for level in levels:
             for follow in (self._follow_files_of_its_kind, self._follow_files_of_its_own, self._follow_what_it_says):
                 left = self._left(level)
 
                 if left and self._arrived:
                     follow(left)
 
-        self._take_what_has_the_most_in_common()
+        for sources in (old.sources.values(), *levels):  # A folder that is found tells where the records in it are.
+            self._take_what_has_the_most_in_common(sources)
 
     def _take(self, was: Source, now: Source) -> None:
         self.now[was.path] = now
         self.was[now.path] = was
+
+        if was.path != now.path:
+            folder, other = _that_differ(was.path, now.path)
+            before, after = self._folders
+
+            if folder not in after and other not in before:
+                self._renamed[folder][other] = None
+
+    @cached_property
+    def _folders(self) -> tuple[set[str], set[str]]:
+        """The folders of each side that hold a record. One that is gone has
+        another name when a record of it lies in a new one."""
+        return _folders_of(self.old.sources), _folders_of(self.new.sources)
 
     def _follow(self, was: Source, now: Source) -> None:
         """Take a record at another place, which no second one can be."""
@@ -249,8 +266,8 @@ class Pairs:
 
         came = {
             said: now
-            for path, now in self._arrived.items()
-            if path not in self.was and self._can_be_another(self.new, now, self.old_keys)
+            for now in self._arrived.values()
+            if self._can_be_another(self.new, now, self.old_keys)
             for said in _apart_from_the_key(self.new, now)
         }
         alike = gone.keys() & came.keys()
@@ -270,7 +287,7 @@ class Pairs:
                 }
 
         for said, was in sorted(gone.items(), key=lambda item: len(item[0][0])):  # the fewest left out first
-            if said in alike and was.path not in self.now and came[said].path not in self.was:
+            if said in alike and was.path not in self.now and came[said].path in self._arrived:
                 self._follow(was, came[said])
 
     @staticmethod
@@ -280,19 +297,28 @@ class Pairs:
         keys: Mapping[Key, Source],
     ) -> bool:
         """Whether a record can have another key on the other side, which has
-        these. A key within that of the record around is a place that one
-        record leaves to another, as when all numbers move up."""
-        return source.facts.key not in keys or own_part(compiled, source) is not None
+        these. A path, and a key within that of the record around, is a place
+        that one record leaves to another, as when all numbers move up."""
+        key = source.facts.key
+
+        return key not in keys or key == source.path or own_part(compiled, source) is not None
 
     # --- what was edited too --------------------------------------------------
 
-    def _take_what_has_the_most_in_common(self) -> None:
+    def _take_what_has_the_most_in_common(
+        self,
+        sources: Iterable[Source],
+    ) -> None:
         pairs = []
 
-        for was in self._left(self.old.sources.values()):
+        for was in self._left(sources):
             others = {
                 now.path: now
-                for now in (*self._at_the_place_of(was), self.new_keys.get(was.facts.key))
+                for now in (
+                    *self._at_the_place_of(was),
+                    self.new_keys.get(was.facts.key),
+                    *self._in_a_folder_with_another_name(was),
+                )
                 if now is not None and now.path not in self.was
             }
             pairs += [
@@ -303,6 +329,22 @@ class Pairs:
         for _, was, now in sorted(pairs, key=lambda pair: pair[0], reverse=True):
             if was.path not in self.now and now.path not in self.was:
                 self._take(was, now)
+
+    def _in_a_folder_with_another_name(self, was: Source) -> Iterator[Source]:
+        """The records at the place of one in a folder around it that has
+        another name now. A folder that is a record itself can also have
+        changed places with another one."""
+        names = was.path.split("/")
+
+        for end in range(len(names), 0, -1):
+            folder = "/".join(names[:end])
+            around = self.now.get(folder)
+
+            for other in self._renamed.get(folder, ()) if around is None else (around.path,):
+                now = self.new.sources.get("/".join([other, *names[end:]]))
+
+                if now is not None:
+                    yield now
 
     def _in_common(
         self,
@@ -407,8 +449,10 @@ def _apart_from_the_key(
 
 
 def _that_hold_the_key(compiled: Compiled, source: Source) -> tuple[str, ...]:
-    """The properties of a record that hold its key or its own part of it."""
-    keys = {source.facts.key, own_part(compiled, source)} - {None}
+    """The properties of a record that hold its key, its own part of it or the
+    name of its file. A number in a list whose files are named for it changes
+    with the place."""
+    keys = {source.facts.key, own_part(compiled, source), _names(source.path)[-1]} - {None}
 
     return tuple(
         name
@@ -464,6 +508,31 @@ def _names(path: str) -> list[str]:
     """The names in a path, without the ending of a data file, which the folder
     that takes its place does not have."""
     return (path.rpartition(".")[0] if is_data_name(path) else path).split("/")
+
+
+def _that_differ(before: str, after: str) -> tuple[str, str]:
+    """Two paths without the names at their ends that both have."""
+    names, others = before.split("/"), after.split("/")
+
+    while min(len(names), len(others)) > 1 and names[-1] == others[-1]:
+        names.pop()
+        others.pop()
+
+    return "/".join(names), "/".join(others)
+
+
+def _folders_of(sources: Mapping[str, Source]) -> set[str]:
+    """Each folder that holds a record, at any depth."""
+    found: set[str] = set()
+
+    for source in sources.values():
+        folder = source.main.rpartition("/")[0]
+
+        while folder and folder not in found:
+            found.add(folder)
+            folder = folder.rpartition("/")[0]
+
+    return found
 
 
 def _end_of(path: str, names: int) -> tuple[str, ...]:

@@ -124,7 +124,11 @@ class Step:
             else:
                 self.rekeyed.append((was, now))
 
-                if was.parent in self.by_the_rules and self._keeps_its_own_part(was, now):
+                if (
+                    was.parent in self.by_the_rules
+                    and (was.main == now.main or self.pairs.now[was.parent] is new.sources.get(now.parent))
+                    and self._keeps_its_own_part(was, now)
+                ):
                     self.by_the_rules.add(path)
 
     def _is_refused(self, was: Source, now: Source) -> bool:
@@ -140,13 +144,25 @@ class Step:
         moved = was.main != now.main
         had_its_path = was.facts.key == was.path
 
-        if moved and (had_its_path or kind_of(self.old, was).isdisjoint(kind_of(self.new, now))):
+        if moved and (had_its_path or self._is_of_another_kind(was, now)):
             return False
 
         if had_its_path or own_part(self.old, was) is None:
             return True
 
         return not self._keeps_its_own_part(was, now) and self._keeps_its_start(was, now)
+
+    def _is_of_another_kind(self, was: Source, now: Source) -> bool:
+        """Whether other manifests take a record, and not the same ones under
+        other names. Two kinds can have a label in common, so labels tell this
+        only when neither commit has a manifest of the other."""
+        before = self.old.kinds.intersection(was.facts.matched)
+        after = self.new.kinds.intersection(now.facts.matched)
+        are_known = not before.isdisjoint(self.new.kinds) or not after.isdisjoint(self.old.kinds)
+
+        return before.isdisjoint(after) and (
+            are_known or kind_of(self.old, was).isdisjoint(kind_of(self.new, now))
+        )
 
     def _keeps_its_own_part(self, was: Source, now: Source) -> bool:
         """Whether two keys start with that of the record around and go on
@@ -364,7 +380,10 @@ class Step:
             [was] = led_to
             names_the_key = mistake.lacks == was.facts.key
 
-            if was.path in self.by_the_rules and (names_the_key or self.pairs.now[was.path].main == was.main):
+            if was.path in self.by_the_rules and (
+                names_the_key
+                or mistake.lacks in (was.path, was.main) and self.pairs.now[was.path].main == was.main
+            ):
                 continue
 
             became, group = self._what_became(mistake.lacks, was)

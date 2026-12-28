@@ -232,6 +232,108 @@ def test_a_numbered_record_goes_with_the_record_around_it(tmp_path):
     }
 
 
+@pytest.mark.parametrize("tracks", [NUMBER, PATH], ids=["the number is the key", "the path is the key"])
+def test_the_records_of_a_numbered_list_move_up(tmp_path, tracks):
+    """The first track goes. The files are named for the numbers, so the last
+    one takes over a file and a key that another track had."""
+    before, after = (
+        rules(tracks=tracks) | MARSH | {
+            f"refuges/marsh/tracks/{number}.yaml": f"number: {number}\nname: {name}\n"
+            for number, name in enumerate(names, 1)
+        }
+        for names in (("Otter", "Heron", "Reed"), ("Heron", "Reed"))
+    )
+
+    assert elsewhere(tmp_path, before, after) == {"refuges/marsh/tracks/3.yaml": "refuges/marsh/tracks/2.yaml"}
+
+
+def test_the_number_that_a_file_is_named_for_tells_no_record(tmp_path):
+    """Two tracks say the same apart from their ids and their numbers. The
+    first one goes, and the second one gets its number and its file."""
+    before = rules() | MARSH | {
+        "refuges/marsh/tracks/1.yaml": "id: track-otter\nposition: 1\nsurface: gravel\n",
+        "refuges/marsh/tracks/2.yaml": "id: track-heron\nposition: 2\nsurface: gravel\n",
+    }
+    after = rules() | MARSH | {
+        "refuges/marsh/tracks/1.yaml": "id: track-heron\nposition: 1\nsurface: gravel\n",
+    }
+
+    assert elsewhere(tmp_path, before, after) == {
+        "refuges/marsh/tracks/1.yaml": None,
+        "refuges/marsh/tracks/2.yaml": "refuges/marsh/tracks/1.yaml",
+    }
+
+
+# --- folders with other names -------------------------------------------------
+
+
+@pytest.mark.parametrize("edited", ["refuge.yaml", "tracks/2.yaml"], ids=["the refuge", "a track"])
+@pytest.mark.parametrize(
+    ("folder", "other"),
+    [
+        ("refuges", "reserves"),
+        ("refuges", "land/refuges"),
+        ("refuges/marsh", "refuges/north"),
+        ("refuges/marsh", "reserves/north"),
+    ],
+    ids=["around the refuge", "one folder more", "of the refuge", "both"],
+)
+def test_an_edited_record_goes_with_a_folder_that_gets_another_name(
+    tmp_path,
+    folder,
+    other,
+    edited,
+):
+    """The paths are the keys. The records that nobody edited tell the new
+    name."""
+    refuge = {
+        "refuges/marsh/refuge.yaml": "name: Marsh\n",
+        "refuges/marsh/tracks/1.yaml": "name: Otter\n",
+        "refuges/marsh/tracks/2.yaml": "name: Heron\n",
+    }
+    moved = {
+        path.replace(folder, other, 1): "name: Reed\n" if path.endswith(edited) else text
+        for path, text in refuge.items()
+    }
+    both = rules(refuges=PATH, tracks=PATH)
+
+    assert elsewhere(tmp_path, both | refuge, both | moved) == {
+        path: path.replace(folder, other, 1)
+        for path in ("refuges/marsh", "refuges/marsh/tracks/1.yaml", "refuges/marsh/tracks/2.yaml")
+    }
+
+
+@pytest.mark.parametrize("folder", ["north", "south"], ids=["the old one is still there", "the new one was there"])
+def test_a_folder_that_some_records_left_has_no_other_name(tmp_path, folder):
+    """The first track moves, and the second one is another one."""
+    both = rules(tracks=PATH) | {f"tracks/{folder}/3.yaml": "name: Fern\n"}
+    before = {"tracks/north/1.yaml": "name: Otter\n", "tracks/north/2.yaml": "name: Heron\n"}
+    after = {"tracks/south/1.yaml": "name: Otter\n", "tracks/south/2.yaml": "name: Reed\n"}
+
+    assert elsewhere(tmp_path, both | before, both | after) == {
+        "tracks/north/1.yaml": "tracks/south/1.yaml",
+        "tracks/north/2.yaml": None,
+    }
+
+
+def test_an_edited_record_goes_with_the_one_around_it_to_the_folder_of_another_one(
+    tmp_path,
+):
+    """Two refuges exchange their folders, and one of them has a track."""
+    before = rules(tracks=PATH) | MARSH | FERN | {"refuges/marsh/tracks/1.yaml": "name: Otter\n"}
+    after = rules(tracks=PATH) | {
+        "refuges/marsh/refuge.yaml": FERN["refuges/fern/refuge.yaml"],
+        "refuges/fern/refuge.yaml": MARSH["refuges/marsh/refuge.yaml"],
+        "refuges/fern/tracks/1.yaml": "name: Otter Loop\n",
+    }
+
+    assert elsewhere(tmp_path, before, after) == {
+        "refuges/marsh": "refuges/fern",
+        "refuges/marsh/tracks/1.yaml": "refuges/fern/tracks/1.yaml",
+        "refuges/fern": "refuges/marsh",
+    }
+
+
 # --- records with equal files -------------------------------------------------
 
 
