@@ -1268,7 +1268,8 @@ def test_the_facts_of_a_source_are_the_same_each_time_and_wherever_it_lies(
     )
     first = data.facts(FOLDER, QUILLBROOK)
 
-    assert first.problems and first.statements and first.paths and first.asked == ()
+    assert first.problems and first.statements and first.paths
+    assert first.asked == ((("parent path", ""), QUILLBROOK.path),)
     assert data.facts(FOLDER, QUILLBROOK) == first
     assert data.facts(moved, QUILLBROOK) == first
     assert signature(data.rules, data.candidate(FOLDER), QUILLBROOK) == signature(

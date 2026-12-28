@@ -142,7 +142,7 @@ class Regions(NodeManifest):
 '''
 
 RESERVES = '''\
-from graphstage import FieldIdentity, NodeManifest
+from graphstage import FieldIdentity, NodeManifest, PathIdentity
 
 
 class Agencies(NodeManifest):
@@ -154,9 +154,8 @@ class Agencies(NodeManifest):
 {project}
 
 class Notes(NodeManifest):
-    """Its records have their path as their key."""
-
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.rpartition("/")[2].startswith("note-")

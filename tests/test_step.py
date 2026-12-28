@@ -49,11 +49,13 @@ class Agencies(NodeManifest):
 NOTES = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
 """
 BY_CODE = AGENCIES.replace('FieldIdentity("id")', 'FieldIdentity("code")')
+BY_FILE = AGENCIES.replace('FieldIdentity("id")', "PathIdentity()")
 
 QUILLBROOK = "refuges/quillbrook/refuge.yaml"
 FERNHOLLOW = "refuges/fernhollow/refuge.yaml"
@@ -824,10 +826,10 @@ class Tracks(NodeManifest):
     ("before", "after"),
     [
         (AGENCIES, BY_CODE),
-        (AGENCIES, AGENCIES.replace('    identity = FieldIdentity("id")\n', "")),
-        (AGENCIES.replace('    identity = FieldIdentity("id")\n', ""), AGENCIES),
+        (AGENCIES, BY_FILE),
+        (BY_FILE, AGENCIES),
     ],
-    ids=["another field", "no identity any more", "an identity for the first time"],
+    ids=["another field", "the path in place of a field", "a field in place of the path"],
 )
 def test_rules_that_give_unchanged_files_another_key_are_refused(
     tmp_path,
@@ -853,7 +855,7 @@ def test_rules_that_give_unchanged_files_another_key_are_refused(
     "change",
     [
         {"manifests/agencies.py": BY_CODE},
-        {"manifests/notes.py": NOTES.replace('"Note"\n', '"Note"\n    identity = FieldIdentity("id")\n')},
+        {"manifests/notes.py": NOTES.replace("PathIdentity()", 'FieldIdentity("id")')},
     ],
     ids=["the same keys from another field", "a manifest without records"],
 )

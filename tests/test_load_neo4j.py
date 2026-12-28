@@ -80,7 +80,7 @@ THREE = TWO | {"refuges/otterbank.yaml": "id: refuge-otterbank\nname: Otterbank 
 OTHER_RULES = {"manifests/reserves.py": RESERVES.replace('label = "Agency"', 'labels = ("Agency", "Office")')}
 
 # The refuges have their paths as their keys.
-OTHER_KEYS = {"manifests/reserves.py": RESERVES.replace('    identity = FieldIdentity("id")\n    edges', "    edges")}
+OTHER_KEYS = {"manifests/reserves.py": RESERVES.replace('FieldIdentity("id")\n    edges', "PathIdentity()\n    edges")}
 
 
 def repository(tmp_path: Path, *commits: Files) -> tuple[Compiler, list[str]]:

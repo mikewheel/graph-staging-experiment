@@ -125,7 +125,7 @@ Plan: 698fe2b -> 305bb99
 Phase 1 — create nodes:
   + (bob :Person) props: id, name, team
 Pending references (each waits for a record):
-  ? (bob)-[MEMBER_OF]->(mna)  [no source has the key mna]
+  ? (bob)-[MEMBER_OF]->(mna)  [no record has the key or the path mna]
 Summary: 1 op(s), 1 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
@@ -391,7 +391,7 @@ On the branch `e1-fail`, the rule for `team` has no `on_missing="defer"`, so the
 $ gse plan fdcdc8d 94cf918
 Plan: fdcdc8d -> 94cf918
 Errors (plan is UNAPPLIABLE):
-  x DANGLING_REF people/alice.yaml: team: no source has the key analytics
+  x DANGLING_REF people/alice.yaml: team: no record has the key or the path analytics; the record that had it is gone
       rule: manifests/people.py: People.edges[0] (team MEMBER_OF)
 Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 1 error(s)
 
