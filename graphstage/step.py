@@ -133,6 +133,7 @@ class Step:
                     old.rules != new.rules
                     and not _left_its_key(was, now)
                     and not _have_other_files(was, now)
+                    and not self._is_within_another_key(was, now)
                 )
                 (self.refused if by_the_rules else self.rekeyed).append((was, now))
 
@@ -210,6 +211,14 @@ class Step:
             for given, was in left.items()
             if given in alike
         }
+
+    def _is_within_another_key(self, was: Source, now: Source) -> bool:
+        """Whether two keys start with that of the record around and go on
+        alike. A move changes such a key, and so does another key of that
+        record."""
+        own = _own_part(self.old, was)
+
+        return own is not None and own == _own_part(self.new, now)
 
     # --- records with another key ---------------------------------------------
 
@@ -378,7 +387,6 @@ class Step:
         return f"the record that had it is at {path}", _renamed(text, path)
 
 
-
 def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     return {
         source.facts.key: source
@@ -438,6 +446,15 @@ def _left_its_key(was: Source, now: Source) -> bool:
     """Whether a record that had its path as its key has moved. It becomes
     another node under any rules."""
     return was.facts.key == was.path != now.path
+
+
+def _own_part(compiled: Compiled, source: Source) -> str | None:
+    """What a key has after that of the record around and a slash, or None for
+    one that does not start with it."""
+    around = compiled.sources.get(source.parent)
+    start = around and f"{around.facts.key}/"
+
+    return source.facts.key.removeprefix(start) if start and source.facts.key.startswith(start) else None
 
 
 def _renamed(was: Key, now: Key) -> str:

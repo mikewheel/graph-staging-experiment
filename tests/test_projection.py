@@ -182,7 +182,7 @@ def test_flatten_gives_a_property_for_each_name_of_a_mapping(tmp_path):
     [
         ("address: 4 Pennywhistle Lane", "address: is text, and flatten takes a mapping"),
         ("address:", "address: has no value; leave the field out"),
-        ("address: {street: {name: Lane}}", "address.street: is a mapping, and a property holds one value"),
+        ("address: {street: [{name: Lane}]}", "address.street: is a list of mappings, and a property holds one"),
         ("address: {street: }", "address.street: has no value; leave the field out"),
     ],
 )
@@ -237,12 +237,12 @@ flatten = ("address",)
 
 def project(self, ctx, node):
     super().project(ctx, node)
-    node.set("lat", ctx.data()["address"]["at"]["lat"], at="address.at.lat")
+    node.set("floors", len(ctx.data()["address"]["rooms"]), at="address.rooms")
 """
 
-    assert props(track(tmp_path, "address: {village: Tamberly, at: {lat: 1.5}}\n", body)) == {
+    assert props(track(tmp_path, "address: {village: Tamberly, rooms: [{floor: 1}, {floor: 2}]}\n", body)) == {
         "address_village": "Tamberly",
-        "lat": 1.5,
+        "floors": 2,
     }
 
 
@@ -287,16 +287,12 @@ sources:
             },
         ),
         (
-            "contact: {phone: 555 0142, address: {street: 4 Pennywhistle Lane, at: {lat: 1.5}}}\n",
-            {
-                "contact_phone": "555 0142",
-                "contact_address_street": "4 Pennywhistle Lane",
-                "contact_address_at_lat": 1.5,
-            },
-        ),
-        (
             "contact: {phone: 555 0142, open: [{day: Monday}, {day: Friday}]}\n",
             {"contact_phone": "555 0142", "contact_open_day": ["Monday", "Friday"]},
+        ),
+        (
+            "contact: {phone: 555 0142, office: {open: [{day: Monday}, {day: Friday}]}}\n",
+            {"contact_phone": "555 0142", "contact_office_open_day": ["Monday", "Friday"]},
         ),
     ],
 )
@@ -353,21 +349,22 @@ def test_a_list_whose_entries_share_no_name_gets_no_lines(
     )
 
 
-def test_a_group_inside_a_flattened_group_is_said_to_be_out_of_reach(tmp_path):
-    """The lines name no field of the group, because a group of another record
-    can have others."""
-    fields = "contact: {'the {office}': {phone: 555 0142, fax: 555 0143}}\n"
-    [problem] = track(tmp_path, fields, 'flatten = ("contact",)\n').problems
+def test_the_lines_for_a_group_that_no_declaration_can_name_read_any_group(
+    tmp_path,
+):
+    """They name no field of the group, because that of another record can
+    have others."""
+    [problem] = track(tmp_path, "'the {office}.': {phone: 555 0142, fax: 555 0143}\n").problems
 
-    assert problem.place == "contact.the {office}"
+    assert problem.place == "the {office}."
     assert problem.message == (
-        "is a mapping, and a property holds one value or a list of values. flatten goes one level deep, "
-        'ignore_fields = ("contact.the {office}",) leaves it out, and these lines give properties, in '
+        "is a mapping, and a property holds one value or a list of values. "
+        'ignore_fields = ("the {office}.",) leaves it out, and these lines give properties, in '
         "`def project(self, ctx, node):` after `super().project(ctx, node)`:\n"
         "    record = ctx.data()\n\n"
-        '    if "the {office}" in record.get("contact", {}):\n'
-        '        for name, value in record["contact"]["the {office}"].items():\n'
-        '            node.set(f"contact_the {{office}}_{name}", value, at=f"contact.the {{office}}.{name}")'
+        '    if "the {office}." in record:\n'
+        '        for name, value in record["the {office}."].items():\n'
+        '            node.set(f"the {{office}}._{name}", value, at=f"the {{office}}..{name}")'
     )
 
 

@@ -387,6 +387,12 @@ class SourceDocument:
 
         return file, place[:end]
 
+    def names_of(self, field: str) -> list[str]:
+        """The names that lead to the field of a rule, which can lie in a
+        mapping, as `contact.agency` does. A field of the record whose own name
+        holds the dot comes first."""
+        return [field] if field in self.files else field.split(".")
+
     def has(self, place: str) -> bool:
         """Whether the document has a place without positions, such as
         `sources[].url`."""

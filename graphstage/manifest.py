@@ -102,6 +102,34 @@ def field_problem(name: object) -> str | None:
     return None
 
 
+def path_problem(name: object) -> str | None:
+    """For the field of an `EdgeRule`: the name of one, or the names that lead
+    to one inside a mapping, such as `contact.agency`."""
+    if not isinstance(name, str) or not re.search(r"[\[\].]", name):
+        return field_problem(name)
+
+    in_entries = re.fullmatch(r"([^\[\]]+)\[\d*\]\.([^\[\].]+)", name)
+
+    if in_entries:
+        return (
+            f"names the field {name!r}, which lies in the entries of a list; write {in_entries[1]!r} and "
+            f"key_from={in_entries[2]!r}"
+        )
+
+    listed = re.fullmatch(r"([^\[\]]+)\[\d*\]", name)
+
+    if listed:
+        return f"names the field {name!r}; write {listed[1]!r}, also for a field that holds a list"
+
+    if not re.search(r"[\[\]]", name) and all(name.split(".")):
+        return None
+
+    return (
+        f"names the field {name!r}, and takes the name of a field, or names with a dot between them, such as "
+        "'contact.agency'"
+    )
+
+
 def call_problem(function: object, *arguments: str) -> str | None:
     """For a value that is called with the named arguments. A function whose
     parameters Python cannot tell passes."""
@@ -438,6 +466,18 @@ class EdgeRule:
     gives no relationship. An empty list is an error, and so are two entries
     with one type that lead to one record.
 
+    **In each form, the field can lie in a mapping.** Its name is then the
+    names that lead to it, with a dot between them::
+
+        contact:                          EdgeRule("contact.agency", "CONTACT")
+          phone: "5550134"
+          agency: agency-fernhollow
+
+        (refuge-quillbrook)-[CONTACT]->(agency-fernhollow)
+
+    The rule gives the relationship alone. `NodeManifest.flatten` gives a
+    property for each value in the mapping, also for this one.
+
     A reference is the key of the other record or its path from the root of the
     repository::
 
@@ -463,6 +503,13 @@ class EdgeRule:
         ``props_from={"since": "member_since"}`` copies the field
         `member_since` to the property `since`.
 
+    `position_as`
+        The name of a property for the place in the list, counted from 1. The
+        rule ``EdgeRule("near", "NEAR", position_as="position")`` gives::
+
+            (refuge-quillbrook)-[NEAR {position: 1}]->(refuge-fernhollow)
+            (refuge-quillbrook)-[NEAR {position: 2}]->(refuge-otterbank)
+
     `incoming`
         ``True`` turns the relationship around, so that it starts at the other
         node and ends at this one.
@@ -476,14 +523,16 @@ class EdgeRule:
     type_from: str | None = None
     key_from: str | None = None
     props_from: Sequence[str] | Mapping[str, str] = ()
+    position_as: str | None = None
     incoming: bool = False
 
     def __post_init__(self) -> None:
-        _require("EdgeRule", "field", field_problem(self.field))
+        _require("EdgeRule", "field", path_problem(self.field))
         _keep_plain(self, "field")
         owner = f'EdgeRule("{self.field}")'
         self._check_the_type(owner)
         self._check_the_entry(owner)
+        self._check_the_position(owner)
         _require(owner, "target", gate_problem(self.target))
         _require(owner, "on_missing", choice_problem(self.on_missing, "fail", "defer"))
 
@@ -545,6 +594,19 @@ class EdgeRule:
             for name, read in pairs
         )
         object.__setattr__(self, "props_from", plain)
+
+    def _check_the_position(self, owner: str) -> None:
+        if self.position_as is None:
+            return
+
+        _require(owner, "position_as", property_problem(self.position_as))
+        _keep_plain(self, "position_as")
+
+        if self.position_as in dict(self.props_from):
+            raise ValueError(
+                f"{owner}: position_as and props_from both give the property {self.position_as}; choose another "
+                "name for one of them"
+            )
 
 
 @dataclass(frozen=True)
@@ -625,13 +687,32 @@ class FieldIdentity:
 
     The node keeps its key when the file or the folder moves. An edit of the
     field gives another node: the old one is deleted and a new one created. A
-    reference to the record holds its key or its path."""
+    reference to the record holds its key or its path.
+
+    ``within_parent=True`` is for a field that is unique in one folder alone,
+    such as a number. The key starts with that of the record around it, as in
+    `refuge-quillbrook/2` for::
+
+        refuges/quillbrook-preserve/      id: refuge-quillbrook
+          tracks/otter-loop.yaml          number: 2
+                                          identity = FieldIdentity("number", within_parent=True)
+
+    A record that moves to the folder of another record then becomes another
+    node, and one that lies in no other record is an error."""
 
     field: str
+    _: KW_ONLY
+    within_parent: bool = False
 
     def __post_init__(self) -> None:
         _require("FieldIdentity", "field", field_problem(self.field))
         _keep_plain(self, "field")
+
+        if not isinstance(self.within_parent, bool):
+            raise ValueError(
+                f'FieldIdentity("{self.field}"): within_parent must be True or False, got '
+                f"{shown(self.within_parent)}"
+            )
 
 
 @dataclass(frozen=True)
@@ -749,7 +830,8 @@ class NodeManifest:
         Fields that hold a mapping whose values become properties:
         ``flatten = ("address",)`` gives `address_street` and `address_village`.
         ``flatten = {"address": "home_"}`` sets another prefix and gives
-        `home_street`, and ``{"address": ""}`` gives `street`.
+        `home_street`, and ``{"address": ""}`` gives `street`. A mapping inside
+        the mapping is taken too, as in `address_gate_code`.
 
     `ignore_fields`
         Fields that are left out of the graph on purpose. In

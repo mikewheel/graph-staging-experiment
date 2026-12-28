@@ -649,6 +649,9 @@ class _Evaluation:
             else:
                 key = self._key_in_a_field(identity, loaded, document)
 
+                if identity.within_parent:
+                    key = self._key_within_the_parent(key, identity, loaded, document)
+
             keys.setdefault(key, loaded)
 
         if None in keys:
@@ -719,6 +722,44 @@ class _Evaluation:
 
         return None
 
+    def _key_within_the_parent(
+        self,
+        own: str | None,
+        identity: FieldIdentity,
+        loaded: Loaded,
+        document: SourceDocument,
+    ) -> str | None:
+        """The key of the record around and the own one after it, or None after
+        noting what is wrong."""
+        if self.parent is None:
+            self.findings.problem(
+                "NEEDS_PARENT",
+                ("", ""),
+                f"has no key, because {loaded.name} puts that of the record around it before the field "
+                f"{identity.field}, and no folder around this one is a record",
+                _name(loaded, "identity"),
+            )
+
+            return None
+
+        if own is None:
+            return None
+
+        key = f"{self.parent.key}/{own}"
+        problem = key_problem(key)
+
+        if problem is None:
+            return key
+
+        self.findings.problem(
+            "BAD_VALUE",
+            document.locate(identity.field),
+            f"the key, which starts with that of the record around, {problem}",
+            _name(loaded, "identity"),
+        )
+
+        return None
+
     # --- the node -------------------------------------------------------------
 
     def _note_the_declared_names(
@@ -785,12 +826,13 @@ class _Evaluation:
 
         for taker in takers:
             for number, rule in enumerate(taker.loaded.edges):
-                value = document.fields.get(rule.field, ABSENT)
+                name = _edge_name(taker.loaded, number)
+                names = document.names_of(rule.field)
+                value = self._value_at(names, name, document)
 
                 if value is ABSENT:
                     continue
 
-                name = _edge_name(taker.loaded, number)
                 self.used.add(name)
                 self.used.update(
                     part
@@ -803,7 +845,7 @@ class _Evaluation:
 
                 done.add(rule)
                 self.reading.reads.note_entries(value, fields_of_an_entry(rule))
-                file = document.files[rule.field]
+                file = document.files[names[0]]
 
                 for found in statements_of(rule, name, file, value, self.rules):
                     if isinstance(found, Statement):
@@ -811,6 +853,57 @@ class _Evaluation:
                     else:
                         code, place, message = found
                         self.findings.problem(code, (file, place), message, name)
+
+    def _value_at(
+        self,
+        names: list[str],
+        rule: str,
+        document: SourceDocument,
+    ) -> object:
+        """The value to which these names lead, one mapping after another.
+        ABSENT when the record lacks it, and after noting a value on the way
+        that is no mapping."""
+        value: object = document.fields
+        place = ""
+
+        for name in names:
+            if not isinstance(value, dict):
+                self._refuse_what_is_no_mapping(value, document.locate(place), name, rule)
+
+                return ABSENT
+
+            value = value.get(name, ABSENT)
+
+            if value is ABSENT:
+                break
+
+            place = below(place, name)
+
+        return value
+
+    def _refuse_what_is_no_mapping(
+        self,
+        value: object,
+        where: tuple[str, str],
+        name: str,
+        rule: str,
+    ) -> None:
+        """Note a value in which a rule looks for the field `name`. The
+        default projection can have found it wrong already."""
+        if any(
+            (found.file, found.place) == where
+            for found in self.findings.problems
+        ):
+            return
+
+        message = f"is {kind_of(value)}, and a mapping with the field {name} belongs here"
+
+        if value is None:
+            message = "has no value; leave it out"
+        elif isinstance(value, list):
+            message += "; key_from reads a field of each entry of a list"
+
+        self.findings.problem("BAD_REFERENCE", where, message, rule)
 
     def _apply_the_parent_rules(self, takers: list[_Asked]) -> None:
         """For each manifest the first ParentEdge that fits the parent, and
@@ -987,6 +1080,11 @@ class _Evaluation:
         ]
         loaded = next(filter(lambda each: each.projects, manifests), manifests[0])
         nested = self.findings.nested
+        in_entries = tuple(
+            f"{field}{end}"
+            for field in field_rules.entries
+            for end in ".["
+        )
         faulty = {
             found.place
             for found in self.findings.problems
@@ -1001,8 +1099,11 @@ class _Evaluation:
                 advice = f"a rule looked for {missed} and did not find it"
             elif place in nested:
                 advice = how_to_take(nested[place])
-            elif re.split(r"\[|\.", pattern)[0] in field_rules.entries:
+            elif pattern.startswith(in_entries):
                 advice = f"props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
+            elif not loaded.projects and pattern.partition(".")[0] in field_rules.around:
+                outer = pattern.partition(".")[0]
+                advice = f'flatten = ("{outer}",) makes a property of each value in {outer}, and {leaves_out}'
             elif place in document.files:
                 advice = f"node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
             else:

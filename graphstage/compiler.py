@@ -45,7 +45,7 @@ from .values import Value, same_value
 A number that is raised when a commit compiles to another graph than before. A
 graph that was loaded under another one is compared whole before it is changed.
 """
-COMPILE_VERSION = 1
+COMPILE_VERSION = 2
 
 
 _Kept = dict[str, Entry]  # by signature
@@ -508,12 +508,24 @@ class _Together:
         return paths.union(_WORD.findall(text)), text
 
     def _is_to_come(self, text: str) -> bool:
-        """Whether a reference can lead to a record that has no key yet."""
+        """Whether a reference can lead to a record that has no key yet. The
+        file of one with its key within that of the record around holds the
+        last part of it alone."""
         words, files = self._without_a_key
 
-        return any(
+        if any(
             spelling in words or (not _WORD.fullmatch(spelling) and spelling in files)
             for spelling in (text.encode(), json.dumps(text)[1:-1].encode())
+        ):
+            return True
+
+        around, slash, own = text.rpartition("/")
+
+        return (
+            slash != ""
+            and self.rules.nests_keys
+            and self._is_to_come(own)
+            and (around in self.holders or self._is_to_come(around))
         )
 
     def _resolve_statement(

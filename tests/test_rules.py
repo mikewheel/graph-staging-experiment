@@ -31,6 +31,7 @@ from graphstage.manifest import (
     NodeManifest,
     ParentEdge,
     Part,
+    PathIdentity,
     any_of,
     canon,
     property_problem,
@@ -138,8 +139,34 @@ def test_a_mapping_gives_a_property_another_name_than_its_field():
             "field names the field 'managers[]'; write 'managers', also for a field that holds a list",
         ),
         (
-            lambda: EdgeRule("address.region", "IN_REGION"),
-            "field names the field 'address.region', and takes one name, where this is a path",
+            lambda: EdgeRule("address..region", "IN_REGION"),
+            "field names the field 'address..region', and takes the name of a field, or names with a dot between "
+            "them, such as 'contact.agency'",
+        ),
+        (
+            lambda: EdgeRule("managers[].agency", "MANAGED_BY"),
+            "field names the field 'managers[].agency', which lies in the entries of a list; write 'managers' and "
+            "key_from='agency'",
+        ),
+        (
+            lambda: EdgeRule("contact.agents[0]", "CONTACT", key_from="agency"),
+            "field names the field 'contact.agents[0]'; write 'contact.agents', also for a field that holds a list",
+        ),
+        (
+            lambda: EdgeRule("near", "NEAR", position_as="_key"),
+            "position_as names the property _key, which graphstage writes for itself",
+        ),
+        (
+            lambda: EdgeRule("near", "NEAR", position_as=1),
+            "position_as names the property 1, and a name is text that is not empty",
+        ),
+        (
+            lambda: EdgeRule("links", "NEAR", key_from="to", props_from=("place",), position_as="place"),
+            "position_as and props_from both give the property place; choose another name for one of them",
+        ),
+        (
+            lambda: FieldIdentity("number", within_parent="yes"),
+            "within_parent must be True or False, got 'yes'",
         ),
         (
             lambda: EdgeRule("links", type_from="type", key_from="to.id"),
@@ -422,6 +449,7 @@ class Tracks(NodeManifest):
 AGENCIES = '''\
 class Agencies(NodeManifest):
     label = "Agency"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("agencies/")
@@ -439,7 +467,7 @@ def test_the_rules_hold_what_the_manifests_declare(tmp_path):
     agencies, refuges = rules.manifests
 
     assert (agencies.dataset, agencies.qualname) == ("reserves/agencies", "reserves/agencies.Agencies")
-    assert (agencies.file, agencies.folder, agencies.identity) == (True, None, None)
+    assert (agencies.file, agencies.folder, agencies.identity) == (True, None, PathIdentity())
     assert agencies.parent_required is False
     assert not agencies.projects
     assert refuges.labels == {"Refuge"}
@@ -608,7 +636,12 @@ class Tracks(NodeManifest):
         ('parent_required = "yes"', "parent_required must be True, False or a method (self, ctx)"),
         ("parent_required = lambda self: True", "parent_required is called with (ctx), and takes"),
         ('flatten = "address"', "flatten must be a tuple of names, got the text 'address'"),
-        ('flatten = ("address.at",)', "flatten names the field 'address.at', and takes one name"),
+        (
+            'flatten = ("address.at",)',
+            "flatten names the field 'address.at'; write 'address', which takes each mapping in it too",
+        ),
+        ('flatten = ("address[]",)', "flatten names the field 'address[]'; write 'address'"),
+        ('flatten = (".address",)', "flatten names the field '.address', and takes one name"),
         ('flatten = {"stops[]": ""}', "flatten names the field 'stops[]'; write 'stops'"),
         ('flatten = {"address": None}', "flatten must give each field a prefix that is text"),
         ('ignore_fields = "notes"', "ignore_fields must be a tuple of names, got the text 'notes'"),

@@ -286,7 +286,8 @@ def test_an_identity_with_code_of_its_own_is_refused(tmp_path):
     error = load_error(tmp_path, SLUG)
 
     assert error.detail == (
-        "Things.identity must be FieldIdentity(\"id\"), PathIdentity() or None, got Slug(field='id')"
+        "Things.identity must be FieldIdentity(\"id\"), PathIdentity() or None, got "
+        "Slug(field='id', within_parent=False)"
     )
 
 
@@ -2959,10 +2960,10 @@ def test_a_folder_with_the_name_of_a_module_is_a_folder(tmp_path):
         (
             'rule = EdgeRule("region", "IN_REGION", optional=True)',
             "argument 'optional'; EdgeRule takes field, type, target, on_missing, type_from, key_from, props_from, "
-            "incoming",
+            "position_as, incoming",
         ),
-        ('key = FieldIdentity("isbn", "no")', "3 were given; FieldIdentity takes field"),
-        ("key = FieldIdentity()", "argument: 'field'; FieldIdentity takes field"),
+        ('key = FieldIdentity("isbn", "no")', "3 were given; FieldIdentity takes field, within_parent"),
+        ("key = FieldIdentity()", "argument: 'field'; FieldIdentity takes field, within_parent"),
     ],
 )
 def test_a_wrong_name_of_graphstage_comes_with_what_to_write(

@@ -13,10 +13,10 @@ import re
 import sys
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import islice
 
-from .document import Reads, SourceDocument, below
+from .document import Document, Reads, SourceDocument, below
 from .gitio import is_data_name
 from .manifest import (
     PLAIN_NAME,
@@ -129,17 +129,27 @@ class Findings:
 
 @dataclass(frozen=True)
 class FieldRules:
-    """What the manifests of a source declare about its fields, joined."""
+    """What the manifests of a source declare about its fields, joined. A
+    field in a mapping stands under its place, such as `contact.agency`."""
 
     flatten: Mapping[str, tuple[str, ...]]  # from a field to its prefixes, one for most fields
     ignored: frozenset[str]
     entries: frozenset[str]  # fields that a rule with key_from reads
     references: frozenset[str]  # fields that another EdgeRule reads
 
+    @cached_property
+    def around(self) -> frozenset[str]:
+        """The mappings that the fields of an EdgeRule lie in."""
+        return frozenset(
+            field[:dot.start()]
+            for field in self.entries | self.references
+            for dot in re.finditer(r"\.", field)
+        )
+
     def missed(self, document: SourceDocument, field: str) -> str | None:
         """A field that a rule reads, that the record lacks, and whose name is
         close to this one."""
-        named = [*self.flatten, *sorted(self.entries | self.references)]
+        named = [*self.flatten, *sorted(self.entries | self.references | self.around)]
 
         return near(field, [
             other
@@ -443,12 +453,13 @@ def _line_of_the_rule() -> str:
 def take_the_fields(node: Node, alone: bool = False) -> None:
     """Give a property for each field of the document, apart from those in
     `ignore_fields` and those that a rule with `key_from` reads. A field of
-    `flatten` gives a property for each name in it.
+    `flatten` gives a property for each value in it, at any depth.
 
     A mapping that `flatten` does not name, and a list of mappings, are left
     for the lines after `super().project(ctx, node)`. `alone` says that no
     manifest of the record defines `project`. Nothing else can read such a
-    value then, so it is an error that says how to take it."""
+    value then, so it is an error that says how to take it. A mapping that the
+    field of an EdgeRule lies in needs nothing more."""
     field_rules, document, reads = node._field_rules, node._document, node._reads
 
     for name, value in dict.items(document.fields):
@@ -456,30 +467,68 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
             continue
 
         if name in field_rules.flatten and isinstance(value, dict):
-            reads.log.append((document.fields, name))
-
-            for inner, content in dict.items(value):
-                if below(name, inner) in field_rules.ignored:
-                    continue
-
-                for prefix in field_rules.flatten[name]:
-                    _take(node, (name, inner), prefix + inner, content, alone)
+            for prefix in field_rules.flatten[name]:
+                _flatten(node, document.fields, (name,), prefix, alone)
         elif name in field_rules.flatten:
             problem = value_problem(value) if value is None else f"is {kind_of(value)}, and flatten takes a mapping"
             node._problem("BAD_VALUE", name, problem, None)
             reads.taken.add(name)
-        elif name in field_rules.entries:
+        elif isinstance(value, dict) and value and name in field_rules.around:
             continue
-        elif type(value) not in SCALARS and name in field_rules.references and value_problem(value):
-            reads.taken.add(name)
-
-            if _holds_keys(value):  # Otherwise the rule that reads the field reports what is wrong with it.
-                node._problem("BAD_VALUE", name, value_problem(value), None)
-        else:
+        elif not _is_left_to_a_rule(node, name, value):
             _take(node, (name,), name, value, alone)
 
             if type(value) is str and is_data_name(value) and name not in field_rules.references:
                 node._findings.paths.append(PathReference(canon(name), value, document.files[name], name))
+
+
+def _flatten(
+    node: Node,
+    holder: Document,
+    path: tuple[str, ...],
+    prefix: str,
+    alone: bool,
+) -> None:
+    """Give a property for each value in a mapping, to which `path` leads and
+    which is a field of `holder`. The values of a mapping in it get its name
+    as a further prefix."""
+    mapping = dict.__getitem__(holder, path[-1])
+    node._reads.log.append((holder, path[-1]))
+
+    for name, value in dict.items(mapping):
+        inner = (*path, name)
+        place = ".".join(inner)
+
+        if place in node._field_rules.ignored or _is_left_to_a_rule(node, place, value):
+            continue
+
+        if isinstance(value, dict):
+            _flatten(node, mapping, inner, f"{prefix}{name}_", alone)
+        else:
+            _take(node, inner, prefix + name, value, alone)
+
+
+def _is_left_to_a_rule(
+    node: Node,
+    place: str,
+    value: object,
+) -> bool:
+    """Whether an EdgeRule alone reads a value: the entries of one with
+    `key_from`, and what no property can hold in the field of another one."""
+    field_rules = node._field_rules
+
+    if place in field_rules.entries:
+        return True
+
+    if type(value) in SCALARS or place not in field_rules.references or not value_problem(value):
+        return False
+
+    node._reads.taken.add(place)
+
+    if _holds_keys(value):  # Otherwise the rule that reads the field reports what is wrong with it.
+        node._problem("BAD_VALUE", place, value_problem(value), None)
+
+    return True
 
 
 def _holds_keys(value: object) -> bool:
@@ -575,25 +624,26 @@ def _is_a_list_of_mappings(value: list) -> bool:
 
 def how_to_take(nested: Nested) -> str:
     """What to write in the manifest for a mapping or a list of mappings."""
-    top, value = nested.path[0], nested.value
+    value = nested.value
     leaves_out = f"ignore_fields = ({_quoted(nested.place)},) leaves it out"
-    is_a_field = len(nested.path) == 1 and field_problem(top) is None  # one that flatten and an EdgeRule can name
+    is_a_field = not any(map(field_problem, nested.path))  # one that flatten and an EdgeRule can name
 
-    if isinstance(value, dict) and is_a_field:
-        return f"flatten = ({_quoted(top)},) makes a property of each value in it, and {leaves_out}"
+    if isinstance(value, dict) and is_a_field and len(nested.path) == 1:
+        return f"flatten = ({_quoted(nested.place)},) makes a property of each value in it, and {leaves_out}"
 
     lines = list(islice(_lines_for(nested.prop, _read(nested.path), nested.place, value), _MOST_LINES))
     ways = ""
 
-    if len(nested.path) > 1:
-        ways = "flatten goes one level deep, "
-    elif is_a_field and _is_a_list_of_mappings(value):
-        ways = f"EdgeRule({_quoted(top)}, ..., key_from=...) makes a relationship of each entry, "
+    if is_a_field and isinstance(value, list) and _is_a_list_of_mappings(value):
+        ways = f"EdgeRule({_quoted(nested.place)}, ..., key_from=...) makes a relationship of each entry, "
 
     if not lines:
         return f"{ways}`project` can make properties of it, and {leaves_out}"
 
-    parent = "record" if len(nested.path) == 1 else f"record.get({_quoted(top)}, {{}})"
+    parent = "record" + "".join(
+        f".get({_quoted(name)}, {{}})"
+        for name in nested.path[:-1]
+    )
     body = [
         "record = ctx.data()",
         "",

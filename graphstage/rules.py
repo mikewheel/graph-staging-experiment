@@ -120,6 +120,14 @@ class Rules:
     id: str
     gates: dict[object, Gate]
 
+    @property
+    def nests_keys(self) -> bool:
+        """Whether a key can start with that of the record around."""
+        return any(
+            isinstance(loaded.identity, FieldIdentity) and loaded.identity.within_parent
+            for loaded in self.manifests
+        )
+
     def gate(self, written: object) -> Gate | None:
         """The gate of a `target` as a rule writes it, and None for a target
         that takes any node. Raises ValueError for one that cannot work, which
@@ -362,6 +370,14 @@ def _prefixes(value: object) -> Mapping[str, str]:
     names = _names(list(value) if is_a_mapping else value)
 
     for name in names:
+        outer = name.partition(".")[0]
+
+        if outer and outer != name and "[" not in name:
+            raise _Refused(
+                f"names the field {name!r}; write {outer!r}, which takes each mapping in it too. `project` reads a "
+                "field whose own name holds a dot"
+            )
+
         _refuse(field_problem(name))
 
     if not is_a_mapping:
@@ -434,8 +450,10 @@ _ARGUMENTS = {
     "key_from": "EdgeRule",
     "type_from": "EdgeRule",
     "props_from": "EdgeRule",
+    "position_as": "EdgeRule",
     "on_missing": "EdgeRule",
     "incoming": "EdgeRule",
+    "within_parent": "FieldIdentity",
     "into": "Part",
     "optional": "Part",
 }  # names that a rule or a file of a layout takes, and no manifest

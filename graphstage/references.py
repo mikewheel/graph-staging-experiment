@@ -218,7 +218,7 @@ def statements_of(
     if isinstance(value, list) and not value:
         yield "BAD_REFERENCE", rule.field, "is an empty list; leave the field out"
 
-    for place, element in _elements(rule.field, value):
+    for position, (place, element) in enumerate(_elements(rule.field, value), start=1):
         problems = list(_problems_of(rule, element, rules))
 
         if problems:
@@ -240,10 +240,14 @@ def statements_of(
                 if dict.__contains__(element, field)
             }
 
+        if rule.position_as is not None:
+            props[rule.position_as] = position
+
         first = given.setdefault((type_, key_text(other)), place)
 
         if first != place:
             advice = "write it once" if rule.key_from is None else _ONE_ENTRY
+            advice = advice if rule.position_as is None else _ONE_POSITION
 
             yield "EDGE_CONFLICT", place, f"gives the relationship that {first} gives; {advice}"
 
@@ -266,6 +270,10 @@ def statements_of(
 _ONE_ENTRY = (
     "write one entry, give each a type of its own with type_from, or a record of its own that lies between the "
     "two nodes"
+)
+_ONE_POSITION = (
+    "a relationship holds one position, so write it once, or give each position a record of its own that lies "
+    "between the two nodes"
 )
 
 

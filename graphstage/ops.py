@@ -173,8 +173,8 @@ class PendingEdge(_WithProps):
     reference holds, a key or a path, and the other end is the key of the
     source. `reason` is "no_source" when no record has that key or path, and
     "gate" when the node of the record lacks the labels that the rule asks
-    for, which `gate` then names, such as "Refuge or Reserve". `places` holds the path and the place of each statement that
-    gives the relationship."""
+    for, which `gate` then names, such as "Refuge or Reserve". `places` holds
+    the path and the place of each statement that gives the relationship."""
 
     src: str
     type: str
