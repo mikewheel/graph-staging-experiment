@@ -27,6 +27,7 @@ from .gitio import TreeView, join, repository_of
 from .hints import Hints
 from .keyless import Keyless
 from .loader import load_rules
+from .manifest import FieldIdentity, PathIdentity
 from .mistakes import Mistake, entries
 from .model import Edge, Key, Snapshot
 from .ops import CompileError, CompileWarning, PendingEdge
@@ -62,8 +63,7 @@ class Compiled:
     kinds take. `unused` names the rules that
     applied to nothing, without those for which an error can be the reason.
     `labels` holds those that each manifest declares, by its name in
-    `Facts.matched`, and `kinds` the names of the manifests with an
-    identity."""
+    `Facts.matched`, and `kinds` the identity of each that has one."""
 
     commit: str | None  # None for a tree that no commit names
     tree: str
@@ -80,7 +80,7 @@ class Compiled:
     unclaimed_files: frozenset[str]
     unused: tuple[str, ...]
     labels: Mapping[str, frozenset[str]]
-    kinds: frozenset[str]
+    kinds: Mapping[str, FieldIdentity | PathIdentity]
 
     @cached_property
     def records(self) -> Records:
@@ -249,11 +249,11 @@ def _put_together(
             loaded.qualname: loaded.labels
             for loaded in (rules.manifests if rules else ())
         }),
-        kinds=frozenset(
-            loaded.qualname
+        kinds=MappingProxyType({
+            loaded.qualname: loaded.identity
             for loaded in (rules.manifests if rules else ())
             if loaded.identity is not None
-        ),
+        }),
     )
 
 
