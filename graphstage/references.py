@@ -1,8 +1,11 @@
-"""References from one source to other nodes.
+"""References from one source to other records.
 
 A `Statement` is one reference. `statements_of` gives those of an `EdgeRule`,
 and `node.refer` makes one for each call. The checks of a key, of a
 relationship type and of the properties of a relationship serve both.
+
+A reference holds the key or the path of the other record. Which record that
+is depends on all others of the commit, and `Records` in `sources.py` finds it.
 """
 
 from __future__ import annotations
@@ -32,13 +35,14 @@ SCALARS = frozenset({str, bool, int, float, date, datetime, time})
 
 @dataclass(frozen=True, slots=True)
 class Statement:
-    """One reference of a source to the node with a key.
+    """One reference of a source to another record.
 
     The relationship starts at the source, and at the other node when
-    `incoming` is true. `nesting` is true when a `ParentEdge` gave it."""
+    `incoming` is true. `giver` says what gave it: "EdgeRule", "ParentEdge",
+    "node.refer", or "" for a field without a rule."""
 
     type: str
-    key: str  # of the other node
+    other: str  # the key or the path of the other record
     incoming: bool
     on_missing: str  # "fail" or "defer"
     gate: Gate | None
@@ -46,7 +50,12 @@ class Statement:
     file: str  # name of the file inside the source, "" for the source itself
     place: str  # such as managers[0]
     rule: str  # the line of a manifest, or the name of a declared rule
-    nesting: bool = False
+    giver: str
+
+    def edge(self, own: str, other: str) -> tuple[str, str, str]:
+        """The relationship between the node of the source and the other one,
+        as start, type and end."""
+        return (other, self.type, own) if self.incoming else (own, self.type, other)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +76,8 @@ _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 
 
 def key_problem(value: object) -> str | None:
-    """Why a value cannot be the key of a node, as the rest of a sentence that
-    starts with what holds it, or None for one that can.
+    """Why a value cannot be the key of a node, or a reference to one, as the
+    rest of a sentence that starts with what holds it. None for one that can.
 
     The messages here leave the value out. A rule that reads the wrong field
     meets another value in each record, and that is one mistake."""
@@ -196,15 +205,15 @@ def statements_of(
     value: object,
     rules: Rules,
 ) -> Iterator[Statement | tuple[str, str, str]]:
-    """What a rule gives for the value of its field: a statement for each key
-    or entry, and a code, a place and a message for each problem. `name` is
-    that of the rule, and `file` the one that holds the field.
+    """What a rule gives for the value of its field: a statement for each
+    reference or entry, and a code, a place and a message for each problem.
+    `name` is that of the rule, and `file` the one that holds the field.
 
     Two entries of one field that give one relationship are a problem. Joined,
     the properties of both would be those of one relationship, and the graph
     would hold one where the file states two."""
     gate = rules.gates.get(rule.target)
-    given: dict[tuple[str, str], str] = {}  # from a type and a key to the place that gave them
+    given: dict[tuple[str, str], str] = {}  # from a type and a reference to the place of the first
 
     if isinstance(value, list) and not value:
         yield "BAD_REFERENCE", rule.field, "is an empty list; leave the field out"
@@ -220,10 +229,10 @@ def statements_of(
 
             continue
 
-        key, type_, props = element, rule.type, {}
+        other, type_, props = element, rule.type, {}
 
         if rule.key_from is not None:
-            key = dict.get(element, rule.key_from)
+            other = dict.get(element, rule.key_from)
             type_ = rule.type or dict.get(element, rule.type_from)
             props = {
                 prop: dict.get(element, field)
@@ -231,10 +240,10 @@ def statements_of(
                 if dict.__contains__(element, field)
             }
 
-        first = given.setdefault((type_, key_text(key)), place)
+        first = given.setdefault((type_, key_text(other)), place)
 
         if first != place:
-            advice = "write the key once" if rule.key_from is None else _ONE_ENTRY
+            advice = "write it once" if rule.key_from is None else _ONE_ENTRY
 
             yield "EDGE_CONFLICT", place, f"gives the relationship that {first} gives; {advice}"
 
@@ -242,7 +251,7 @@ def statements_of(
 
         yield Statement(
             type=type_,
-            key=key_text(key),
+            other=key_text(other),
             incoming=rule.incoming,
             on_missing=rule.on_missing,
             gate=gate,
@@ -250,6 +259,7 @@ def statements_of(
             file=file,
             place=place,
             rule=name,
+            giver="EdgeRule",
         )
 
 

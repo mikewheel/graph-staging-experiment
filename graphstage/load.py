@@ -92,7 +92,7 @@ def _from_graph(staged: StagedGraph, compiled: Compiled) -> Plan:
     if staged.ledger is None:
         raise LedgerError(NO_LEDGER)
 
-    as_read = replace(compiled, graph=staged.graph, sources={}, errors=())
+    as_read = replace(compiled, graph=staged.graph, sources={}, errors=(), mistakes=())
     plan = plan_between(as_read, compiled)
 
     return replace(plan, source=None, ledger=staged.ledger.props, strays=staged.strays)

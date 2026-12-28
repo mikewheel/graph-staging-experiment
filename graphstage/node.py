@@ -49,7 +49,7 @@ CODES = frozenset(
     MANIFEST_LOAD_ERROR PARSE_ERROR MISSING_IDENTITY_FIELD NO_IDENTITY IDENTITY_CONFLICT
     DUPLICATE_KEY MARKER_CONFLICT MISSING_PART PART_CONFLICT MISSING_FIELD UNREAD_FIELD
     RULE_ERROR BAD_VALUE BAD_REFERENCE PROPERTY_CONFLICT EDGE_CONFLICT RESERVED_NAME
-    UNLISTED_TYPE UNLISTED_LABEL NEEDS_PARENT NO_RULE_FOR_PARENT DANGLING_REF
+    UNLISTED_TYPE UNLISTED_LABEL NEEDS_PARENT NO_RULE_FOR_PARENT DANGLING_REF AMBIGUOUS_REF
     REIDENTIFICATION_UNSUPPORTED UNCLAIMED_FILE SEVERAL_KINDS BROKEN_PATH REIDENTIFICATION
     PARENT_CHANGED MIXED_TYPES TWO_ANSWERS
     """.split()
@@ -110,7 +110,7 @@ class Findings:
     givers: dict[str, set[tuple[str, str]]] = field(default_factory=dict)  # name -> manifests and places
     labels: set[str] = field(default_factory=set)
     statements: list[Statement] = field(default_factory=list)
-    referred: set[str] = field(default_factory=set)  # keys that `node.refer` was given
+    referred: set[str] = field(default_factory=set)  # keys and paths that `node.refer` was given
     paths: list[PathReference] = field(default_factory=list)
     nested: dict[str, Nested] = field(default_factory=dict)  # by place
     problems: list[Problem] = field(default_factory=list)
@@ -270,12 +270,12 @@ class Node:
         incoming: bool = False,
         at: str | None = None,
     ) -> None:
-        """One relationship with the node that has a key. `target`,
-        `on_missing` and `incoming` are those of `EdgeRule`, and `props` holds
-        the properties of the relationship.
+        """One relationship with another record. `key` is its key or its
+        path. `target`, `on_missing` and `incoming` are those of `EdgeRule`,
+        and `props` holds the properties of the relationship.
 
-        A reference to the key of `ctx.parent` takes the place of the
-        relationship that `GraphRules.nesting` gives."""
+        A reference to `ctx.parent`, by `key` or by `path`, takes the place of
+        the relationship that `GraphRules.nesting` gives."""
         rule = _line_of_the_rule()
         gate = self._findings.rules.gate(target)
         problem = choice_problem(on_missing, "fail", "defer")
@@ -301,7 +301,7 @@ class Node:
                 problems.append((code, f"what node.refer gives {message}", ""))
 
         if (wrong := key_problem(key)) is not None:
-            problems.append(("BAD_REFERENCE", f"the key of the reference {wrong}", ""))
+            problems.append(("BAD_REFERENCE", f"the reference {wrong}", ""))
         else:
             self._findings.referred.add(key_text(key))
 
@@ -318,7 +318,7 @@ class Node:
             self._findings.statements.append(
                 Statement(
                     type=str.__str__(type),
-                    key=key_text(key),
+                    other=key_text(key),
                     incoming=incoming,
                     on_missing=on_missing,
                     gate=gate,
@@ -326,6 +326,7 @@ class Node:
                     file=file,
                     place=found,
                     rule=rule,
+                    giver="node.refer",
                 )
             )
 

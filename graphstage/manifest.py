@@ -394,7 +394,7 @@ class EdgeRule:
     forms. Each example shows fields of the record `refuge-quillbrook` on the
     left, the rule on the right, and what the two give below.
 
-    **The field holds a key, or a list of keys**::
+    **The field holds a reference, or a list of references**::
 
         region: region-harbor             EdgeRule("region", "IN_REGION")
         near:                             EdgeRule("near", "NEAR")
@@ -406,7 +406,7 @@ class EdgeRule:
         (refuge-quillbrook)-[NEAR]->(refuge-otterbank)
 
     **The field holds a list of entries.** `key_from` names the field of an
-    entry that holds the key, and `props_from` the fields that become
+    entry that holds the reference, and `props_from` the fields that become
     properties of the relationship::
 
         managers:                         EdgeRule(
@@ -436,18 +436,27 @@ class EdgeRule:
     The names that end in `_from` are all names of fields of an entry. A field
     that holds one entry is read as a list of one. A record without the field
     gives no relationship. An empty list is an error, and so are two entries
-    with one key and one type.
+    with one type that lead to one record.
+
+    A reference is the key of the other record or its path from the root of the
+    repository::
+
+        region: region-harbor             the record with this key, wherever it lies
+        region: regions/harbor.yaml       the record that lies there, whatever its key is
+
+    The path of a record that is a folder is that of the folder, or of a data
+    file in it that belongs to the record.
 
     `target`
-        Which nodes the key may lead to: a manifest class, ``Label("Agency")``,
-        the name of a module under `manifests/` such as ``"agencies"`` or
-        ``"reserves/agencies"``, or ``any_of(...)`` of these. Without one, any
-        node.
+        Which nodes the reference may lead to: a manifest class,
+        ``Label("Agency")``, the name of a module under `manifests/` such as
+        ``"agencies"`` or ``"reserves/agencies"``, or ``any_of(...)`` of these.
+        Without one, any node.
 
     `on_missing`
-        What to do when no such node has the key. ``"fail"`` makes it an
-        error. ``"defer"`` leaves the relationship out and lists it as pending
-        in every plan, until a commit brings the node.
+        What to do when the reference leads to no such node. ``"fail"`` makes
+        it an error. ``"defer"`` leaves the relationship out and lists it as
+        pending in every plan, until a commit brings the node.
 
     `props_from`
         A mapping gives a property another name than the field has:
@@ -615,7 +624,8 @@ class FieldIdentity:
         id: refuge-quillbrook        identity = FieldIdentity("id")
 
     The node keeps its key when the file or the folder moves. An edit of the
-    field gives another node: the old one is deleted and a new one created."""
+    field gives another node: the old one is deleted and a new one created. A
+    reference to the record holds its key or its path."""
 
     field: str
 
@@ -627,7 +637,8 @@ class FieldIdentity:
 @dataclass(frozen=True)
 class PathIdentity:
     """The key of a node is the path of its file or folder, such as
-    `refuges/quillbrook.yaml`. A record that moves becomes another node."""
+    `refuges/quillbrook.yaml`. A record that moves becomes another node. A
+    reference to the record holds its path."""
 
 
 # --- the classes that a repository extends ------------------------------------

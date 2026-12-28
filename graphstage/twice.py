@@ -179,4 +179,4 @@ def _stated(statement: Statement) -> str:
         for name, value in statement.props.items()
     )
 
-    return f"{statement.type} {'from' if statement.incoming else 'to'} {statement.key}{props and f' ({props})'}"
+    return f"{statement.type} {'from' if statement.incoming else 'to'} {statement.other}{props and f' ({props})'}"

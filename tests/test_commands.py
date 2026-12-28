@@ -765,7 +765,7 @@ refuges/quillbrook
     -[MANAGED_BY]-> agency-tamberly-lands  (role = "owner")
     -[NEAR]-> refuge-otterbank
   waiting for a node:
-    -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key of no record
+    -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key or the path of no record
 """
 
     for what in ("refuge-quillbrook", "refuges/quillbrook/", "./refuges/quillbrook/contact.yaml"):
@@ -964,9 +964,9 @@ managers[0], by manifests/reserves.py: Refuges.edges[0] (managers MANAGED_BY)
 (near NEAR)
     + <-[FLAGSHIP]- agency-tamberly-lands  from agencies/tamberly.yaml: flagship
   waiting for a node:
-    - -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key of no record  from refuge.yaml: near[0], by \
+    - -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key or the path of no record  from refuge.yaml: near[0], by \
 manifests/reserves.py: Refuges.edges[1] (near NEAR)
-    - -[NEAR]-> refuge-otterbank: refuge-otterbank is the key of no record  from refuge.yaml: near[1], by \
+    - -[NEAR]-> refuge-otterbank: refuge-otterbank is the key or the path of no record  from refuge.yaml: near[1], by \
 manifests/reserves.py: Refuges.edges[1] (near NEAR)
 """
 

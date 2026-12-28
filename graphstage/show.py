@@ -160,7 +160,7 @@ def _given(
 
         if by == key:
             edge = (each.src, each.type, each.dst)
-            why = f"is no {each.gate}" if each.gate else "is the key of no record"
+            why = f"is no {each.gate}" if each.gate else "is the key or the path of no record"
             text = f"{_arrow(edge, key, each.props)}: {visible(missing)} {visible(why)}"
             waiting[text] = (text, stated[edge])
 
@@ -196,24 +196,24 @@ def _givers(
 
 def _stated(compiled: Compiled, key: Key | None) -> dict[Edge, str]:
     """The places that state each relationship of a node, also one that the
-    graph lacks, and the rule at each. A file of the node's own source goes
-    without the folder, as in `Facts.origins`."""
+    graph lacks, and the rule at each. A reference stands under the key of the
+    record that it leads to, and under what it holds, as a pending one does. A
+    file of the node's own source goes without the folder, as in
+    `Facts.origins`."""
     found: dict[Edge, list[str]] = {}
-    keys = {
-        path: source.facts.key
-        for source in compiled.sources.values()
-        for path in _paths(source)
-    }
+    records = compiled.records
 
     for source in compiled.sources.values():
         own = source.facts.key
         stated = [
-            ((each.key, each.type, own) if each.incoming else (own, each.type, each.key), each, f", by {each.rule}")
+            (each.edge(own, other), each, f", by {each.rule}")
             for each in source.facts.statements
+            for other in {each.other, *map(_key_of, records.named(each.other))}
         ]
         stated += [
-            ((own, each.type, keys.get(each.path)), each, "")
+            ((own, each.type, records.by_file[each.path].facts.key), each, "")
             for each in source.facts.paths
+            if each.path in records.by_file
         ]
 
         for edge, each, rule in stated:
@@ -225,6 +225,10 @@ def _stated(compiled: Compiled, key: Key | None) -> dict[Edge, str]:
         edge: " and ".join(places)
         for edge, places in found.items()
     }
+
+
+def _key_of(source: Source) -> Key | None:
+    return source.facts.key
 
 
 def _arrow(

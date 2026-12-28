@@ -205,18 +205,13 @@ def test_a_key_that_several_records_have_is_one_error_with_all_places(
 @pytest.mark.parametrize(
     ("key", "message"),
     [
-        ("agency-tamberley", "no source has the key agency-tamberley"),
-        ("agency-tamberly-land", "no source has the key agency-tamberly-land; agency-tamberly-lands is close"),
+        ("agency-tamberley", "no record has the key or the path agency-tamberley"),
         (
-            TAMBERLY,
-            f"no source has the key {TAMBERLY}; the record there has the key agency-tamberly-lands: write that key, "
-            "or set identity = PathIdentity() on Agencies, which makes the path the key",
-        ),
-        (
-            QUILLBROOK,
-            f"no source has the key {QUILLBROOK}; the record there has the key refuge-quillbrook: write that key",
+            "agency-tamberly-land",
+            "no record has the key or the path agency-tamberly-land; agency-tamberly-lands is close",
         ),
         ("track-otter-loop", "track-otter-loop is no Agency; its labels are Track, Walk"),
+        (HARBOR, f"{HARBOR} is no Agency; its labels are Region"),
     ],
 )
 def test_a_reference_without_its_node_is_an_error_at_its_place(
@@ -245,8 +240,8 @@ def test_a_key_with_another_number_is_no_misspelling(tmp_path):
         error.detail
         for error in compiled(tmp_path, files).errors
     ] == [
-        "managers[0]: no source has the key agency-13",
-        "managers[1]: no source has the key agenci-12; agency-12 is close",
+        "managers[0]: no record has the key or the path agency-13",
+        "managers[1]: no record has the key or the path agenci-12; agency-12 is close",
     ]
 
 
@@ -644,33 +639,6 @@ def test_a_path_one_slip_away_from_that_of_a_record_is_a_warning(
     assert not found.errors
 
 
-def test_a_text_that_is_close_to_a_key_and_to_a_path_gets_the_right_one_at_each_place(
-    tmp_path,
-):
-    """The rule of `owner` looks for a key, and `office` holds a path."""
-    rules = """
-class Notes(NodeManifest):
-    label = "Note"
-    edges = [EdgeRule("owner", "OWNED_BY")]
-
-    def matches(self, ctx):
-        return ctx.path.startswith("notes/")
-"""
-    text = "agencies/tamberley.yaml"
-    files = {
-        "manifests/notes.py": rules,
-        "agencies/fern.yaml": "id: agencies/tamberleys.yaml\n",
-        "notes/reeds.yaml": f"owner: {text}\noffice: {text}\n",
-    }
-    found = compiled(tmp_path, RESERVES | files)
-
-    assert listed([*found.errors, *found.warnings]) == [
-        f"DANGLING_REF notes/reeds.yaml: owner: no source has the key {text}; agencies/tamberleys.yaml is close",
-        f"BROKEN_PATH notes/reeds.yaml: office: no record has the path {text}, so this field gives no "
-        f"relationship; {TAMBERLY} is close",
-    ]
-
-
 def test_the_path_of_a_file_that_is_no_record_has_no_warning(tmp_path):
     """A record can hold the paths of files that the repository lacks, and of
     files that are no part of the graph."""
@@ -736,8 +704,7 @@ def test_a_field_whose_name_gives_no_type_at_all_is_named_in_the_error(
     assert error.code == "BAD_VALUE"
     assert error.detail == (
         f"{field}: holds the path of agency-tamberly-lands, and the name of the field gives no relationship type, "
-        "because it holds other letters than A to Z; write the key in place of the path, and an EdgeRule for the "
-        "field"
+        "because it holds other letters than A to Z; an EdgeRule for the field names the type"
     )
 
 
@@ -821,9 +788,9 @@ def test_one_mistake_in_many_records_is_one_error(tmp_path):
         (error.detail, error.count)
         for error in found.errors
     ] == [
-        ("managers[0]: no source has the key agency-x", 2),
-        ("managers[1]: no source has the key agency-y", 1),
-        ("managers[0]: no source has the key agency-w", 1),
+        ("managers[0]: no record has the key or the path agency-x", 2),
+        ("managers[1]: no record has the key or the path agency-y", 1),
+        ("managers[0]: no record has the key or the path agency-w", 1),
     ]
     assert found.errors[0].places == (
         ("refuges/a/refuge.yaml", "managers[0]"),

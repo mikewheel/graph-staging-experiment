@@ -40,7 +40,7 @@ from .ops import (
     ops_problem,
 )
 from .order import in_order, phase_of
-from .text import arrow, printable, shown, visible, visible_block
+from .text import NO_RECORD, arrow, printable, shown, visible, visible_block
 from .values import value_from_json, value_problem, value_to_json
 
 PLAN_FORMAT = 2
@@ -661,7 +661,7 @@ def _describe_name(name: tuple[str, str, int]) -> str:
 
 def _describe_pending(edge: PendingEdge) -> str:
     end = visible(edge.src if edge.missing == "src" else edge.dst)
-    why = f"{end} is no {visible(edge.gate)}" if edge.gate else f"no source has the key {end}"
+    why = f"{end} is no {visible(edge.gate)}" if edge.gate else f"{NO_RECORD} {end}"
 
     return f"? {arrow(edge.src, edge.type, edge.dst)}  [{why}]"
 

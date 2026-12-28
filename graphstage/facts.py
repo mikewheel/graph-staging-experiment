@@ -25,7 +25,7 @@ from types import MappingProxyType
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
-from .gitio import TreeView
+from .gitio import TreeView, is_data_name
 from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
 from .model import NodeRecord, frozen_props
 from .node import FieldRules, Findings, Node, Problem, how_to_take, take_the_fields
@@ -805,7 +805,7 @@ class _Evaluation:
         if self.parent is None:
             return
 
-        is_named = self.parent.key in self.findings.referred
+        has_a_rule = False
         done = []
 
         for taker in takers:
@@ -815,7 +815,7 @@ class _Evaluation:
                 if gate is not None and not gate.passes(self.parent.labels):
                     continue
 
-                is_named = True
+                has_a_rule = True
                 name = _parent_edge_name(taker.loaded, number)
                 self.used.add(name)
 
@@ -827,7 +827,7 @@ class _Evaluation:
 
         nesting = self.rules.nesting
 
-        if is_named or nesting == "ignore":
+        if has_a_rule or nesting == "ignore" or self._refers_to_the_parent():
             return
 
         if isinstance(nesting, ParentEdge):
@@ -838,6 +838,21 @@ class _Evaluation:
             and a rule that stopped can be the one that names the parent.
             """
             self._refuse_the_parent(takers)
+
+    def _refers_to_the_parent(self) -> bool:
+        """Whether a `node.refer` names the parent: its key, its folder, or a
+        data file in the folder."""
+        referred = self.findings.referred
+
+        if not referred or self.parent.key in referred:
+            return bool(referred)
+
+        folder = self.reading.ask("parent path")
+
+        return any(
+            text == folder or (is_data_name(text) and text.rpartition("/")[0] == folder)
+            for text in referred
+        )
 
     def _nest(
         self,
@@ -869,7 +884,7 @@ class _Evaluation:
         self.findings.statements.append(
             Statement(
                 type=rule.type,
-                key=self.parent.key,
+                other=self.parent.key,
                 incoming=rule.start == "parent",
                 on_missing="fail",
                 gate=None,
@@ -877,7 +892,7 @@ class _Evaluation:
                 file="",
                 place="",
                 rule=name,
-                nesting=True,
+                giver="ParentEdge",
             )
         )
 

@@ -226,7 +226,7 @@ def test_a_flattened_field_can_give_a_relationship_too(tmp_path):
     assert problems(facts) == []
     assert props(facts) == {"entrance_lane": "lane-dike", "entrance_lat": 1.5}
     assert [
-        (stated.type, stated.key)
+        (stated.type, stated.other)
         for stated in facts.statements
     ] == [("STARTS_AT", "lane-dike")]
 
@@ -750,10 +750,10 @@ def project(self, ctx, node):
     [stated] = facts.statements
 
     assert problems(facts) == []
-    assert (stated.type, stated.key, stated.incoming) == ("WATCHED_BY", "person-ines", True)
+    assert (stated.type, stated.other, stated.incoming) == ("WATCHED_BY", "person-ines", True)
     assert (stated.on_missing, stated.gate.text) == ("defer", "Track")
     assert stated.props == {"since": date(2019, 4, 1)}
-    assert (stated.file, stated.place, stated.nesting) == ("otter.yaml", "wardens[0]", False)
+    assert (stated.file, stated.place, stated.giver) == ("otter.yaml", "wardens[0]", "node.refer")
     assert stated.rule == f"manifests/refuges.py:{BODY + 4}"
 
 
@@ -762,11 +762,11 @@ def project(self, ctx, node):
     [
         (
             'node.refer("NEAR", None, at="near")',
-            "BAD_REFERENCE otter.yaml: near: the key of the reference has no value",
+            "BAD_REFERENCE otter.yaml: near: the reference has no value",
         ),
         (
             'node.refer("NEAR", 2.5)',
-            "BAD_REFERENCE : : the key of the reference is a fraction, and a key is text or a "
+            "BAD_REFERENCE : : the reference is a fraction, and a key is text or a "
             "whole number; put it in quotes",
         ),
         (

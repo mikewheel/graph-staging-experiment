@@ -166,18 +166,19 @@ StateOp = (
 @dataclass(frozen=True, eq=False)
 class PendingEdge(_WithProps):
     """A relationship that a source states and that waits, under
-    `on_missing="defer"`, for the node at one of its ends. Every plan lists it
-    until a commit brings the node.
+    `on_missing="defer"`, for the record at one of its ends. Every plan lists
+    it until a commit brings the record.
 
-    `missing` says which end waits, "src" or "dst". `reason` is "no_source"
-    when no source has that key, and "gate" when the node lacks the labels
-    that the rule asks for, which `gate` then names, such as "Refuge or
-    Reserve". `places` holds the path and the place of each statement that
+    `missing` says which end waits, "src" or "dst". That end is what the
+    reference holds, a key or a path, and the other end is the key of the
+    source. `reason` is "no_source" when no record has that key or path, and
+    "gate" when the node of the record lacks the labels that the rule asks
+    for, which `gate` then names, such as "Refuge or Reserve". `places` holds the path and the place of each statement that
     gives the relationship."""
 
-    src: Key
+    src: str
     type: str
-    dst: Key
+    dst: str
     missing: str
     reason: str
     props: Mapping[str, Value] = field(default_factory=dict)

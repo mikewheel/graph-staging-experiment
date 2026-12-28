@@ -278,11 +278,10 @@ FACTS = Facts(
     props=VALUES,
     origins=MappingProxyType({"a text": "refuge.yaml: name"}),
     statements=(
-        Statement("NEAR", STRANGE, False, "defer", None, frozen_props({}), "refuge.yaml", "near", "a rule"),
-        Statement("MANAGED_BY", "agency-tamberly", True, "fail", PUBLIC, VALUES, "", "managers[0]", "another rule", True),
+        Statement("NEAR", STRANGE, False, "defer", None, frozen_props({}), "refuge.yaml", "near", "a rule", "EdgeRule"),
+        Statement("MANAGED_BY", "agency-tamberly", True, "fail", PUBLIC, VALUES, "", "managers[0]", "another rule", "ParentEdge"),
     ),
     paths=(PathReference("GUIDE", "guides/otters.yaml", "refuge.yaml", "guide"),),
-    on_delete="cascade",
     problems=(),
     asked=(
         (("exists", "notes.txt"), True),

@@ -67,7 +67,7 @@ def stated(facts) -> list[tuple]:
     """The relationships that a source states: type, key, whether it starts at
     the other node, and properties."""
     return [
-        (found.type, found.key, found.incoming, dict(found.props))
+        (found.type, found.other, found.incoming, dict(found.props))
         for found in facts.statements
     ]
 
@@ -474,7 +474,7 @@ def test_a_field_holds_a_key_or_a_list_of_keys(tmp_path):
 @pytest.mark.parametrize(
     ("near", "message"),
     [
-        ("[a, b, a]", "near[2]: gives the relationship that near[0] gives; write the key once"),
+        ("[a, b, a]", "near[2]: gives the relationship that near[0] gives; write it once"),
         ("[]", "near: is an empty list; leave the field out"),
         (
             "cafe\u0301",
@@ -759,7 +759,7 @@ def graph(nesting: str) -> str:
 def test_a_nested_record_gets_the_relationship_of_the_graph(tmp_path):
     [found] = track(tmp_path).statements
 
-    assert (found.type, found.key, found.incoming, found.nesting) == ("PARENT_OF", "refuge-quillbrook", True, True)
+    assert (found.type, found.other, found.incoming, found.giver) == ("PARENT_OF", "refuge-quillbrook", True, "ParentEdge")
     assert track(tmp_path, parent=None).statements == ()
     assert track(tmp_path, graph=graph('"ignore"')).statements == ()
 

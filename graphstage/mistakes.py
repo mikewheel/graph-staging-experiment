@@ -24,7 +24,9 @@ class Mistake:
     the same when they have the same `group`, and without one when they have
     the same message at the same place, where `managers[0]` and `managers[3]`
     count as one place. `waiting` is the number of data files that are not
-    compiled because of it."""
+    compiled because of it. `lacks` is what a reference holds that leads to no
+    record. A plan between two commits says what became of the record that it
+    led to before."""
 
     code: str
     path: str
@@ -34,6 +36,7 @@ class Mistake:
     rule: str | None = None
     group: str | None = None
     waiting: int = 0
+    lacks: str | None = None
 
     @property
     def kind(self) -> tuple:

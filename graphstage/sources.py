@@ -12,6 +12,7 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from .context import Candidate, Parent
 from .facts import Facts, files_of
@@ -52,6 +53,39 @@ def by_file(sources: Iterable[Source]) -> dict[str, Source]:
         for source in sources
         for name, _ in source.files
     }
+
+
+class Records:
+    """The sources of a commit by what a reference can hold: the key of one,
+    its path, or for a folder the path of a data file in it that its rules
+    read."""
+
+    def __init__(self, sources: Mapping[str, Source]):
+        self.by_path = sources
+        self.by_key: dict[str, list[Source]] = {}  # several share a key by mistake
+
+        for source in sources.values():
+            if source.facts.key is not None:
+                self.by_key.setdefault(source.facts.key, []).append(source)
+
+    @cached_property
+    def by_file(self) -> dict[str, Source]:
+        return by_file(self.by_path.values())
+
+    def at(self, path: str) -> Source | None:
+        """The source at a path."""
+        return self.by_path.get(path) or (self.by_file.get(path) if is_data_name(path) else None)
+
+    def named(self, text: str) -> list[Source]:
+        """The sources that a reference can mean. It names one record when they
+        share one key, and is ambiguous otherwise."""
+        found, there = self.by_key.get(text, []), self.at(text)
+        is_another = there is not None and not any(
+            each is there
+            for each in found
+        )
+
+        return [*found, there] if is_another else found
 
 
 @dataclass

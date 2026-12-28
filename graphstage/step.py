@@ -29,8 +29,9 @@ from .ops import (
     diff,
 )
 from .plan import Plan, Side
-from .sources import Source, by_file
-from .text import printable
+from .references import PathReference, Statement
+from .sources import Source
+from .text import NO_RECORD, printable
 from .values import Value, type_name
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -46,6 +47,13 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
     ops = ()
 
     if old is not None:
+        if any(
+            mistake.lacks
+            for mistake in new.mistakes
+        ):
+            explained = Step(old, new).with_what_became(new.mistakes)
+            errors = _of_side(entries(CompileError, explained), "to")
+
         errors = _of_side(old.errors, "from") + errors
 
     if not errors:
@@ -99,7 +107,8 @@ def _of_side(
 
 class Step:
     """Which records of two commits are the same, and the checks that compare
-    them. The checks are for commits that both compile.
+    them. The checks are for commits that both compile, apart from
+    `with_what_became`.
 
     `old_keys` and `new_keys` hold the records of each side by key. `now`
     leads from the path of a record of the from side to what it is on the to
@@ -111,7 +120,6 @@ class Step:
         self.new = new
         self.old_keys = _by_key(old.sources)
         self.new_keys = _by_key(new.sources)
-        self.new_files = by_file(new.sources.values())
         self.now = self._found_again()
         self.rekeyed: list[tuple[Source, Source]] = []
         self.refused: list[tuple[Source, Source]] = []
@@ -252,7 +260,7 @@ class Step:
             was = self.old_keys.get(key)
 
             if was is None or not any(
-                statement.nesting
+                statement.giver == "ParentEdge"
                 for statement in was.facts.statements
             ):
                 continue
@@ -275,35 +283,99 @@ class Step:
                 key=key,
             )
 
-    # --- paths that led to a record -------------------------------------------
+    # --- references that led to a record --------------------------------------
 
     def broken_paths(self) -> Iterator[Mistake]:
-        """The path references to a file that was one of a record and is one of
-        none now. A record can keep the path of a file that it had itself."""
-        files = by_file(self.old.sources.values())
+        """The references by a path that was one of a record and is one of none
+        now. A record can keep the path of a file that it had itself, and a
+        reference with `on_missing="defer"` can wait for a record that is
+        gone."""
+        before, after = self.old.records, self.new.records
 
         for source in self.new.sources.values():
             for reference in source.facts.paths:
-                was = files.get(reference.path)
+                was = before.by_file.get(reference.path)
 
-                if was is None or reference.path in self.new_files:
+                if was is None or reference.path in after.by_file or self._again(was) is source:
                     continue
 
-                now = self.new_keys.get(was.facts.key) or self.now.get(was.path)
+                yield self._broken(source, reference, reference.path, was, "this field gives no relationship")
 
-                if now is source:
+            for statement in source.facts.statements:
+                was = before.at(statement.other) if statement.on_missing == "defer" else None
+
+                if was is None or after.named(statement.other) or self._again(was) is None:
                     continue
 
-                became = f"the record that had it is at {now.main}" if now else f"the record {was.facts.key} is gone"
+                yield self._broken(source, statement, statement.other, was, "the relationship waits")
 
-                yield Mistake(
-                    "BROKEN_PATH",
-                    source.path_of(reference.file),
-                    reference.place,
-                    f"no record has the path {reference.path} any more, so this field gives no relationship; {became}",
-                    key=source.facts.key,
-                    group=now and _renamed(reference.path, now.main),
-                )
+    def _broken(
+        self,
+        source: Source,
+        stated: PathReference | Statement,
+        path: str,
+        was: Source,
+        so: str,
+    ) -> Mistake:
+        became, group = self._what_became(path, was)
+
+        return Mistake(
+            "BROKEN_PATH",
+            source.path_of(stated.file),
+            stated.place,
+            f"no record has the path {path} any more, so {so}; {became}",
+            key=source.facts.key,
+            group=group,
+        )
+
+    def with_what_became(
+        self,
+        mistakes: Iterable[Mistake],
+    ) -> Iterator[Mistake]:
+        """The mistakes of the to side. One about a reference that led to a
+        record before says what became of that record. It is left out when the
+        record has no key now, which is a mistake of its own."""
+        for mistake in mistakes:
+            led_to = [] if mistake.lacks is None else self.old.records.named(mistake.lacks)
+
+            if len(led_to) != 1:
+                yield mistake
+
+                continue
+
+            became, group = self._what_became(mistake.lacks, led_to[0])
+
+            if became is not None:
+                yield replace(mistake, message=f"{NO_RECORD} {mistake.lacks}; {became}", group=group)
+
+    def _again(self, was: Source) -> Source | None:
+        """What a record of the from side is on the to side."""
+        return self.new_keys.get(was.facts.key) or self.now.get(was.path)
+
+    def _what_became(
+        self,
+        text: str,
+        was: Source,
+    ) -> tuple[str | None, str | None]:
+        """What to say of the record that a reference with this text led to, and
+        the group of the message: a folder that moved and a prefix that all
+        keys changed are one mistake. The record is None for one that has no
+        key now, when the text was its key."""
+        now = self._again(was)
+        by_key = text == was.facts.key
+
+        if now is None:
+            return f"the record {'that had it' if by_key else was.facts.key} is gone", None
+
+        if by_key and text != was.path:
+            key = now.facts.key
+
+            return key and f"the record that had it has the key {key} now", key and _renamed(text, key)
+
+        path = now.path if text == was.path else now.main
+
+        return f"the record that had it is at {path}", _renamed(text, path)
+
 
 def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     return {
@@ -337,9 +409,9 @@ def _apart_from_the_key(source: Source) -> tuple[frozenset, frozenset] | None:
             if (value if is_text else str(value)) != facts.key  # a key can come from a whole number
         ),
         (
-            (statement.type, statement.key, statement.incoming)
+            (statement.type, statement.other, statement.incoming)
             for statement in facts.statements
-            if not statement.nesting
+            if statement.giver != "ParentEdge"
         ),
         (
             (reference.type, reference.path)
