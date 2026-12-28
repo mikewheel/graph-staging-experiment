@@ -727,6 +727,25 @@ def test_a_field_of_an_entry_that_the_rule_does_not_name_is_unread(tmp_path):
     ]
 
 
+def test_a_misspelled_field_beside_a_project_names_the_field_of_the_rule(
+    tmp_path,
+):
+    project = """
+
+    def project(self, ctx, node):
+        node.set("id", ctx.data()["id"])
+"""
+    facts = refuge(
+        tmp_path,
+        {"refuge.yaml": f"{MARKER}regoin: region-harbor\n"},
+        with_edges('EdgeRule("region", "IN_REGION")') + project,
+    )
+
+    assert problems(facts) == [
+        "UNREAD_FIELD refuge.yaml: regoin: no rule reads this field; a rule looked for region and did not find it"
+    ]
+
+
 def test_an_unread_field_of_an_entry_comes_with_the_two_ways_to_take_it(
     tmp_path,
 ):

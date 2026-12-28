@@ -373,7 +373,11 @@ class _Evaluation:
             props=frozen_props(findings.props),
             origins=MappingProxyType(dict(findings.origins)),  # a copy, since a manifest can keep the node
             statements=tuple(findings.statements),
-            paths=tuple(dict.fromkeys(findings.paths)),  # Each `project` of several manifests gives them.
+            paths=tuple(dict.fromkeys(  # Each `project` of several manifests gives them.
+                reference
+                for reference in findings.paths
+                if reference.path not in findings.referred
+            )),
             problems=self._mistakes(),
             asked=tuple(self.reading.asked.items()),
             used=frozenset(self.used),
@@ -827,8 +831,12 @@ class _Evaluation:
 
         for taker in takers:
             for number, rule in enumerate(taker.loaded.edges):
-                name = _edge_name(taker.loaded, number)
                 names = document.names_of(rule.field)
+
+                if names[0] not in document.fields:
+                    continue
+
+                name = _edge_name(taker.loaded, number)
                 value = self._value_at(names, name, document)
 
                 if value is ABSENT:
