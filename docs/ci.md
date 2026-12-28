@@ -12,7 +12,7 @@ Workflows for a data repository on GitHub. One prints the plan of each pull requ
 
 ## Set up
 
-1. Protect `main` under Settings → Rules: a change needs a pull request, an approval by somebody else, and the check `plan` on a branch that is up to date. A workflow on `main` can read the password, so read changes under `.github/` as you read those under `manifests/`.
+1. Protect `main` under Settings → Rules. A change needs a pull request, the check `plan` on a branch that is up to date, and an approval that further commits dismiss. A workflow on `main` can read the password, so read changes under `.github/` as you read those under `manifests/`. If you work alone, leave out the approval, because GitHub lets nobody approve their own pull request.
 2. Create the environment `graph` under Settings → Environments, limit it to the branch `main`, and give it the password. A workflow that somebody edits on another branch then gets none.
 
    ```bash
@@ -31,7 +31,7 @@ Workflows for a data repository on GitHub. One prints the plan of each pull requ
 | Point | Detail |
 |---|---|
 | Loads by hand | Leave loads to the workflow from here on. A commit that was loaded from a branch and squashed on its merge is not in `main`, and each later run then stops |
-| Versions | The jobs that run manifests need the same versions of Python, graphstage, PyYAML and the packages that the manifests import. Add those packages to the `pip install` lines, with their versions. After a change of one, `gse load` plans from the graph, which also removes what others changed on its nodes |
+| Versions | The jobs that run manifests need the same versions of Python, graphstage, PyYAML and the packages that the manifests import. Add those packages to the `pip install` lines, with their versions. After a change of one, `gse load` can plan from the graph, which also removes what others changed on its nodes |
 | A private repository with GitHub Free | It has no such rules and environments. Leave out step 1, `--env graph` and the lines `environment: graph`. A workflow on any branch can then read the password |
 | A database that GitHub cannot reach | The jobs with `environment: graph` need a self-hosted runner in its network, named in `runs-on`. A workflow on any branch can use that runner as well, and what it leaves there can read the password in a later job. GitHub has [advice for this](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners), such as a new machine for each job, and advises against such runners in a public repository |
 
@@ -71,7 +71,7 @@ jobs:
 - `HEAD` is the pull request merged into `main`, and `HEAD^1` is `main`, so the plan holds what the merge would change.
 - The plan is on the summary page of the run. [Commit and plan](../AGENTS.md#4-commit-and-plan) says what to look at.
 - `shell: bash` makes the job fail when `gse plan` fails and `tee` does not.
-- When `main` has an error, the pull request that corrects it fails too, because its plan starts from `main`. It is good when the plan has `Errors of the from side` and no other errors.
+- When `main` has an error, the pull request that corrects it fails too, because its plan starts from `main`, and that plan lists no changes. Plan the correction on a computer from the last commit without an error, `gse plan <commit> HEAD`, and lift the rule for its merge.
 
 ## Load after a merge
 
@@ -130,7 +130,7 @@ jobs:
 | `gse load` ends with status 2 and lists errors | The graph stays at the commit before. Correct the files in a pull request |
 | `gse load` ends with status 3 | The load would delete much, or the graph is at a commit that `main` lacks, as after a rewrite of `main`. When that is meant, start the workflow from the Actions tab with the option that the message names |
 | It was cancelled, or lost the database | Run it again. After a load that stopped part of the way, it waits a minute first |
-| `gse check` ends with status 1 | Somebody changed the graph by hand. [A graph that differs from its commit](../AGENTS.md#a-graph-that-differs-from-its-commit) has the steps |
+| `gse check` ends with status 1 | Somebody changed the graph by hand. [A graph that differs from its commit](../AGENTS.md#a-graph-that-differs-from-its-commit) has the steps. Take them in a clone of `main`, with the versions of the workflow |
 
 ## Keep the password away from the manifests
 
@@ -219,15 +219,24 @@ jobs:
           LOCAL_NEO4J_PASSWORD: ${{ secrets.LOCAL_NEO4J_PASSWORD }}
 ```
 
-Keep `load.yml` for the cases below. Take the two lines of `push` out of it, and start it from the Actions tab. It runs the manifests of `main` with the password, so read what changed under `manifests/` before you start it.
+Keep `load.yml` for the cases below, and start it from the Actions tab. It runs the manifests of `main` with the password, so read what changed under `manifests/` before you start it. Make two changes in the file:
+
+- Take out the two lines of `push`.
+- Add your login, because GitHub lets everybody with write access start a workflow:
+
+  ```yaml
+  jobs:
+    load:
+      if: github.triggering_actor == 'your-login'
+  ```
 
 | Case | Do |
 |---|---|
 | The first load, also for a graph that was loaded from a computer | Start `load.yml` |
-| Another version of graphstage, Python, PyYAML or a package | Change it in every file and start `load.yml`. Until then `gse apply` refuses each plan |
+| Another version of Python, PyYAML or a package that a manifest imports | Change it in every file and start `load.yml`. Until then `gse apply` refuses each plan. Another version of graphstage can need the same |
 | The job `plan` says that `main` does not contain the commit of the graph | `main` was rewritten, or somebody loaded a commit that it lacks. Start `load.yml` with the option `--allow-rewind` |
-| `gse apply` was stopped part of the way | Choose "Re-run failed jobs" in that run, which applies the same plan again, or start `load.yml`. Until then the job `ledger` of each later run fails with status 3 |
-| `gse apply` says that the graph is not the one that the plan starts from | Somebody deleted a part of it, and each later run fails too. Start `load.yml` |
+| `gse apply` was stopped part of the way, and the job `ledger` of each later run fails with status 3 | Start `load.yml`. Or choose "Re-run failed jobs" in the run that was stopped, which applies the same plan again, and then in the newest one |
+| `gse apply` says that the graph is not the one that the plan starts from | Somebody deleted a part of it, and each later run fails too. Start `load.yml`, which also removes what others changed on the nodes of the graph |
 | To see whether somebody changed the graph | Start `load.yml`. No job here runs `gse check` |
 
 - `gse apply` has no limit on what a plan deletes, and the manifests decide what the plan holds. Read both in the pull request.

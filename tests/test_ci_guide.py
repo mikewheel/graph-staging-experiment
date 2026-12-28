@@ -25,7 +25,7 @@ pytestmark = pytest.mark.compiler
 WORKFLOWS = {
     Path(block.text.splitlines()[0]).name: yaml.safe_load(block.text)
     for block in blocks_of("docs/ci.md")
-    if block.language == "yaml"
+    if block.language == "yaml" and block.path is not None
 }
 JOBS = {
     (file, name): job
