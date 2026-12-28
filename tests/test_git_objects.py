@@ -32,6 +32,7 @@ BY_CONTENT = AGENCIES.replace('ctx.path.startswith("agencies/")', '"budget" in c
 NOTES = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")

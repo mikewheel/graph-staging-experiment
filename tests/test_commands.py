@@ -882,7 +882,9 @@ def test_show_prints_the_error_of_a_file_whose_name_is_no_unicode(
     gse,
     tmp_path,
 ):
-    rules = RULES.replace('    identity = FieldIdentity("id")\n\n    def matches', "\n    def matches")
+    rules = RULES.replace("import EdgeRule", "import PathIdentity, EdgeRule", 1).replace(
+        'FieldIdentity("id")\n\n    def matches', "PathIdentity()\n\n    def matches"
+    )
     raw_repo(tmp_path / "data", {
         b"manifests": {b"reserves.py": rules.encode()},
         b"agencies": {b"caf\xe9.yaml": b"name: Tamberly Lands\n"},
@@ -1107,7 +1109,7 @@ def test_show_says_why_a_path_gives_no_relationship(gse, shown, tmp_path):
 
 def test_show_says_where_a_record_went_whose_path_is_its_key(shown):
     rules = """\
-from graphstage import GraphRules, NodeManifest
+from graphstage import GraphRules, NodeManifest, PathIdentity
 
 
 class Graph(GraphRules):
@@ -1116,6 +1118,7 @@ class Graph(GraphRules):
 
 class Agencies(NodeManifest):
     label = "Agency"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return "tamberly" in ctx.path

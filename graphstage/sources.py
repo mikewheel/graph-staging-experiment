@@ -299,10 +299,11 @@ class _Walk:
         )
 
     def _takers_in(self, facts: Facts) -> list[Loaded]:
+        """The manifests whose layout is that of a record."""
         return [
             loaded
             for loaded in self.rules.manifests
-            if loaded.qualname in facts.matched
+            if loaded.qualname in facts.matched and not loaded.follows
         ]
 
     def _take_the_folder(
@@ -310,7 +311,7 @@ class _Walk:
         taken: list[Source],
         data: list[str],
     ) -> _Around:
-        source = taken[0] if len(taken) == 1 else _in_conflict(taken)
+        source = taken[0] if len(taken) == 1 else self._in_conflict(taken)
         self.found.sources[source.path] = source
         takers = self._takers_in(source.facts)
         pieces = {
@@ -354,6 +355,39 @@ class _Walk:
                 self.found.sources[source.path] = source
             else:
                 self._leave(folder, name, self._hint(folder, name, source.facts))
+
+    def _in_conflict(self, taken: list[Source]) -> Source:
+        """The source of a folder that manifests with several markers take. It
+        is a record without a key."""
+        markers = " and ".join(
+            f"{source.marker} ({_classes(self._takers_in(source.facts))})"
+            for source in taken
+        )
+        problem = Problem(
+            "MARKER_CONFLICT",
+            "",
+            "",
+            f"holds the markers {markers}, and a folder is one record; move one of the files to a folder of its own",
+        )
+        files = {
+            file
+            for source in taken
+            for file in source.files
+        }
+        facts = replace(
+            taken[0].facts,
+            matched=tuple(dict.fromkeys(
+                name
+                for source in taken
+                for name in source.facts.matched
+            )),
+            key=None,
+            statements=(),
+            paths=(),
+            problems=(problem,),
+        )
+
+        return replace(taken[0], files=tuple(sorted(files)), facts=facts)
 
     # --- data files that no manifest takes ------------------------------------
 
@@ -458,40 +492,6 @@ def _what_was_read(facts: Facts) -> str:
         f"{place}, which is {value}"
         for place, value in facts.tested
     )
-
-
-def _in_conflict(taken: list[Source]) -> Source:
-    """The source of a folder that manifests with several markers take. It is
-    a record without a key."""
-    markers = " and ".join(
-        f"{source.marker} ({', '.join(source.facts.matched)})"
-        for source in taken
-    )
-    problem = Problem(
-        "MARKER_CONFLICT",
-        "",
-        "",
-        f"holds the markers {markers}, and a folder is one record; move one of the files to a folder of its own",
-    )
-    files = {
-        file
-        for source in taken
-        for file in source.files
-    }
-    facts = replace(
-        taken[0].facts,
-        matched=tuple(
-            name
-            for source in taken
-            for name in source.facts.matched
-        ),
-        key=None,
-        statements=(),
-        paths=(),
-        problems=(problem,),
-    )
-
-    return replace(taken[0], files=tuple(sorted(files)), facts=facts)
 
 
 # --- the warning about them ---------------------------------------------------

@@ -173,8 +173,8 @@ def test_a_folder_that_two_markers_claim_is_one_error(tmp_path):
     )
 
     assert listed(found.errors) == [
-        "MARKER_CONFLICT quillbrook: holds the markers refuge.yaml (reserves.Refuges) and track.yaml "
-        "(reserves.Tracks), and a folder is one record; move one of the files to a folder of its own. "
+        "MARKER_CONFLICT quillbrook: holds the markers refuge.yaml (Refuges) and track.yaml (Tracks), and a "
+        "folder is one record; move one of the files to a folder of its own. "
         "1 data file below it is not compiled until this is corrected"
     ]
     assert not found.graph.nodes

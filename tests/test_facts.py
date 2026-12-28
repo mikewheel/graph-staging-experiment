@@ -288,6 +288,7 @@ def test_a_record_that_no_predicate_can_judge_is_one_problem(
 
 class {kind}(NodeManifest):
     label = "{kind}"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return {test.format(kind.lower())}
@@ -304,6 +305,7 @@ def test_a_file_that_one_manifest_needs_in_vain_leaves_the_others_to_decline(
     manifests = """
 class Tracks(NodeManifest):
     label = "Track"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         try:
@@ -324,6 +326,7 @@ def test_what_a_manifest_reads_before_it_declines_counts_for_nothing(tmp_path):
     manifests = """
 class Tracks(NodeManifest):
     label = "Track"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return "founded" in ctx.data() and "surface" in ctx.data()
@@ -435,17 +438,73 @@ def test_a_missing_id_is_one_problem_for_all_manifests_that_ask_for_it(
     assert len(refuge(tmp_path, {"refuge.yaml": "name: x\n"}, manifests).problems) == 1
 
 
-def test_a_folder_needs_an_identity_and_a_file_has_its_path(tmp_path):
-    unkeyed = REFUGES.replace('FieldIdentity("id")', "None")
-    [problem] = problems(refuge(tmp_path, {}, unkeyed))
-    assert problem.startswith("NO_IDENTITY : : no manifest gives this folder a key; set identity = FieldIdentity")
+@pytest.mark.parametrize(
+    ("layout", "path", "kind"),
+    [
+        ('Folder("refuge.yaml")', FOLDER, "folder"),
+        ("File()", f"{FOLDER}/refuge.yaml", "file"),
+    ],
+)
+def test_a_manifest_with_a_layout_needs_an_identity(
+    tmp_path,
+    layout,
+    path,
+    kind,
+):
+    refuges = f"""
+class Refuges(NodeManifest):
+    label = "Refuge"
+    layout = {layout}
 
-    by_path = REFUGES.replace('FieldIdentity("id")', "PathIdentity()")
-    assert refuge(tmp_path, {}, by_path).key == FOLDER
+    def matches(self, ctx):
+        return True
+"""
+    files = {f"{FOLDER}/refuge.yaml": MARKER}
 
-    agencies = AGENCIES.replace('FieldIdentity("id")', "None")
-    data = committed(tmp_path, agencies, {"agencies/fernhollow.yaml": "name: Fernhollow Trust\n"})
-    assert data.facts("agencies/fernhollow.yaml").key == "agencies/fernhollow.yaml"
+    assert problems(committed(tmp_path, refuges, files).facts(path)) == [
+        f'NO_IDENTITY : : no manifest gives this {kind} a key; set identity = FieldIdentity("id") on Refuges, or '
+        "PathIdentity() to take its path. A manifest that adds a label alone needs no layout"
+    ]
+    by_path = refuges.replace("    layout", "    identity = PathIdentity()\n    layout")
+    assert committed(tmp_path, by_path, files).facts(path).key == path
+
+
+# --- manifests that add a label -------------------------------------------------------------
+
+SEASONAL = """
+
+
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+"""
+
+
+def test_a_manifest_without_an_identity_and_a_layout_is_asked_about_what_others_take(
+    tmp_path,
+):
+    """It reads the files that they read, and comes after them."""
+    refuges = SEASONAL.lstrip() + "\n\n" + REFUGES
+    with_a_season = refuge(tmp_path, {"contact.yaml": "season: winter\n"}, refuges)
+    without_one = refuge(tmp_path, {"contact.yaml": "phone: '555'\n"}, refuges)
+
+    assert problems(with_a_season) == []
+    assert with_a_season.matched == ("refuges.Refuges", "refuges.Seasonal")
+    assert with_a_season.labels == {"Refuge", "Seasonal"}
+    assert without_one.matched == ("refuges.Refuges",)
+
+
+def test_a_file_that_no_other_manifest_takes_gets_no_label(tmp_path):
+    files = {
+        "agencies/fernhollow.yaml": "id: agency-fernhollow\nseason: winter\n",
+        "notes/a.yaml": "season: winter\n",
+    }
+    data = committed(tmp_path, AGENCIES + SEASONAL, files)
+
+    assert data.facts("agencies/fernhollow.yaml").labels == {"Agency", "Seasonal"}
+    assert data.facts("notes/a.yaml").matched == ()
 
 
 # --- relationships from a field -------------------------------------------------------------

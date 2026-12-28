@@ -158,6 +158,7 @@ is_closed = {}
 
 class Refuges(NodeManifest):
     label = "Refuge"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("refuges/")

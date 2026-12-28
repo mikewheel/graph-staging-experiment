@@ -640,10 +640,20 @@ def test_a_manifest_for_data_files_needs_a_matches_that_can_answer(
     method,
     message,
 ):
-    text = f'class Tracks(NodeManifest):\n    label = "Track"\n    {method}\n'
+    text = f'class Tracks(NodeManifest):\n    label = "Track"\n    identity = FieldIdentity("id")\n    {method}\n'
     (error,) = refusals(tmp_path, {"tracks.py": text})
 
     assert error.startswith(f"manifests/tracks.py: Tracks.matches {message}")
+
+
+def test_a_manifest_that_adds_a_label_says_to_which_records(tmp_path):
+    seasonal = 'class Seasonal(NodeManifest):\n    label = "Seasonal"\n'
+    (error,) = refusals(tmp_path, {"tracks.py": seasonal})
+
+    assert error.startswith(
+        "manifests/tracks.py: Seasonal.matches is missing, and a manifest without an identity and a layout says "
+        "which records of other manifests get its label"
+    )
 
 
 @pytest.mark.parametrize(

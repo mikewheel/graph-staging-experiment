@@ -177,7 +177,7 @@ def _keep_plain(rule: object, *names: str) -> None:
 @dataclass(frozen=True)
 class File:
     """The layout of a kind of node whose record is one data file. It is the
-    default::
+    default for a manifest with an `identity`::
 
         class Agencies(NodeManifest):
             label = "Agency"
@@ -716,15 +716,22 @@ class NodeManifest:
     `identity`
         Where the key of a node comes from: ``FieldIdentity("id")`` or
         ``PathIdentity()``. ``None``, the default, is for a manifest that adds
-        a label to records which another manifest gives a key. When no manifest
-        gives one, the key of a data file is its path, and a folder is an
-        error.
+        a label to records which another manifest gives a key.
 
     `layout`
-        The form of a record: ``File()``, the default, ``Folder(...)``, or
-        ``any_of(File(), Folder(...))`` for a kind that has both. A manifest
-        that adds a label to the records of another one has the layout of
-        that one: ``layout = Refuges.layout``.
+        The form of a record: ``File()``, the default with an `identity`,
+        ``Folder(...)``, or ``any_of(File(), Folder(...))`` for a kind that
+        has both.
+
+    A manifest with neither is asked about every record that another manifest
+    takes, a file as well as a folder, and adds its label where `matches`
+    returns ``True``::
+
+        class Seasonal(NodeManifest):
+            label = "Seasonal"
+
+            def matches(self, ctx):
+                return "season" in ctx.data()
 
     `edges`
         A list of `EdgeRule`, for relationships that a field gives.
@@ -763,7 +770,7 @@ class NodeManifest:
     label: ClassVar[str | None] = None
     labels: ClassVar[Sequence[str] | None] = None
     identity: ClassVar[FieldIdentity | PathIdentity | None] = None
-    layout: ClassVar[File | Folder | AnyOf] = File()
+    layout: ClassVar[File | Folder | AnyOf | None] = None
     edges: ClassVar[Sequence[EdgeRule]] = ()
     parent_edges: ClassVar[Sequence[ParentEdge]] = ()
     parent_required: ClassVar[bool | Callable[..., bool]] = False
@@ -785,9 +792,9 @@ class NodeManifest:
         `ctx.path` is the path of the file or the folder from the root of the
         repository, and `ctx.data()` returns its fields.
 
-        A manifest whose layout takes a data file has to define it. For a
-        ``Folder(...)`` the marker decides, and a manifest can define it to
-        turn some of the folders down."""
+        A manifest with a ``Folder(...)`` alone takes every folder with the
+        marker, and can define it to turn some of them down. Any other has to
+        define it."""
         return True
 
     def project(self, ctx: SourceContext, node: Node) -> None:

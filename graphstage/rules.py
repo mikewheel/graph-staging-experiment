@@ -95,6 +95,12 @@ class Loaded:
         """The path of its module, such as `manifests/reserves/refuges.py`."""
         return f"{MANIFESTS}/{self.dataset}.py"
 
+    @property
+    def follows(self) -> bool:
+        """Whether it has no identity and no layout. It is asked about the
+        records that other manifests take, and makes none itself."""
+        return not self.file and self.folder is None
+
 
 @dataclass(frozen=True)
 class Rules:
@@ -306,8 +312,12 @@ def _identity(value: object) -> FieldIdentity | PathIdentity | None:
     raise _Refused(f'must be FieldIdentity("id"), PathIdentity() or None, got {shown(value)}')
 
 
-def _layout(value: object) -> tuple[bool, Folder | None]:
-    """Whether a layout takes a data file, and the folder that it takes."""
+def _layout(value: object) -> tuple[bool, Folder | None] | None:
+    """Whether a layout takes a data file, and the folder that it takes. None
+    for a manifest that sets no layout."""
+    if value is None:
+        return None
+
     forms = value.alternatives if isinstance(value, AnyOf) else (value,)
     folders = [
         form
@@ -723,14 +733,15 @@ def _loaded(
     read = declaration.read
     matches = read("matches", _method("matches", "ctx"))
     project = read("project", _method("project", "ctx", "node"))
-    takes_a_file, folder = read("layout", _layout) or (False, None)
+    identity = read("identity", _identity)
+    takes_a_file, folder = read("layout", _layout) or (identity is not None, None)
     found = Loaded(
         dataset=dataset_of(path),
         name=name,
         qualname=_qualname(path, name),
         manifest=declaration.instance,
         labels=labels,
-        identity=read("identity", _identity),
+        identity=identity,
         file=takes_a_file,
         folder=folder,
         edges=read("edges", _list_of(EdgeRule)) or (),
@@ -745,13 +756,22 @@ def _loaded(
         }),
     )
 
-    if takes_a_file and getattr(matches, "__func__", None) is NodeManifest.matches:
-        declaration.lacks(
-            "is missing, and a manifest whose layout takes a data file says which files are "
-            "its records, such as `def matches(self, ctx)` with "
-            '`return ctx.path.startswith("refuges/")`',
-            "matches",
-        )
+    if getattr(matches, "__func__", None) is NodeManifest.matches:
+        if takes_a_file:
+            declaration.lacks(
+                "is missing, and a manifest whose layout takes a data file says which files are "
+                "its records, such as `def matches(self, ctx)` with "
+                '`return ctx.path.startswith("refuges/")`',
+                "matches",
+            )
+        elif found.follows:
+            declaration.lacks(
+                "is missing, and a manifest without an identity and a layout says which records of other "
+                "manifests get its label, such as `def matches(self, ctx)` with "
+                '`return "season" in ctx.data()`. A kind of node of its own has an identity, such as '
+                'FieldIdentity("id")',
+                "matches",
+            )
 
     return found if labels else None
 

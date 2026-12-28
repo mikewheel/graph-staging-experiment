@@ -96,7 +96,8 @@ def evaluate(
 
 
 def manifests_for(rules: Rules, candidate: Candidate) -> list[Loaded]:
-    """The manifests that are asked about a candidate."""
+    """The manifests whose layout takes a candidate. Those that follow others
+    are asked about it when one of these takes it."""
     if candidate.marker is None:
         return [
             loaded
@@ -115,8 +116,8 @@ def files_of(
     candidate: Candidate,
     manifests: Iterable[Loaded],
 ) -> tuple[tuple[str, str], ...]:
-    """The files of a candidate that these manifests can read, as pairs of a
-    name and a blob id, in name order."""
+    """The files of a candidate that the layouts of these manifests name, as
+    pairs of a name and a blob id, in name order."""
     names = {candidate.main}
 
     if candidate.marker is not None:
@@ -524,12 +525,32 @@ class _Evaluation:
         """The manifests that take the candidate. One whose `matches` gives no
         answer counts among them, because the candidate is a record with a
         mistake then."""
+        takers = self._takers_among(
+            (loaded, loaded.folder.parts if self.candidate.marker else ())
+            for loaded in manifests_for(self.rules, self.candidate)
+        )
+
+        if not takers:
+            return []
+
+        parts = _parts_of(takers)
+
+        return takers + self._takers_among(
+            (loaded, parts)
+            for loaded in self.rules.manifests
+            if loaded.follows
+        )
+
+    def _takers_among(
+        self,
+        manifests: Iterable[tuple[Loaded, tuple[Part, ...]]],
+    ) -> list[_Asked]:
+        """Ask each of these manifests, which reads the parts beside it."""
         takers = []
         reading = self.reading
         log = reading.reads.log
 
-        for loaded in manifests_for(self.rules, self.candidate):
-            parts = () if self.candidate.marker is None else loaded.folder.parts
+        for loaded, parts in manifests:
             asked = _Asked(loaded, parts, reading, SourceContext(reading, parts))
             start = len(log)
             reading.needed = False
@@ -557,14 +578,8 @@ class _Evaluation:
         """The document with the parts of every manifest that takes the
         candidate, after noting what is wrong with a file. None when one of
         them cannot be read."""
-        parts = {
-            part.name: part
-            for taker in takers
-            for part in taker.parts
-        }
-
         try:
-            document = self.reading.document(parts.values())
+            document = self.reading.document(_parts_of(takers))
         except UnreadableFile:
             for file, message in self.reading.refused.items():
                 self.findings.problem("PARSE_ERROR", (file, ""), message)
@@ -583,7 +598,7 @@ class _Evaluation:
             part.name: taker.loaded
             for taker in takers
             for part in taker.parts
-            if part.name not in self.candidate.entries and not part.optional
+            if part.name not in self.candidate.entries and not part.optional and not taker.loaded.follows
         }
 
         for file, loaded in missing.items():
@@ -611,19 +626,17 @@ class _Evaluation:
             if taker.loaded.identity is not None:
                 identities.setdefault(taker.loaded.identity, taker.loaded)
 
-        if not identities and self.candidate.marker is None:
-            return self._path_as_key()
-
         if not identities:
             classes = " or ".join(
                 taker.loaded.name
                 for taker in takers
+                if not taker.loaded.follows
             )
             self.findings.problem(
                 "NO_IDENTITY",
                 ("", ""),
-                f'no manifest gives this folder a key; set identity = FieldIdentity("id") on {classes}, '
-                "or PathIdentity() to take the path of the folder",
+                f'no manifest gives this {self.candidate.kind} a key; set identity = FieldIdentity("id") on '
+                f"{classes}, or PathIdentity() to take its path. A manifest that adds a label alone needs no layout",
             )
 
             return None
@@ -1002,6 +1015,17 @@ class _Evaluation:
                 _name(loaded),
                 group=pattern,
             )
+
+
+def _parts_of(takers: list[_Asked]) -> tuple[Part, ...]:
+    """The parts of all these manifests, each file once."""
+    parts = {
+        part.name: part
+        for taker in takers
+        for part in taker.parts
+    }
+
+    return tuple(parts.values())
 
 
 def _has_one_at(place: str, problems: list[Problem]) -> bool:

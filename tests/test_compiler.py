@@ -45,6 +45,7 @@ class Agencies(NodeManifest):
 
 class Regions(NodeManifest):
     label = "Region"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("regions/")
@@ -112,6 +113,7 @@ def test_a_record_without_fields_is_a_node_without_properties(tmp_path, file):
     notes = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return True
@@ -728,6 +730,7 @@ def test_a_commit_with_ten_mistakes_lists_them_all_in_one_run(tmp_path):
     rules = RULES + """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -828,6 +831,7 @@ def test_a_rule_that_raises_for_many_records_is_one_error(tmp_path):
     rules = RULES + """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -852,6 +856,7 @@ def test_a_missing_field_is_one_error_for_each_rule_and_name(tmp_path):
     rules = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -990,8 +995,8 @@ def test_beside_an_error_only_what_does_not_follow_from_it_is_unused(
     assert found.errors
     assert found.unused == (
         *([
-            "manifests/reserves.py: Seasonal takes no source; it is asked about data files alone, and layout = "
-            "Refuges.layout asks it about folders"
+            "manifests/reserves.py: Seasonal takes no source; it adds its label to the records of other manifests, "
+            "and an identity makes it a kind of its own"
         ] if lists_manifests else []),
         'GraphRules.ignore_paths: "lookups/**" covers no data file',
     )

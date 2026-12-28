@@ -886,7 +886,7 @@ def test_a_manifest_that_adds_a_label_leaves_the_properties_to_the_default(
 ):
     facts = track(tmp_path, "name: Otter Loop\n", manifest=PLACES + TRACKS)
 
-    assert facts.matched == ("refuges.Places", "refuges.Tracks")
+    assert facts.matched == ("refuges.Tracks", "refuges.Places")
     assert facts.labels == {"Place", "Track"}
     assert props(facts) == {"name": "Otter Loop"}
 

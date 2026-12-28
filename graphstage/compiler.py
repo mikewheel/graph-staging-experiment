@@ -762,18 +762,13 @@ def _unused(
     ]
     matched = set().union(*(each.matched for each in facts))
     used = set().union(*(each.used for each in facts))
-    folder_kind = next((
-        loaded.name
-        for loaded in rules.manifests
-        if loaded.folder is not None
-    ), None)
     lines = []
 
     for loaded in rules.manifests:
         if loaded.qualname not in matched and not found.waiting:
             why = (
-                f"; it is asked about data files alone, and layout = {folder_kind}.layout asks it about folders"
-                if folder_kind and loaded.folder is None and loaded.identity is None
+                "; it adds its label to the records of other manifests, and an identity makes it a kind of its own"
+                if loaded.follows
                 else ""
             )
             lines.append(f"{loaded.path}: {loaded.name} takes no source{why}")
