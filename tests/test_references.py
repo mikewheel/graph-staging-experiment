@@ -180,6 +180,45 @@ def test_a_text_that_is_the_key_of_one_record_and_the_path_of_another_is_refused
 
 
 @pytest.mark.parametrize(
+    ("names", "advice"),
+    [
+        (
+            ("people/1/person.yaml", "people/2/person.yaml"),
+            "write people/1/person.yaml for the first, or people/2/person.yaml for the second",
+        ),
+        (("people/1.yaml", "people/2.yaml"), "give one of them another key"),
+    ],
+    ids=["folders", "files"],
+)
+def test_the_advice_for_an_ambiguous_text_is_no_ambiguous_one(
+    tmp_path,
+    names,
+    advice,
+):
+    """Each of the two records has the path of the other one as its key, as
+    numbered ones can whose folders have the numbers of before."""
+    rules = RULES.replace(
+        'label = "Person"\n',
+        'label = "Person"\n    layout = any_of(File(), Folder("person.yaml"))\n',
+    )
+    first, second = (
+        name.removesuffix("/person.yaml")
+        for name in names
+    )
+    files = with_note(f"near: {second}") | {
+        "manifests/reserves.py": rules,
+        names[0]: f"id: {second}\n",
+        names[1]: f"id: {first}\n",
+    }
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.detail) == (
+        "AMBIGUOUS_REF",
+        f"near: {second} is the key of the record at {first} and the path of the record {first}; {advice}",
+    )
+
+
+@pytest.mark.parametrize(
     ("fields", "place", "first"),
     [
         (f"near: [person-ana, {ANA}]", "near[1]", "near[0]"),

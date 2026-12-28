@@ -87,6 +87,19 @@ class Records:
 
         return [*found, there] if is_another else found
 
+    def name_of(self, source: Source) -> str | None:
+        """A text that a reference can hold to mean this source alone: its
+        path, its key or the path of its main file. None when each of them is
+        a name of another source too."""
+        return next(
+            (
+                text
+                for text in (source.path, source.facts.key, source.main)
+                if self.named(text) == [source]
+            ),
+            None,
+        )
+
 
 @dataclass
 class Found:

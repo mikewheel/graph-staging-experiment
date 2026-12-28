@@ -1005,7 +1005,7 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 
 | Code | Kind | Cause | Fix |
 |---|---|---|---|
-| `AMBIGUOUS_REF` | Error | A reference is the key of one record and the path of another | Write the path of the first or the key of the second, which the message names |
+| `AMBIGUOUS_REF` | Error | A reference is the key of one record and the path of another | Write what the message names: a text that leads to one of the two alone |
 | `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a reference, a list of them is empty, an entry lacks the field of `key_from` or `type_from`, or a rule with a dot in its field finds something else than a mapping on the way | Correct the value or the entry |
 | `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
 | `BROKEN_PATH` | Warning | A field without a rule, or a reference that waits, holds a path that led to a record before. Or a field without a rule holds one that is one slip away from that of a record | Write the path that the message names, or take the field out when the record is gone |

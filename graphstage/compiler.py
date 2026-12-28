@@ -584,11 +584,19 @@ class _Together:
         named: list[Source],
     ) -> None:
         text, by_key, there = statement.other, named[0], named[-1]
-        message = (
-            f"{text} is the key of the record at {by_key.path} and the path of the record {there.facts.key}; write "
-            f"{by_key.path} for the first, or {there.facts.key} for the second"
+        first, second = self.records.name_of(by_key), self.records.name_of(there)
+        advice = (
+            f"write {first} for the first, or {second} for the second"
+            if first and second
+            else "give one of them another key"
         )
-        self._refuse("AMBIGUOUS_REF", source, statement, message, statement.rule)
+        self._refuse(
+            "AMBIGUOUS_REF",
+            source,
+            statement,
+            f"{text} is the key of the record at {by_key.path} and the path of the record {there.facts.key}; {advice}",
+            statement.rule,
+        )
 
     def _say_what_is_close(self, source: Source, text: str) -> str:
         """The end of a message about a reference that leads to no record: the
