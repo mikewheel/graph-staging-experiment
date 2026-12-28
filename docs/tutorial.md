@@ -113,7 +113,7 @@ wrote plan.json
 
 `plan.json` holds the same plan, for `gse apply plan.json`, which refuses the file once somebody has edited it. The same two commits always give the same file.
 
-A plan runs in any direction, so also back to an older commit: `gse plan b266d81 68cd52a` prints a plan that deletes both nodes. `gse load` alone asks for `--allow-rewind` there.
+A plan runs in any direction, so also back to an older commit: `gse plan 698fe2b 17d7ff2` prints a plan that deletes both nodes. `gse load` alone asks for `--allow-rewind` there.
 
 ## 3. A reference to a record that comes later
 
@@ -492,7 +492,7 @@ target: neo4j://neo4j:7687, the default database, user neo4j
 applied: the graph is at 5be3af5
 ```
 
-The next load starts from the commit that the database is at. It deletes what its plan removes without asking, so run `gse plan f82fdbe e93aab4` first to see what goes:
+The next load starts from the commit that the database is at. It deletes what its plan removes without asking, so run `gse plan 5be3af5 d40eddd` first to see what goes:
 
 ```
 $ gse load d40eddd
