@@ -16,7 +16,7 @@ Workflows for a data repository on GitHub. One prints the plan of each pull requ
 2. Create the environment `graph` under Settings → Environments, limit it to the branch `main`, and give it the password. A workflow that somebody edits on another branch then gets none.
 
    ```bash
-   gh secret set LOCAL_NEO4J_PASSWORD --env graph
+   gh secret set NEO4J_PASSWORD --env graph
    ```
 
 3. Workflows are YAML files, so leave them out of the graph:
@@ -26,7 +26,7 @@ Workflows for a data repository on GitHub. One prints the plan of each pull requ
        ignore_paths = (".github/**",)
    ```
 
-4. Copy the workflows, with the address and the user of your database under `env`.
+4. Copy the workflows, with the address and the user of your database under `env`. Add `NEO4J_DATABASE` there for a database other than the default one of the server.
 
 | Point | Detail |
 |---|---|
@@ -94,8 +94,8 @@ concurrency:
   group: graph
 
 env:
-  LOCAL_NEO4J_URI: neo4j+s://graph.example.org:7687
-  LOCAL_NEO4J_USER: neo4j
+  NEO4J_URI: neo4j+s://graph.example.org:7687
+  NEO4J_USERNAME: neo4j
 
 jobs:
   load:
@@ -117,7 +117,7 @@ jobs:
           gse check
         env:
           OPTIONS: ${{ inputs.options }}
-          LOCAL_NEO4J_PASSWORD: ${{ secrets.LOCAL_NEO4J_PASSWORD }}
+          NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
 ```
 
 - The first run fills an empty database.
@@ -151,8 +151,8 @@ concurrency:
   group: graph
 
 env:
-  LOCAL_NEO4J_URI: neo4j+s://graph.example.org:7687
-  LOCAL_NEO4J_USER: neo4j
+  NEO4J_URI: neo4j+s://graph.example.org:7687
+  NEO4J_USERNAME: neo4j
   GRAPHSTAGE: graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0
 
 jobs:
@@ -172,7 +172,7 @@ jobs:
           commit=$(gse ledger)
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
         env:
-          LOCAL_NEO4J_PASSWORD: ${{ secrets.LOCAL_NEO4J_PASSWORD }}
+          NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
 
   plan:
     needs: ledger
@@ -216,7 +216,7 @@ jobs:
           name: plan
       - run: gse apply plan.json
         env:
-          LOCAL_NEO4J_PASSWORD: ${{ secrets.LOCAL_NEO4J_PASSWORD }}
+          NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
 ```
 
 Keep `load.yml` for the cases below, and start it from the Actions tab. It runs the manifests of `main` with the password, so read what changed under `manifests/` before you start it. Make two changes in the file:

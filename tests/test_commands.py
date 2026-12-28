@@ -51,13 +51,14 @@ needs_a_user = pytest.mark.skipif(
 )
 
 """
-A database address where nothing listens. It has credentials of its own, so
-none are read from the developer's .env.
+A database address where nothing listens. It has every other setting too, so
+none is read from the developer's .env.
 """
 NO_DATABASE = {
-    "LOCAL_NEO4J_URI": "bolt://127.0.0.1:1",
-    "LOCAL_NEO4J_USER": "neo4j",
-    "LOCAL_NEO4J_PASSWORD": "unused",
+    "NEO4J_URI": "bolt://127.0.0.1:1",
+    "NEO4J_USERNAME": "neo4j",
+    "NEO4J_PASSWORD": "unused",
+    "NEO4J_DATABASE": "",
 }
 
 # --- the repository -----------------------------------------------------------
@@ -1251,7 +1252,7 @@ def test_a_command_that_connects_reports_an_address_where_nothing_answers(
     message = printed.error()
 
     assert message.startswith("database at bolt://127.0.0.1:1 (user 'neo4j'): ServiceUnavailable: ")
-    assert message.endswith("; start the database, or correct LOCAL_NEO4J_URI")
+    assert message.endswith("; start the database, or correct NEO4J_URI")
     assert "\n" not in message
     assert ("target: bolt://127.0.0.1:1, the default database, user neo4j\n" in printed.err) is (
         command in ("apply", "load", "clear")
@@ -1338,7 +1339,7 @@ def test_a_server_that_goes_away_is_reported_once_and_soon(
     uri, taken = vanishing_database
     started = time.monotonic()
 
-    printed = process(tmp_path, command, "--repo", data.path, env={"LOCAL_NEO4J_URI": uri})
+    printed = process(tmp_path, command, "--repo", data.path, env={"NEO4J_URI": uri})
     message = Printed(printed.returncode, printed.stdout, printed.stderr).error()
 
     assert message.startswith(f"database at {uri} ")
@@ -1353,15 +1354,15 @@ def test_settings_that_cannot_be_used_are_refused(
     monkeypatch,
     uri,
 ):
-    monkeypatch.setenv("LOCAL_NEO4J_URI", uri)
+    monkeypatch.setenv("NEO4J_URI", uri)
     message = gse("ledger").error()
 
-    assert message.startswith("cannot read the database settings from the environment and ./.env (LOCAL_NEO4J_URI")
-    assert "LOCAL_NEO4J_URI must hold a scheme, a host and a port" in message
+    assert message.startswith("cannot read the database settings from the environment and ./.env (NEO4J_URI")
+    assert "NEO4J_URI must hold a scheme, a host and a port" in message
 
 
 def test_a_settings_file_that_is_not_utf8_is_refused(gse, no_database):
-    Path(".env").write_bytes(b"LOCAL_NEO4J_USER=caf\xe9\n")
+    Path(".env").write_bytes(b"NEO4J_USERNAME=caf\xe9\n")
 
     assert gse("ledger").error().startswith("cannot read the database settings")
 
@@ -1394,7 +1395,7 @@ def test_a_host_that_nobody_knows_is_reported_as_the_database(gse, writer):
 
     assert gse("clear").error() == (
         "database at bolt://127.0.0.1:1 (user 'neo4j'): ValueError: Cannot resolve address "
-        "nosuchhost.invalid:7687; start the database, or correct LOCAL_NEO4J_URI"
+        "nosuchhost.invalid:7687; start the database, or correct NEO4J_URI"
     )
 
 
@@ -1902,17 +1903,63 @@ def test_clear_removes_the_graph_and_says_how_much_that_was(keep, data, db):
 
 
 @pytest.mark.neo4j
+@pytest.mark.parametrize("by", ["option", "setting"])
 @pytest.mark.parametrize("command", CONNECTING)
 def test_a_command_reaches_the_database_that_is_named(
     gse,
     data,
     db,
+    monkeypatch,
     command,
+    by,
 ):
-    printed = gse(*ready(gse, data, command), "--database", "nosuch")
+    args = ready(gse, data, command)
+
+    if by == "setting":
+        monkeypatch.setenv("NEO4J_DATABASE", "nosuch")
+    else:
+        args += ["--database", "nosuch"]
+
+    printed = gse(*args)
 
     assert "nosuch" in printed.error()
+    assert printed.error().endswith("; correct NEO4J_DATABASE or `--database`")
     assert "\n" not in printed.error()
+
+
+@pytest.mark.neo4j
+def test_every_session_of_a_command_is_with_the_database_of_the_setting(
+    keep,
+    data,
+    monkeypatch,
+):
+    """`neo4j` is the name of the default database of a new server."""
+    import neo4j
+
+    open_session = neo4j.Driver.session
+    asked = []
+
+    def session(driver, **config):
+        asked.append(config.get("database"))
+
+        return open_session(driver, **config)
+
+    monkeypatch.setattr(neo4j.Driver, "session", session)
+    monkeypatch.setenv("NEO4J_DATABASE", "neo4j")
+    commands = [
+        ["load", data.first],
+        ["check"],
+        ["plan", "--from-graph", data.second],
+        ["apply", "plan.json"],
+        ["ledger"],
+        ["clear"],
+    ]
+
+    for command in commands:
+        asked.clear()
+
+        assert keep(*command).status == 0, command
+        assert asked and set(asked) == {"neo4j"}, command
 
 
 @pytest.mark.neo4j
@@ -1920,10 +1967,10 @@ def test_a_wrong_password_is_reported_with_what_to_correct(
     keep,
     monkeypatch,
 ):
-    monkeypatch.setenv("LOCAL_NEO4J_PASSWORD", "wrong")
+    monkeypatch.setenv("NEO4J_PASSWORD", "wrong")
     message = keep("ledger").error()
 
-    assert "the server refused the user or the password; correct LOCAL_NEO4J_USER and" in message
+    assert "the server refused the user or the password; correct NEO4J_USERNAME and" in message
     assert "\n" not in message and "'wrong'" not in message
 
 
