@@ -17,11 +17,12 @@ Arguments after the recipe name go to pytest, as in `just test -k nesting -x`. O
 
 ### The database
 
-The database tests delete everything in the database that they reach, before and after each test. `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name it, in the environment or in the repository's `.env`.
+The database tests delete everything in the database that they reach, before and after each test. `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` name it, in the environment or in the repository's `.env`. `cypher-shell` reads the same names, so look at what your shell sets before you run `pytest` outside the container.
 
 | Setting | Effect |
 |---|---|
-| `LOCAL_NEO4J_URI` is not set, or nothing answers there | The database tests are skipped |
+| `NEO4J_URI` is not set, or nothing answers there | The database tests are skipped |
+| `NEO4J_DATABASE` is set | They are skipped, because they use the default database of the server |
 | `GRAPHSTAGE_NEEDS_NEO4J=1` | They fail instead. The workflow sets it to notice a database that did not start |
 
 `just neo4j` starts an empty Neo4j that the dev container reaches at `neo4j://neo4j:7687`. It takes a release as its argument. Run `just neo4j-down` before a change of release, because an older one cannot open the data of a newer one:
@@ -130,7 +131,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_layout_tool.py` | `tools/check_layout.py`, and that the repository follows its rules |
 | `test_package.py` | The version, and the names that a dependent project imports |
 | `test_scripts.py` | `scripts/driver_loop.py` ends, and says whether the installed driver loops |
-| `test_compose_file.py` | The ports of `docker-compose.yml`, and the release of its Neo4j |
+| `test_compose_file.py` | The ports of `docker-compose.yml`, and the release and the variables of its Neo4j |
 
 ## The demo repository
 

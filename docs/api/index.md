@@ -10,9 +10,11 @@ from graphstage.load import check_graph, load
 compiler = Compiler("path/to/data-repository")
 print(render_plan(compiler.plan("HEAD~1", "HEAD")))
 
-with connect(resolve_settings()) as driver:
-    load(driver, compiler, "HEAD")
-    print(check_graph(driver, compiler).is_equal)
+settings = resolve_settings()
+
+with connect(settings) as driver:
+    load(driver, compiler, "HEAD", settings.database)
+    print(check_graph(driver, compiler, settings.database).is_equal)
 ```
 
 ## Compile, load and check
