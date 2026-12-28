@@ -51,7 +51,7 @@ A failure names its seed. `GRAPHSTAGE_INVARIANT_ROUNDS=1 GRAPHSTAGE_INVARIANT_SE
 |---|---|
 | `python` | Every test on each supported release of Python, without a database |
 | `database` | The database tests against a Neo4j 5 container, with `GRAPHSTAGE_NEEDS_NEO4J` |
-| `upgrade` | [`tools/check_upgrade.py`](../tools/README.md#check_upgradepy--go-on-from-an-earlier-release), in which this code goes on with the repository and the graph of the last release |
+| `upgrade` | [`tools/check_upgrade.py`](../tools/README.md#check_upgradepy--go-on-from-an-earlier-release), in which this code goes on with the repositories and the graphs of the last release |
 | `docs` | The build of the docs site with warnings as errors, and the layout check |
 
 ## How results are checked
@@ -133,6 +133,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_docs_site.py` | The docs site holds every markdown file that its pages link to |
 | `test_diagrams.py` | The committed diagrams are the ones that `tools/make_diagrams.py` draws |
 | `test_layout_tool.py` | `tools/check_layout.py`, and that the repository follows its rules |
+| `test_upgrade_tool.py` | `tools/check_upgrade.py`: when it writes to a database, and that `every_declaration/`, the data repository that it loads, holds each declaration and option |
 | `test_package.py` | The version, and the names that a dependent project imports |
 | `test_scripts.py` | `scripts/driver_loop.py` ends, and says whether the installed driver loops |
 | `test_compose_file.py` | The ports of `docker-compose.yml`, and the release and the variables of its Neo4j |

@@ -10,6 +10,7 @@ them.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pygit2
 
@@ -43,6 +44,15 @@ def mini_repo(
         parent = _commit(repo, _tree_from_snapshot(repo, parent_files))
 
     return repo, parent, _commit(repo, _tree_from_snapshot(repo, files), parent, "refs/heads/main")
+
+
+def files_in(folder: Path) -> dict[str, str]:
+    """The text files below a folder, by their paths from there."""
+    return {
+        path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
 
 
 def graph_repo(

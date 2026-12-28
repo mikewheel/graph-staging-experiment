@@ -41,7 +41,7 @@ goldens:
 check-neo4j:
     {{ run }} python scripts/check_neo4j.py
 
-# Check that this code goes on with the repository and the graph of the last release
+# Check that this code goes on with the repositories and the graphs of the last release
 check-upgrade *args:
     {{ run }} python tools/check_upgrade.py "$@"
 
