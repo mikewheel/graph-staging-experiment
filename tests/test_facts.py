@@ -67,7 +67,7 @@ def stated(facts) -> list[tuple]:
     """The relationships that a source states: type, key, whether it starts at
     the other node, and properties."""
     return [
-        (found.type, found.key, found.incoming, dict(found.props))
+        (found.type, found.other, found.incoming, dict(found.props))
         for found in facts.statements
     ]
 
@@ -126,6 +126,123 @@ class Refuges(NodeManifest):
         "MISSING_PART : : contact.yaml is missing; the folder has contact.yml. "
         'Part("contact.yaml", optional=True) allows a folder without it'
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "told"),
+    [
+        ("name: Quillbrook Preserve", []),
+        (
+            "Id: refuge-quillbrook",
+            ["MISSING_IDENTITY_FIELD refuge.yaml: Id: id is missing, so the record has no key; it has Id"],
+        ),
+        ("id:", ["MISSING_IDENTITY_FIELD refuge.yaml: id: has no value, so the record has no key"]),
+    ],
+    ids=["no key", "a misspelled key", "a key without a value"],
+)
+def test_a_key_that_a_missing_part_can_hold_is_no_second_problem(
+    tmp_path,
+    field,
+    told,
+):
+    manifests = REFUGES.replace("optional=True", "optional=False", 1)
+    missing, *others = problems(refuge(tmp_path, {"refuge.yaml": f"{field}\n"}, manifests))
+
+    assert missing.startswith("MISSING_PART : : contact.yaml is missing")
+    assert others == told
+
+
+def test_a_missing_part_names_the_manifest_that_declares_it(tmp_path):
+    """A manifest that adds a label takes the files that the kind declares."""
+    manifests = REFUGES.replace("optional=True", "optional=False", 1) + reachable('ctx.data()["open"]')
+    [problem] = refuge(tmp_path, {"refuge.yaml": f"{MARKER}open: true\n"}, manifests).problems
+
+    assert (problem.code, problem.rule) == ("MISSING_PART", "manifests/refuges.py: Refuges.layout")
+
+
+def reachable(answer: str) -> str:
+    """A manifest that adds a label where its `matches` returns this."""
+    return f"""
+
+class Reachable(NodeManifest):
+    label = "Reachable"
+
+    def matches(self, ctx):
+        return {answer}
+"""
+
+
+@pytest.mark.parametrize(
+    ("fields", "answer", "also"),
+    [
+        ("", 'ctx.data()["phone"] != ""', []),
+        ("", 'ctx.data().get("phone").startswith("555")', []),
+        ("", 'ctx.data()["office"]["phone"] != ""', []),
+        ("", 'ctx.data().get("office.phone").startswith("555")', []),
+        ("", 'ctx.data()["id"] > 5', ["RULE_ERROR"]),
+        ("office: {gate: 17}\n", 'ctx.data()["office"]["phone"] != ""', ["MISSING_FIELD"]),
+        ("office: {gate: 17}\n", 'ctx.data()["office"].get("phone").startswith("555")', ["RULE_ERROR"]),
+    ],
+)
+def test_a_predicate_that_stops_at_a_field_of_a_missing_part_is_no_second_problem(
+    tmp_path,
+    fields,
+    answer,
+    also,
+):
+    """One that stops at another field is. A part adds nothing to a mapping of
+    the marker."""
+    refuges = REFUGES.replace('"contact.yaml", optional=True', '"contact.yaml"')
+    in_the_kind = f"{refuges}\n    def matches(self, ctx):\n        return {answer}\n"
+
+    for manifests in (refuges + reachable(answer), in_the_kind):
+        assert [
+            problem.partition(" ")[0]
+            for problem in problems(refuge(tmp_path, {"refuge.yaml": MARKER + fields}, manifests))
+        ] == [*also, "MISSING_PART"]
+
+
+CONTACT, OFFICE = 'Part("contact.yaml")', 'Part("office.yaml")'
+
+
+@pytest.mark.parametrize(
+    ("parts", "answer", "missing"),
+    [
+        ((CONTACT, ""), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((CONTACT, OFFICE), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((CONTACT, 'Part("contact.yaml", optional=True)'), 'ctx.data()["kind"] == self.label', ["kind"]),
+        ((f"{CONTACT}, {OFFICE}", CONTACT), 'ctx.data()["kind"] == self.label', ["contact.yaml"]),
+        ((CONTACT, ""), "True", ["contact.yaml"]),
+    ],
+    ids=["of one kind", "one of each kind", "optional for one kind", "one of both kinds", "of a kind that takes it"],
+)
+def test_a_part_of_one_kind_is_missing_only_when_that_kind_takes_the_folder(
+    tmp_path,
+    parts,
+    answer,
+    missing,
+):
+    """The record lacks `kind`, which the manifests of both kinds need, and one
+    that adds a label. In the last case both kinds take the record without
+    it."""
+    manifests = reachable('ctx.data()["kind"] != ""') + "".join(
+        f"""
+
+class {name}(NodeManifest):
+    label = "{name}"
+    identity = FieldIdentity("id")
+    layout = Folder("refuge.yaml", {its})
+
+    def matches(self, ctx):
+        return {answer}
+"""
+        for name, its in zip(("Refuge", "Agency"), parts)
+    )
+
+    assert [
+        found.message.partition(" is missing")[0]
+        for found in refuge(tmp_path, {}, manifests).problems
+    ] == missing
 
 
 @pytest.mark.parametrize(
@@ -255,6 +372,18 @@ def test_a_predicate_that_raises_is_an_error_of_the_record(tmp_path):
     ]
 
 
+def test_a_predicate_that_raises_before_it_reads_a_broken_file_is_a_mistake_too(
+    tmp_path,
+):
+    manifest = AGENCIES.replace('ctx.path.startswith("agencies/")', 'ctx.path["agencies/"]')
+    facts = committed(tmp_path, manifest, {"a.yaml": "id: [\n"}).facts("a.yaml")
+
+    assert [
+        found.code
+        for found in facts.problems
+    ] == ["RULE_ERROR", "PARSE_ERROR"]
+
+
 @pytest.mark.parametrize(
     ("test", "record", "problem"),
     [
@@ -288,6 +417,7 @@ def test_a_record_that_no_predicate_can_judge_is_one_problem(
 
 class {kind}(NodeManifest):
     label = "{kind}"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return {test.format(kind.lower())}
@@ -304,6 +434,7 @@ def test_a_file_that_one_manifest_needs_in_vain_leaves_the_others_to_decline(
     manifests = """
 class Tracks(NodeManifest):
     label = "Track"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         try:
@@ -324,6 +455,7 @@ def test_what_a_manifest_reads_before_it_declines_counts_for_nothing(tmp_path):
     manifests = """
 class Tracks(NodeManifest):
     label = "Track"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return "founded" in ctx.data() and "surface" in ctx.data()
@@ -435,17 +567,138 @@ def test_a_missing_id_is_one_problem_for_all_manifests_that_ask_for_it(
     assert len(refuge(tmp_path, {"refuge.yaml": "name: x\n"}, manifests).problems) == 1
 
 
-def test_a_folder_needs_an_identity_and_a_file_has_its_path(tmp_path):
-    unkeyed = REFUGES.replace('FieldIdentity("id")', "None")
-    [problem] = problems(refuge(tmp_path, {}, unkeyed))
-    assert problem.startswith("NO_IDENTITY : : no manifest gives this folder a key; set identity = FieldIdentity")
+@pytest.mark.parametrize(
+    ("layout", "path", "kind"),
+    [
+        ('Folder("refuge.yaml")', FOLDER, "folder"),
+        ("File()", f"{FOLDER}/refuge.yaml", "file"),
+    ],
+)
+def test_a_manifest_with_a_layout_needs_an_identity(
+    tmp_path,
+    layout,
+    path,
+    kind,
+):
+    refuges = f"""
+class Refuges(NodeManifest):
+    label = "Refuge"
+    layout = {layout}
 
-    by_path = REFUGES.replace('FieldIdentity("id")', "PathIdentity()")
-    assert refuge(tmp_path, {}, by_path).key == FOLDER
+    def matches(self, ctx):
+        return True
+"""
+    files = {f"{FOLDER}/refuge.yaml": MARKER}
 
-    agencies = AGENCIES.replace('FieldIdentity("id")', "None")
-    data = committed(tmp_path, agencies, {"agencies/fernhollow.yaml": "name: Fernhollow Trust\n"})
-    assert data.facts("agencies/fernhollow.yaml").key == "agencies/fernhollow.yaml"
+    assert problems(committed(tmp_path, refuges, files).facts(path)) == [
+        f'NO_IDENTITY : : no manifest gives this {kind} a key; set identity = FieldIdentity("id") on Refuges, or '
+        "PathIdentity() to take its path. A manifest that adds a label alone needs no layout"
+    ]
+    by_path = refuges.replace("    layout", "    identity = PathIdentity()\n    layout")
+    assert committed(tmp_path, by_path, files).facts(path).key == path
+
+
+# --- manifests that add a label -------------------------------------------------------------
+
+SEASONAL = """
+
+
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+"""
+
+
+def test_a_manifest_without_an_identity_and_a_layout_is_asked_about_what_others_take(
+    tmp_path,
+):
+    """It reads the files that they read, and comes after them."""
+    refuges = SEASONAL.lstrip() + "\n\n" + REFUGES
+    with_a_season = refuge(tmp_path, {"contact.yaml": "season: winter\n"}, refuges)
+    without_one = refuge(tmp_path, {"contact.yaml": "phone: '555'\n"}, refuges)
+
+    assert problems(with_a_season) == []
+    assert with_a_season.matched == ("refuges.Refuges", "refuges.Seasonal")
+    assert with_a_season.labels == {"Refuge", "Seasonal"}
+    assert without_one.matched == ("refuges.Refuges",)
+
+
+def test_a_file_that_no_other_manifest_takes_gets_no_label(tmp_path):
+    files = {
+        "agencies/fernhollow.yaml": "id: agency-fernhollow\nseason: winter\n",
+        "notes/a.yaml": "season: winter\n",
+    }
+    data = committed(tmp_path, AGENCIES + SEASONAL, files)
+
+    assert data.facts("agencies/fernhollow.yaml").labels == {"Agency", "Seasonal"}
+    assert data.facts("notes/a.yaml").matched == ()
+
+
+@pytest.mark.parametrize(
+    ("fields", "read", "problem"),
+    [
+        (
+            "",
+            '["season"]',
+            'refuge.yaml: : season is missing, and a rule needs it; ctx.data().get("season") reads a field that '
+            "some records lack",
+        ),
+        (
+            "seasn: winter\n",
+            '["season"]',
+            "refuge.yaml: seasn: season is missing, and a rule needs it; the record has seasn; "
+            'ctx.data().get("season") reads a field that some records lack',
+        ),
+        (
+            "opened: {year: 1987}\n",
+            '["opened"]["season"]',
+            'refuge.yaml: opened: season is missing, and a rule needs it; .get("season") reads a field that some '
+            "records lack",
+        ),
+        ("", "[1987]", "refuge.yaml: : 1987 is missing, and a rule needs it"),
+    ],
+)
+def test_a_manifest_that_is_asked_about_every_kind_is_told_how_to_read_a_field(
+    tmp_path,
+    fields,
+    read,
+    problem,
+):
+    """A record of another kind can be right without the field."""
+    seasonal = SEASONAL.replace('"season" in ctx.data()', f'ctx.data(){read} == "winter"')
+
+    assert problems(refuge(tmp_path, {"refuge.yaml": MARKER + fields}, REFUGES + seasonal)) == [
+        f"MISSING_FIELD {problem}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        'def matches(self, ctx):\n        return ctx.data()["season"] != ""',
+        "def matches(self, ctx):\n        return True\n\n"
+        '    def project(self, ctx, node):\n        node.label(ctx.data()["season"])',
+    ],
+    ids=["matches", "project"],
+)
+def test_a_missing_field_that_a_kind_needs_too_is_one_problem(
+    tmp_path,
+    lines,
+):
+    """A record of this kind cannot do without the field."""
+    label = '\n\nclass Seasonal(NodeManifest):\n    label = "Seasonal"\n'
+    one, two = (
+        refuge(tmp_path, {}, f"{REFUGES}\n    {lines}\n{label}\n    {other}\n")
+        for other in (lines, lines.replace("season", "closed"))
+    )
+
+    assert problems(one) == ["MISSING_FIELD refuge.yaml: : season is missing, and a rule needs it"]
+    assert [
+        found.group
+        for found in two.problems
+    ] == ["season", "closed"]
 
 
 # --- relationships from a field -------------------------------------------------------------
@@ -474,7 +727,7 @@ def test_a_field_holds_a_key_or_a_list_of_keys(tmp_path):
 @pytest.mark.parametrize(
     ("near", "message"),
     [
-        ("[a, b, a]", "near[2]: gives the relationship that near[0] gives; write the key once"),
+        ("[a, b, a]", "near[2]: gives the relationship that near[0] gives; write it once"),
         ("[]", "near: is an empty list; leave the field out"),
         (
             "cafe\u0301",
@@ -554,6 +807,44 @@ def test_a_mapping_of_entries_is_named_as_one(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("links", "problem"),
+    [
+        ("{}", "links: to is missing"),
+        ("[{}]", "links[0]: to is missing"),
+        (
+            "{agency-fernhollow: {type: NEAR, miles: 3}}",
+            "links: to is missing; this is a mapping of entries, and an EdgeRule reads one entry or a list of them",
+        ),
+    ],
+)
+def test_an_entry_that_has_no_field_of_an_entry_is_one_problem(
+    tmp_path,
+    links,
+    problem,
+):
+    """It lacks the type too."""
+    rule = 'EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))'
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}links: {links}\n"}, with_edges(rule))
+
+    assert problems(facts) == [f"BAD_REFERENCE refuge.yaml: {problem}"]
+
+
+def test_an_entry_with_one_field_of_the_rule_is_told_what_each_other_one_lacks(
+    tmp_path,
+):
+    """The mapping in it is the value of a field, and no entry."""
+    rule = 'EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))'
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}links: [{{miles: {{there: 3, back: 4}}}}]\n"}, with_edges(rule))
+
+    assert problems(facts) == [
+        "BAD_REFERENCE refuge.yaml: links[0]: to is missing",
+        "BAD_REFERENCE refuge.yaml: links[0]: type is missing",
+        "BAD_VALUE refuge.yaml: links[0].miles: is a mapping, and a property holds one value or a list of values; "
+        "write each value in it as a field of the entry, such as miles_there, and name that field in props_from",
+    ]
+
+
 def test_a_field_with_one_entry_is_a_list_of_one(tmp_path):
     rule = 'EdgeRule("managers", "LOOKS_AFTER", key_from="agency", props_from={"title": "role"}, incoming=True)'
     marker = f"{MARKER}managers: {{agency: agency-fernhollow, role: warden}}\n"
@@ -613,7 +904,32 @@ def test_an_entry_can_name_its_relationship_type(tmp_path):
         (
             "{type: NEAR, to: x, miles: {by_lane: 12}}",
             "BAD_VALUE refuge.yaml: links[0].miles: is a mapping, and a property holds one value or a list "
-            "of values; take miles out of props_from, or write one value",
+            "of values; write each value in it as a field of the entry, such as miles_by_lane, and name that field "
+            "in props_from",
+        ),
+        (
+            "{type: NEAR, to: x, miles: {by.lane: 12, on_foot: 14}}",
+            "BAD_VALUE refuge.yaml: links[0].miles: is a mapping, and a property holds one value or a list "
+            "of values; write each value in it as a field of the entry, such as miles_on_foot, and name that field in "
+            "props_from",
+        ),
+        (
+            "{type: NEAR, to: x, miles: [{lane: {length: 12}}]}",
+            "BAD_VALUE refuge.yaml: links[0].miles: is a list that holds a mapping; write each value in it as a "
+            "field of the entry, such as miles_lane_length, and name that field in props_from",
+        ),
+        (
+            "{type: NEAR, to: x, miles: [[12]]}",
+            "BAD_VALUE refuge.yaml: links[0].miles: is a list that holds a list; write each value in it as a field "
+            "of the entry, and name that field in props_from",
+        ),
+        (
+            "{type: NEAR, to: x, miles: {}}",
+            "BAD_VALUE refuge.yaml: links[0].miles: is an empty mapping; leave the field out",
+        ),
+        (
+            "{type: NEAR, to: [{key: refuge-x}]}",
+            "BAD_REFERENCE refuge.yaml: links[0].to: is a list, and a key is text or a whole number",
         ),
         ("null", "BAD_REFERENCE refuge.yaml: links[0]: has no value; leave it out"),
     ],
@@ -628,6 +944,25 @@ def test_an_entry_that_does_not_fit_is_a_problem_and_the_others_count(
 
     assert problems(facts) == [problem]
     assert stated(facts) == [("NEAR", "refuge-fernhollow", False, {})]
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+def test_an_entry_that_is_a_list_is_one_problem_and_the_others_count(
+    tmp_path,
+    position,
+):
+    """A dash too many makes a list of it."""
+    entries = ["{agency: agency-fernhollow, role: owner}", "{agency: agency-tamberly-lands, role: warden}"]
+    entries.insert(position, "[{agency: agency-x, role: owner}]")
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}managers: [{', '.join(entries)}]\n"}, with_edges(MANAGED_BY))
+
+    assert problems(facts) == [
+        f"BAD_REFERENCE refuge.yaml: managers[{position}]: is a list, and an entry with the field agency belongs here"
+    ]
+    assert [
+        (found.other, found.props["role"])
+        for found in facts.statements
+    ] == [("agency-fernhollow", "owner"), ("agency-tamberly-lands", "warden")]
 
 
 @pytest.mark.parametrize(
@@ -668,14 +1003,116 @@ def test_a_field_of_an_entry_that_the_rule_does_not_name_is_unread(tmp_path):
     ]
 
 
-def test_an_unread_field_of_an_entry_comes_with_the_two_ways_to_take_it(
+@pytest.mark.parametrize(
+    ("field", "content"),
+    [
+        ("regoin", "region-harbor"),
+        ("contcat", "{agency: agency-fernhollow}"),
+    ],
+)
+def test_a_misspelled_field_beside_a_project_names_the_field_of_the_rule(
     tmp_path,
+    field,
+    content,
 ):
-    marker = f"{MARKER}managers: [{{agency: agency-fernhollow, rank: 1}}]\n"
+    project = """
+
+    def project(self, ctx, node):
+        node.set("id", ctx.data()["id"])
+"""
+    facts = refuge(
+        tmp_path,
+        {"refuge.yaml": f"{MARKER}{field}: {content}\n"},
+        with_edges('EdgeRule("region", "IN_REGION")', 'EdgeRule("contact.agency", "CONTACT")') + project,
+    )
+    meant = {"regoin": "region", "contcat": "contact"}[field]
+
+    assert problems(facts) == [
+        f"UNREAD_FIELD refuge.yaml: {field}: no rule reads this field; a rule looked for {meant} and did not find it"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("field", "advice"),
+    [
+        (
+            "rank: 1",
+            "; props_from of the EdgeRule can give it to the relationship, and ignore_fields = "
+            '("managers[].rank",) leaves it out',
+        ),
+        (
+            "rank: {first: {year: 1987}}",
+            "; write each value in it as a field of the entry, such as rank_first_year, and name that field in "
+            'props_from; ignore_fields = ("managers[].rank",) leaves it out',
+        ),
+        (
+            "rank: [{name: warden}]",
+            "; write each value in it as a field of the entry, such as rank_name, and name that field in "
+            'props_from; ignore_fields = ("managers[].rank",) leaves it out',
+        ),
+        ("rank: ", ", and it has no value; leave the field out"),
+        ("rank: []", ", and it is an empty list; leave the field out"),
+        (
+            '"rank.no": 1',
+            '; `project` can read it, and ignore_fields = ("managers[].rank.no",) leaves it out',
+        ),
+    ],
+)
+def test_an_unread_field_of_an_entry_comes_with_the_ways_to_take_it(
+    tmp_path,
+    field,
+    advice,
+):
+    marker = f"{MARKER}managers: [{{agency: agency-fernhollow, {field}}}]\n"
+    place = field.partition(":")[0].strip('"')
 
     assert problems(refuge(tmp_path, {"refuge.yaml": marker}, with_edges(MANAGED_BY))) == [
-        "UNREAD_FIELD refuge.yaml: managers[0].rank: no rule reads this field; props_from of the EdgeRule "
-        'can give it to the relationship, and ignore_fields = ("managers[].rank",) leaves it out'
+        f"UNREAD_FIELD refuge.yaml: managers[0].{place}: no rule reads this field{advice}"
+    ]
+
+
+def test_an_unread_field_of_an_entry_names_the_rule_that_reads_the_list(
+    tmp_path,
+):
+    """A manifest that adds a label can hold it."""
+    managed = SEASONAL.replace("Seasonal", "Managed").replace("season", "managers")
+    rule = f'EdgeRule("near", "NEAR", key_from="refuge"), {MANAGED_BY}'
+    facts = refuge(
+        tmp_path,
+        {"refuge.yaml": f"{MARKER}managers: [{{agency: agency-fernhollow, rank: 1, rol: warden}}]\nopen: 1\n"},
+        f"{REFUGES}\n    def project(self, ctx, node):\n        pass\n{with_edges(rule, manifest=managed)}",
+    )
+
+    assert [
+        (found.place, found.rule)
+        for found in facts.problems
+    ] == [
+        ("managers[0].rank", "manifests/refuges.py: Managed.edges[1] (managers MANAGED_BY)"),
+        ("managers[0].rol", "manifests/refuges.py: Managed.edges[1] (managers MANAGED_BY)"),
+        ("open", "manifests/refuges.py: Refuges"),
+    ]
+
+
+def test_a_misspelled_field_of_an_entry_names_what_looked_for_it(tmp_path):
+    """One of two rules that read the list, or a `project`."""
+    lines = """
+    def project(self, ctx, node):
+        super().project(ctx, node)
+
+        for manager in ctx.data()["managers"]:
+            node.label(manager.get("grade", "Known"))
+"""
+    rules = with_edges('EdgeRule("managers", "KNOWS", key_from="agency")', MANAGED_BY)
+    marker = f"{MARKER}managers: [{{agency: agency-fernhollow, rol: owner, grad: 1, rank: 2}}]\n"
+    facts = refuge(tmp_path, {"refuge.yaml": marker}, rules + lines)
+
+    assert [
+        (found.place, found.rule)
+        for found in facts.problems
+    ] == [
+        ("managers[0].rol", "manifests/refuges.py: Refuges.edges[1] (managers MANAGED_BY)"),
+        ("managers[0].grad", "manifests/refuges.py: Refuges"),
+        ("managers[0].rank", "manifests/refuges.py: Refuges.edges[0] (managers KNOWS)"),
     ]
 
 
@@ -759,7 +1196,7 @@ def graph(nesting: str) -> str:
 def test_a_nested_record_gets_the_relationship_of_the_graph(tmp_path):
     [found] = track(tmp_path).statements
 
-    assert (found.type, found.key, found.incoming, found.nesting) == ("PARENT_OF", "refuge-quillbrook", True, True)
+    assert (found.type, found.other, found.incoming, found.giver) == ("PARENT_OF", "refuge-quillbrook", True, "ParentEdge")
     assert track(tmp_path, parent=None).statements == ()
     assert track(tmp_path, graph=graph('"ignore"')).statements == ()
 
@@ -866,6 +1303,21 @@ class Loops(NodeManifest):
 
     [problem] = problems(track(tmp_path, lines, parent=None))
     assert problem.startswith("NEEDS_PARENT")
+
+    within = """
+    identity = FieldIdentity("id", within_parent=True)
+
+
+class Loops(NodeManifest):
+    label = "Loop"
+    identity = FieldIdentity("number", within_parent=True)
+    layout = Folder("track.yaml")
+"""
+
+    assert problems(track(tmp_path, within, parent=None, fields="number: 1\n")) == [
+        "NEEDS_PARENT : : has no key, because Tracks puts that of the record around it before the field id, and no "
+        "folder around this one is a record"
+    ]
 
 
 def test_a_rule_that_raised_can_be_the_one_that_names_the_parent(tmp_path):
@@ -1209,7 +1661,8 @@ def test_the_facts_of_a_source_are_the_same_each_time_and_wherever_it_lies(
     )
     first = data.facts(FOLDER, QUILLBROOK)
 
-    assert first.problems and first.statements and first.paths and first.asked == ()
+    assert first.problems and first.statements and first.paths
+    assert first.asked == ((("parent path", ""), QUILLBROOK.path),)
     assert data.facts(FOLDER, QUILLBROOK) == first
     assert data.facts(moved, QUILLBROOK) == first
     assert signature(data.rules, data.candidate(FOLDER), QUILLBROOK) == signature(

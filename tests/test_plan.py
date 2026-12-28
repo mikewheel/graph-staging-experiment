@@ -459,7 +459,7 @@ def test_a_printed_plan():
         "Unused:",
         "  ignore pattern lookups/**",
         "Pending references (each waits for a record):",
-        "  ? (refuge-quillbrook)-[MANAGED_BY]->(agency-x)  [no source has the key agency-x]",
+        "  ? (refuge-quillbrook)-[MANAGED_BY]->(agency-x)  [no record has the key or the path agency-x]",
         "Warnings:",
         "  ! UNCLAIMED_FILE drafts/: no manifest claims a.yaml",
         "Summary: 9 op(s), 1 pending, 2 new name(s), 1 warning(s), 0 error(s)",
@@ -609,7 +609,7 @@ def test_the_first_line_says_where_the_plan_leads(
     [
         (
             PendingEdge("refuge-x", "NEAR", QUILLBROOK, "src", "no_source"),
-            "  ? (refuge-x)-[NEAR]->(refuge-quillbrook)  [no source has the key refuge-x]",
+            "  ? (refuge-x)-[NEAR]->(refuge-quillbrook)  [no record has the key or the path refuge-x]",
         ),
         (
             PendingEdge(QUILLBROOK, "MANAGED_BY", FERNHOLLOW, "dst", "gate", gate="Agency or Person"),

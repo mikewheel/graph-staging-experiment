@@ -6,7 +6,7 @@ Two files of rules, and one of them uses a function of the other:
 # manifests/shared.py
 import sys
 
-from graphstage import NodeManifest
+from graphstage import NodeManifest, PathIdentity
 
 sys.modules["shared_rules"] = sys.modules[__name__]
 
@@ -14,6 +14,7 @@ sys.modules["shared_rules"] = sys.modules[__name__]
 def folder(name, prefix):
     class Folder(NodeManifest):
         label = name
+        identity = PathIdentity()
 
         def matches(self, ctx):
             return ctx.path.startswith(prefix)
@@ -60,7 +61,7 @@ name: One
 
 ```python
 # manifests/things.py
-from graphstage import GraphRules, NodeManifest
+from graphstage import GraphRules, NodeManifest, PathIdentity
 
 
 class Graph(GraphRules):
@@ -69,6 +70,7 @@ class Graph(GraphRules):
 
 class Things(NodeManifest):
     label = "Thing"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("things/")
@@ -90,8 +92,8 @@ Summary: 1 op(s), 0 pending, 2 new name(s), 0 warning(s), 0 error(s)
 |---|---|
 | Data file | A YAML or JSON file outside `manifests/` |
 | Manifest module | A Python file under `manifests/` |
-| Manifest | A subclass of `NodeManifest` that a manifest module declares: the rules for one kind of node. `matches` says which data files are of the kind, and `label` is the label of their nodes |
-| Key | The string that identifies a node from commit to commit. Here it is the path of the file, because the manifest names no field to take a key from |
+| Manifest | A subclass of `NodeManifest` that a manifest module declares: the rules for one kind of node. `matches` says which data files are of the kind, `label` is the label of their nodes, and `identity` says where their keys come from |
+| Key | The string that identifies a node from commit to commit. Here it is the path of the file, as `PathIdentity()` says |
 | Compile | Turning one commit into its graph: run its manifest modules, then ask the manifests about each data file |
 | Plan | The changes that take the graph of one commit to that of another. `gse plan A B` compiles A and B and writes the plan to `plan.json`, and `gse apply plan.json` makes the changes in Neo4j |
 
@@ -314,6 +316,7 @@ Consequences for authors:
   ```python
   class Things(NodeManifest):
       label = "Thing"
+      identity = PathIdentity()
 
       def matches(self, ctx):
           from shared_rules import PREFIX
@@ -323,7 +326,7 @@ Consequences for authors:
 
   ```
     x RULE_ERROR things/one.yaml: ImportError: 'shared_rules' is a second name of manifests/shared.py, and it lasts until the manifests of the commit have loaded; import it at the top of the manifest module
-        rule: manifests/things.py:8
+        rule: manifests/things.py:9
   ```
 
   With the import at the top of `things.py`, `matches` reads the module of its own commit.
@@ -432,7 +435,7 @@ Phase 2 — set props / flip labels:
 Phase 5 — delete nodes:
   - (things/one.yaml :Thing)
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 The warning names the file that became no node. Nothing names the label that `things/special/two.yaml` lost, and `gse check` finds the database equal to its commit.
@@ -444,7 +447,7 @@ The warning names the file that became no node. Nothing names the label that `th
 When a top-level name leads to a class that an earlier module made, the loader leaves the name alone only when a declared class **stands for** it: the graph then loses nothing when the class itself is left out. A manifest stands for a class when it is the class, or when it extends it and
 
 - gives the same labels;
-- has the same `layout`, the form that a record of the kind has on disk;
+- has the same `layout`, the form that a record of the kind has on disk, unless the class has neither a `layout` nor an `identity`;
 - inherits `matches`.
 
 For a class of `GraphRules`, extending it is enough. Classes without a label, such as abstract ones, need nothing that stands for them.
@@ -508,6 +511,7 @@ The loader compares the labels and the layouts of the two classes, checks that b
 def folder(name, start):
     class Folder(NodeManifest):
         label = name
+        identity = PathIdentity()
         prefix = start
 
         def matches(self, ctx):
@@ -534,7 +538,7 @@ class Things(Base):
 Phase 1 — create nodes:
   + (stuff/two.yaml :Thing) props: name
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 ## 11. Code kept from another compile

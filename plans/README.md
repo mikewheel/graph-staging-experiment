@@ -4,8 +4,8 @@ What graphstage lacks, the ways to build each part, and a recommendation.
 
 | Page | Covers |
 |---|---|
-| [Data model](data-model.md) | References by path and by id, labels, `on_delete`, declarations in place of code, several nodes from one file, several relationships of one type |
-| [Operations](operations.md) | Guards of a load, checks, settings, Amazon Neptune |
+| [Data model](data-model.md) | Further declarations, several nodes from one file, several relationships of one type, a schema of the graph |
+| [Operations](operations.md) | A check against a plan file, Amazon Neptune, smaller gaps |
 | [Scale](scale.md) | A commit that costs what it changes, several processes |
 
 Each feature has the same parts:
@@ -31,8 +31,8 @@ Each feature has the same parts:
 | When | Feature | Size |
 |---|---|---|
 | A plan for one changed record takes longer than somebody wants to wait, from about 100,000 records | [The move](scale.md#the-move) | L |
-| Records have ids and are to name each other by path | [References by path and by id](data-model.md#references-by-path-and-by-id) | M |
-| Several manifests repeat the same `project` method | [Declarations in place of code](data-model.md#declarations-in-place-of-code) | S to M |
+| Several manifests repeat the same `project` method | [Further declarations](data-model.md#further-declarations) | S to M |
 | Many shared values, such as tags, are to become nodes without a file for each | [Several nodes from one file](data-model.md#several-nodes-from-one-file) | M |
 | Two nodes are related twice in the same way | [Several relationships of one type](data-model.md#several-relationships-of-one-type) | L |
+| The machine that checks the graph is to run no manifest | [Checking against a plan file](operations.md#checking-against-a-plan-file) | S |
 | The graph has to run on Neptune | [Amazon Neptune](operations.md#amazon-neptune) | S, then L |

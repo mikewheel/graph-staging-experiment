@@ -16,25 +16,27 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
+from unicodedata import normalize
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
-from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
+from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, is_nested, plain
 from .gitio import TreeView
-from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
+from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity, field_problem
 from .model import NodeRecord, frozen_props
-from .node import FieldRules, Findings, Node, Problem, how_to_take, take_the_fields
+from .node import FieldRules, Findings, Nested, Node, Problem, how_to_take, quoted, take_the_fields
 from .references import (
     ABSENT,
+    SCALARS,
     PathReference,
     Statement,
     fields_of_an_entry,
     has_in_an_entry,
+    how_to_write,
     key_problem,
     key_text,
     kind_of,
@@ -43,7 +45,7 @@ from .references import (
 )
 from .rules import RAISED_BY_RULES, Loaded, Rules, raised_at
 from .text import failure, near, shown
-from .values import Value, type_name
+from .values import Value, type_name, value_problem
 
 
 @dataclass(frozen=True)
@@ -96,7 +98,8 @@ def evaluate(
 
 
 def manifests_for(rules: Rules, candidate: Candidate) -> list[Loaded]:
-    """The manifests that are asked about a candidate."""
+    """The manifests whose layout takes a candidate. Those that follow others
+    are asked about it when one of these takes it."""
     if candidate.marker is None:
         return [
             loaded
@@ -115,8 +118,8 @@ def files_of(
     candidate: Candidate,
     manifests: Iterable[Loaded],
 ) -> tuple[tuple[str, str], ...]:
-    """The files of a candidate that these manifests can read, as pairs of a
-    name and a blob id, in name order."""
+    """The files of a candidate that the layouts of these manifests name, as
+    pairs of a name and a blob id, in name order."""
     names = {candidate.main}
 
     if candidate.marker is not None:
@@ -312,16 +315,23 @@ class _Evaluation:
         self.used: set[str] = set()
         self.tested: dict[str, str] = {}
         self.read_last: dict[Problem, str] = {}  # what a rule had read when it raised
+        self.at_a_gap: set[Problem] = set()  # of a rule that raised at a field that the record lacks
+        self.is_kind_open = False  # The `matches` of a kind of node gave no answer.
+        self.lacks_a_part = False
 
     def facts(self) -> Facts:
         takers = self._ask_the_manifests()
+        document = self._read_the_files(takers) if takers else None
         key = None
 
-        if takers:
-            document = self._read_the_files(takers)
+        if document is not None:
+            self._note_the_missing_parts(takers)
 
-            if document is not None and not self.findings.stopped:
-                key = self._run_the_rules(takers, document)
+            if not self.findings.stopped:
+                key = self._find_the_key(takers, document)
+
+            if key is not None and not self.lacks_a_part:
+                self._run_the_rules(takers, document)
 
         self.reading.reads.log.clear()  # The log and the mappings of the document hold one another.
 
@@ -331,25 +341,19 @@ class _Evaluation:
         self,
         takers: list[_Asked],
         document: SourceDocument,
-    ) -> str | None:
-        """Find the key, and run the rules that make the node when there is
-        one. They do not run when the folder lacks a part, because each field
-        that they miss would be a problem of its own."""
-        lacks_a_part = self._lacks_a_part(takers)
-        key = self._find_the_key(takers, document)
+    ) -> None:
+        """Run the rules that make the node. They do not run when the folder
+        lacks a part, because each field that they miss would be a problem of
+        its own."""
+        field_rules = _field_rules(takers)
+        self._note_the_declared_names(takers, document)
+        self._project(takers, document, field_rules)
+        self._apply_the_edge_rules(takers, document)
+        self._apply_the_parent_rules(takers)
+        self._require_a_parent(takers)
 
-        if key is not None and not lacks_a_part:
-            field_rules = _field_rules(takers)
-            self._note_the_declared_names(takers, document)
-            self._project(takers, document, field_rules)
-            self._apply_the_edge_rules(takers, document)
-            self._apply_the_parent_rules(takers)
-            self._require_a_parent(takers)
-
-            if not self.findings.stopped:
-                self._find_the_unread_fields(takers, document, field_rules)
-
-        return key
+        if not self.findings.stopped:
+            self._find_the_unread_fields(takers, document, field_rules)
 
     def _collected(
         self,
@@ -361,6 +365,11 @@ class _Evaluation:
             taker.loaded.labels
             for taker in takers
         ]
+        referred = {
+            (statement.file, statement.place)
+            for statement in findings.statements
+            if statement.giver == "node.refer"
+        }
 
         return Facts(
             matched=tuple(
@@ -372,7 +381,11 @@ class _Evaluation:
             props=frozen_props(findings.props),
             origins=MappingProxyType(dict(findings.origins)),  # a copy, since a manifest can keep the node
             statements=tuple(findings.statements),
-            paths=tuple(dict.fromkeys(findings.paths)),  # Each `project` of several manifests gives them.
+            paths=tuple(dict.fromkeys(  # Each `project` of several manifests gives them.
+                reference
+                for reference in findings.paths
+                if (reference.file, reference.place) not in referred
+            )),
             problems=self._mistakes(),
             asked=tuple(self.reading.asked.items()),
             used=frozenset(self.used),
@@ -382,14 +395,19 @@ class _Evaluation:
     def _mistakes(self) -> tuple[Problem, ...]:
         """The problems without those that follow from another one.
 
-        Two manifests can meet one mistake, each with a rule of its own. A
-        rule can set a property from a value that is a problem already, or
-        raise because of one."""
+        Two manifests can meet one mistake, each with a rule of its own. The
+        default projection can meet one with each prefix of a mapping, and
+        names another property each time. Of two rules that need one missing
+        field, that of a manifest without an identity is told more. A rule can
+        set a property from a value that is a problem already, or raise because
+        of one."""
         once: dict[tuple, Problem] = {}
         bad_values = set()
 
         for found in self.findings.problems:
-            once.setdefault((found.code, found.file, found.place, found.message), found)
+            has_several_messages = found.rule is None or found.code == "MISSING_FIELD"
+            told_apart_by = found.group if has_several_messages else found.message
+            once.setdefault((found.code, found.file, found.place, told_apart_by), found)
 
             if found.code == "BAD_VALUE" and found.rule is None:
                 bad_values.add(found.place)
@@ -445,7 +463,8 @@ class _Evaluation:
         start: int,
     ) -> None:
         """Note what a rule raised. `start` is where its reads begin in the
-        log."""
+        log. A field that the record itself lacks is a gap, which a part of the
+        folder can fill. No part adds a field to a mapping of another file."""
         where, code, group = ("", ""), "RULE_ERROR", type(exc).__name__
 
         if isinstance(exc, MissingField):
@@ -454,12 +473,22 @@ class _Evaluation:
             has = "" if close is None else f"; the record has {close}"
             where, code, group = asked.document.locate(place), "MISSING_FIELD", str(exc.name)
             message, last = f"{exc.name} is missing, and a rule needs it{has}", exc.place
+            is_at_a_gap = exc.place == ""
+
+            if asked.loaded.follows and isinstance(exc.name, str):  # It is asked about records of every kind.
+                read = f"{'' if exc.place else 'ctx.data()'}.get({quoted(exc.name)})"
+                message += f"; {read} reads a field that some records lack"
         else:
             said, last = self._last_read(asked, start)
             message = failure(exc) + said
+            is_at_a_gap = last != "" and asked.document.locate(last)[1] == ""
 
         self.findings.problem(code, where, message, rule, group)
-        self.read_last[self.findings.problems[-1]] = last
+        problem = self.findings.problems[-1]
+        self.read_last[problem] = last
+
+        if is_at_a_gap:
+            self.at_a_gap.add(problem)
 
     def _last_read(self, asked: _Asked, start: int) -> tuple[str, str]:
         """The end of the message about a rule that raised, and the place that
@@ -524,12 +553,33 @@ class _Evaluation:
         """The manifests that take the candidate. One whose `matches` gives no
         answer counts among them, because the candidate is a record with a
         mistake then."""
+        takers = self._takers_among(
+            (loaded, loaded.folder.parts if self.candidate.marker else ())
+            for loaded in manifests_for(self.rules, self.candidate)
+        )
+
+        if not takers:
+            return []
+
+        self.is_kind_open = self.findings.stopped
+        parts = _parts_of(takers)
+
+        return takers + self._takers_among(
+            (loaded, parts)
+            for loaded in self.rules.manifests
+            if loaded.follows
+        )
+
+    def _takers_among(
+        self,
+        manifests: Iterable[tuple[Loaded, tuple[Part, ...]]],
+    ) -> list[_Asked]:
+        """Ask each of these manifests, which reads the parts beside it."""
         takers = []
         reading = self.reading
         log = reading.reads.log
 
-        for loaded in manifests_for(self.rules, self.candidate):
-            parts = () if self.candidate.marker is None else loaded.folder.parts
+        for loaded, parts in manifests:
             asked = _Asked(loaded, parts, reading, SourceContext(reading, parts))
             start = len(log)
             reading.needed = False
@@ -557,14 +607,8 @@ class _Evaluation:
         """The document with the parts of every manifest that takes the
         candidate, after noting what is wrong with a file. None when one of
         them cannot be read."""
-        parts = {
-            part.name: part
-            for taker in takers
-            for part in taker.parts
-        }
-
         try:
-            document = self.reading.document(parts.values())
+            document = self.reading.document(_parts_of(takers))
         except UnreadableFile:
             for file, message in self.reading.refused.items():
                 self.findings.problem("PARSE_ERROR", (file, ""), message)
@@ -576,15 +620,30 @@ class _Evaluation:
 
         return document
 
-    def _lacks_a_part(self, takers: list[_Asked]) -> bool:
-        """Whether the folder lacks a part that it has to have. Each is a
-        problem."""
+    def _note_the_missing_parts(self, takers: list[_Asked]) -> None:
+        """Each part that the folder has to have and lacks is a problem. That
+        of a rule that raised at a field that the record lacks is dropped then,
+        since the part can hold the field.
+
+        When a kind gave no answer, it is open of which kind the record is, and
+        only a part that each of them has to have counts."""
         missing = {
             part.name: taker.loaded
             for taker in takers
             for part in taker.parts
-            if part.name not in self.candidate.entries and not part.optional
+            if part.name not in self.candidate.entries and not part.optional and not taker.loaded.follows
+            if not self.is_kind_open or all(
+                part in other.parts
+                for other in takers
+            )
         }
+
+        if missing:
+            self.findings.problems = [
+                found
+                for found in self.findings.problems
+                if found not in self.at_a_gap
+            ]
 
         for file, loaded in missing.items():
             close = near(file, self.candidate.entries)
@@ -596,7 +655,7 @@ class _Evaluation:
                 _name(loaded, "layout"),
             )
 
-        return bool(missing)
+        self.lacks_a_part = bool(missing)
 
     def _find_the_key(
         self,
@@ -611,19 +670,17 @@ class _Evaluation:
             if taker.loaded.identity is not None:
                 identities.setdefault(taker.loaded.identity, taker.loaded)
 
-        if not identities and self.candidate.marker is None:
-            return self._path_as_key()
-
         if not identities:
             classes = " or ".join(
                 taker.loaded.name
                 for taker in takers
+                if not taker.loaded.follows
             )
             self.findings.problem(
                 "NO_IDENTITY",
                 ("", ""),
-                f'no manifest gives this folder a key; set identity = FieldIdentity("id") on {classes}, '
-                "or PathIdentity() to take the path of the folder",
+                f'no manifest gives this {self.candidate.kind} a key; set identity = FieldIdentity("id") on '
+                f"{classes}, or PathIdentity() to take its path. A manifest that adds a label alone needs no layout",
             )
 
             return None
@@ -635,6 +692,9 @@ class _Evaluation:
                 key = self._path_as_key()
             else:
                 key = self._key_in_a_field(identity, loaded, document)
+
+                if identity.within_parent:
+                    key = self._key_within_the_parent(key, identity, loaded, document)
 
             keys.setdefault(key, loaded)
 
@@ -682,12 +742,14 @@ class _Evaluation:
         if value is ABSENT:
             close = near(name, document.files)
             has = f"; it has {close}" if close else ""
-            self.findings.problem(
-                "MISSING_IDENTITY_FIELD",
-                document.locate(close or ""),
-                f"{name} is missing, so the record has no key{has}",
-                rule,
-            )
+
+            if close or not self.lacks_a_part:  # The missing part can hold the field.
+                self.findings.problem(
+                    "MISSING_IDENTITY_FIELD",
+                    document.locate(close or ""),
+                    f"{name} is missing, so the record has no key{has}",
+                    rule,
+                )
 
             return None
 
@@ -702,6 +764,50 @@ class _Evaluation:
             document.locate(name),
             f"{problem}, so the record has no key" if is_blank else problem,
             rule,
+        )
+
+        return None
+
+    def _key_within_the_parent(
+        self,
+        own: str | None,
+        identity: FieldIdentity,
+        loaded: Loaded,
+        document: SourceDocument,
+    ) -> str | None:
+        """The key of the record around and the own one after it, or None after
+        noting what is wrong."""
+        if self.parent is None:
+            is_known = any(
+                found.code == "NEEDS_PARENT"
+                for found in self.findings.problems
+            )
+
+            if not is_known:  # Another manifest can have such an identity too.
+                self.findings.problem(
+                    "NEEDS_PARENT",
+                    ("", ""),
+                    f"has no key, because {loaded.name} puts that of the record around it before the field "
+                    f"{identity.field}, and no folder around this one is a record",
+                    _name(loaded, "identity"),
+                )
+
+            return None
+
+        if own is None:
+            return None
+
+        key = f"{self.parent.key}/{own}"
+        problem = key_problem(key)
+
+        if problem is None:
+            return key
+
+        self.findings.problem(
+            "BAD_VALUE",
+            document.locate(identity.field),
+            f"the key, which starts with that of the record around, {problem}",
+            _name(loaded, "identity"),
         )
 
         return None
@@ -738,14 +844,19 @@ class _Evaluation:
         document: SourceDocument,
         field_rules: FieldRules,
     ) -> None:
-        """Run each `project`, or the default projection when no manifest
-        defines one."""
+        """Run the default projection, unless a kind of node defines its own,
+        and then each `project`. That of a manifest without an identity adds
+        to what the kind gives."""
         reads = self.reading.reads
         projecting = [
             taker
             for taker in takers
             if taker.loaded.projects
         ]
+
+        if not any(map(_is_a_kind_with_a_project, takers)):
+            node = Node(self.findings, document, field_rules, reads, _name(takers[0].loaded))
+            take_the_fields(node, alone=not projecting)
 
         for taker in projecting:
             loaded = taker.loaded
@@ -755,10 +866,6 @@ class _Evaluation:
 
             if returned is not None and returned is not _NO_ANSWER:
                 self._refuse_what_was_returned(name, "project", returned, "returns nothing; node.set gives a property")
-
-        if not projecting:
-            node = Node(self.findings, document, field_rules, reads, _name(takers[0].loaded))
-            take_the_fields(node, alone=True)
 
     # --- relationships --------------------------------------------------------
 
@@ -772,12 +879,17 @@ class _Evaluation:
 
         for taker in takers:
             for number, rule in enumerate(taker.loaded.edges):
-                value = document.fields.get(rule.field, ABSENT)
+                names = document.names_of(rule.field)
+
+                if names[0] not in document.fields:
+                    continue
+
+                name = _edge_name(taker.loaded, number)
+                value = self._value_at(names, name, document)
 
                 if value is ABSENT:
                     continue
 
-                name = _edge_name(taker.loaded, number)
                 self.used.add(name)
                 self.used.update(
                     part
@@ -790,14 +902,65 @@ class _Evaluation:
 
                 done.add(rule)
                 self.reading.reads.note_entries(value, fields_of_an_entry(rule))
-                file = document.files[rule.field]
+                file = document.files[names[0]]
 
                 for found in statements_of(rule, name, file, value, self.rules):
                     if isinstance(found, Statement):
                         self.findings.statements.append(found)
                     else:
-                        code, place, message = found
-                        self.findings.problem(code, (file, place), message, name)
+                        code, place, message, *group = found
+                        self.findings.problem(code, (file, place), message, name, *group)
+
+    def _value_at(
+        self,
+        names: list[str],
+        rule: str,
+        document: SourceDocument,
+    ) -> object:
+        """The value to which these names lead, one mapping after another.
+        ABSENT when the record lacks it, and after noting a value on the way
+        that is no mapping."""
+        value: object = document.fields
+        place = ""
+
+        for name in names:
+            if not isinstance(value, dict):
+                self._refuse_what_is_no_mapping(value, document.locate(place), name, rule)
+
+                return ABSENT
+
+            value = value.get(name, ABSENT)
+
+            if value is ABSENT:
+                break
+
+            place = below(place, name)
+
+        return value
+
+    def _refuse_what_is_no_mapping(
+        self,
+        value: object,
+        where: tuple[str, str],
+        name: str,
+        rule: str,
+    ) -> None:
+        """Note a value in which a rule looks for the field `name`. The
+        default projection can have found it wrong already."""
+        if any(
+            (found.file, found.place) == where
+            for found in self.findings.problems
+        ):
+            return
+
+        message = f"is {kind_of(value)}, and a mapping with the field {name} belongs here"
+
+        if value is None:
+            message = "has no value; leave it out"
+        elif isinstance(value, list):
+            message += "; key_from reads a field of each entry of a list"
+
+        self.findings.problem("BAD_REFERENCE", where, message, rule)
 
     def _apply_the_parent_rules(self, takers: list[_Asked]) -> None:
         """For each manifest the first ParentEdge that fits the parent, and
@@ -805,7 +968,7 @@ class _Evaluation:
         if self.parent is None:
             return
 
-        is_named = self.parent.key in self.findings.referred
+        has_a_rule = False
         done = []
 
         for taker in takers:
@@ -815,7 +978,7 @@ class _Evaluation:
                 if gate is not None and not gate.passes(self.parent.labels):
                     continue
 
-                is_named = True
+                has_a_rule = True
                 name = _parent_edge_name(taker.loaded, number)
                 self.used.add(name)
 
@@ -827,7 +990,7 @@ class _Evaluation:
 
         nesting = self.rules.nesting
 
-        if is_named or nesting == "ignore":
+        if has_a_rule or nesting == "ignore" or self._refers_to_the_parent():
             return
 
         if isinstance(nesting, ParentEdge):
@@ -838,6 +1001,23 @@ class _Evaluation:
             and a rule that stopped can be the one that names the parent.
             """
             self._refuse_the_parent(takers)
+
+    def _refers_to_the_parent(self) -> bool:
+        """Whether a `node.refer` names the parent: its key, its folder, or a
+        file in the folder that its rules read. A reference has one character
+        for a letter with its accent, and git can hold two."""
+        referred = self.findings.referred
+
+        if not referred or self.parent.key in referred:
+            return bool(referred)
+
+        folder = normalize("NFC", self.reading.ask("parent path"))
+
+        return folder in referred or any(
+            self.reading.ask("parent reads", text)
+            for text in sorted(referred)
+            if text.rpartition("/")[0] == folder
+        )
 
     def _nest(
         self,
@@ -869,7 +1049,7 @@ class _Evaluation:
         self.findings.statements.append(
             Statement(
                 type=rule.type,
-                key=self.parent.key,
+                other=self.parent.key,
                 incoming=rule.start == "parent",
                 on_missing="fail",
                 gate=None,
@@ -877,7 +1057,7 @@ class _Evaluation:
                 file="",
                 place="",
                 rule=name,
-                nesting=True,
+                giver="ParentEdge",
             )
         )
 
@@ -953,40 +1133,101 @@ class _Evaluation:
         field_rules: FieldRules,
     ) -> None:
         """Note each field that no rule read, with what can read it."""
-        manifests = [
-            taker.loaded
-            for taker in takers
-        ]
-        loaded = next(filter(lambda each: each.projects, manifests), manifests[0])
-        nested = self.findings.nested
         faulty = {
             found.place
             for found in self.findings.problems
             if found.file
         }
+        unread = list(self.reading.reads.unread(document.fields, field_rules.ignored, faulty))
 
-        for place, missed in self.reading.reads.unread(document.fields, field_rules.ignored, faulty):
-            pattern = re.sub(r"\[\d+\]", "[]", place)
-            leaves_out = f'ignore_fields = ("{pattern}",) leaves it out'
+        if not unread:
+            return
+
+        loaded = next(filter(_is_a_kind_with_a_project, takers), takers[0]).loaded
+        nested = self.findings.nested
+        readers = _readers_of_entries(takers)
+
+        for mapping, path, missed in unread:
+            name = path[-1]
+            place, pattern = below(mapping._place, name), below(mapping._shape, name)
+            value = dict.__getitem__(mapping, name)
+            reader = readers.get((mapping._shape, missed))
+            is_in_an_entry = reader is not None and field_problem(name) is None
+            is_beside_a_rule = (
+                reader is None
+                and not loaded.projects
+                and ".".join(path) == place
+                and path[0] in field_rules.around
+            )
+            leaves_out = f"ignore_fields = ({quoted(pattern)},) leaves it out"
+            group = ""  # set where the advice shows what the record holds, which differs between records
 
             if missed is not None:
-                advice = f"a rule looked for {missed} and did not find it"
-            elif place in nested:
-                advice = how_to_take(nested[place])
-            elif re.split(r"\[|\.", pattern)[0] in field_rules.entries:
-                advice = f"props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
-            elif place in document.files:
-                advice = f"node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
+                advice = f"; a rule looked for {missed} and did not find it"
+            elif not value and type(value) not in SCALARS:
+                advice = f", and it {value_problem(value)}"
+            elif path in nested:
+                group = pattern
+                advice = f"; {how_to_take(nested[path])}"
+            elif is_in_an_entry and is_nested(value):
+                group = pattern
+                advice = f"; {how_to_write(name, value)}; {leaves_out}"
+            elif is_in_an_entry:
+                advice = f"; props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
+            elif is_beside_a_rule and isinstance(value, list) and is_nested(value):
+                group = pattern
+                advice = f"; {how_to_take(Nested(path, '_'.join(path), value))}"
+            elif is_beside_a_rule:
+                group = path[0]  # One `flatten` takes every value in the mapping.
+                advice = f"; flatten = ({quoted(group)},) makes a property of each value in {group}, and {leaves_out}"
+            elif len(path) == 1 and not is_nested(value):
+                advice = f"; node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
             else:
-                advice = f"`project` can read it, and {leaves_out}"
+                advice = f"; `project` can read it, and {leaves_out}"
 
             self.findings.problem(
                 "UNREAD_FIELD",
-                document.locate(place),
-                f"no rule reads this field; {advice}",
-                _name(loaded),
-                group=pattern,
+                (document.files[path[0]], place),
+                f"no rule reads this field{advice}",
+                reader or _name(loaded),
+                group=group,
             )
+
+
+def _is_a_kind_with_a_project(taker: _Asked) -> bool:
+    return taker.loaded.projects and taker.loaded.identity is not None
+
+
+def _readers_of_entries(
+    takers: list[_Asked],
+) -> dict[tuple[str, str | None], str]:
+    """The name of the first rule that reads a field of an entry, by the shape
+    of the entry and the field. With None for the field, it is the first rule
+    that reads the entry. The shape is `managers[]` in a list, and `managers`
+    for one mapping in place of the list."""
+    readers = {}
+
+    for taker in takers:
+        for number, rule in enumerate(taker.loaded.edges):
+            if rule.key_from is None:
+                continue
+
+            for field in (None, *fields_of_an_entry(rule)):
+                for shape in (rule.field, f"{rule.field}[]"):
+                    readers.setdefault((shape, field), _edge_name(taker.loaded, number))
+
+    return readers
+
+
+def _parts_of(takers: list[_Asked]) -> tuple[Part, ...]:
+    """The parts of all these manifests, each file once."""
+    parts = {
+        part.name: part
+        for taker in takers
+        for part in taker.parts
+    }
+
+    return tuple(parts.values())
 
 
 def _has_one_at(place: str, problems: list[Problem]) -> bool:

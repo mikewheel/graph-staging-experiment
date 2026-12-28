@@ -14,7 +14,10 @@ from datetime import date, time
 
 LONGEST = 80  # characters of a value in a message
 MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
+NO_RECORD = "no record has the key or the path"  # what a reference holds follows
+GIVES_NOTHING = "so this field gives no relationship"  # after a path that leads to no record
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
+_WORDS = re.compile(r"[^\W_]+|[\W_]+")  # and what stands between them
 
 
 def stable(text: str) -> str:
@@ -99,6 +102,37 @@ def failure(exc: BaseException) -> str:
     return stable(f"{name}: {text}") if text else name
 
 
+def renamed(was: str, now: str) -> str:
+    """What two keys or paths do not share, the same for all that one change
+    gave another start, as in a folder that moved, or that got or lost a start
+    or an end, such as the suffix of a file. They share whole words, so two
+    keys that lack the same letter are two mistakes."""
+    before, after = _WORDS.findall(was), _WORDS.findall(now)
+
+    while before and after and before[-1] == after[-1]:
+        before.pop()
+        after.pop()
+
+    got, lost = _around(before, after), _around(after, before)
+
+    if got is not None:
+        return got
+
+    return f"{''.join(before)} {''.join(after)}" if lost is None else f"without {lost}"
+
+
+def _around(words: list[str], text: list[str]) -> str | None:
+    """A text with a star in place of these words, or None when it does not
+    hold them one after the other."""
+    for start in range(len(text) - len(words) + 1):
+        end = start + len(words)
+
+        if text[start:end] == words:
+            return f"{''.join(text[:start])}*{''.join(text[end:])}"
+
+    return None
+
+
 def is_unicode(text: str) -> bool:
     """Whether `text` encodes as UTF-8, which is to say it holds no unpaired
     surrogate."""
@@ -160,15 +194,22 @@ def near(name: str, known: Iterable[str]) -> str | None:
 
     Close is one letter added, left out, changed or swapped with its
     neighbour, a final `s` or `es`, or a difference in letter case and
-    underscores alone."""
+    underscores alone. Two numbered names, such as track-12 and track-13, are
+    no misspelling of one another."""
+    digits = _digits_of(name)
+
     return next(
         (
             other
             for other in known
-            if other != name and _is_close(name, other)
+            if other != name and _digits_of(other) == digits and _is_close(name, other)
         ),
         None,
     )
+
+
+def _digits_of(name: str) -> str:
+    return re.sub(r"\D", "", name)
 
 
 def close_to(name: str, known: Iterable[str]) -> str:

@@ -99,6 +99,12 @@ tags: [wetland, heron]
             "shape: is a list that holds lists, and a property holds one value or a list of values. "
             '`project` can make properties of it, and ignore_fields = ("shape",) leaves it out',
         ),
+        ("shape: [{lat: 1}, [2]]", "shape: is a list that holds lists, and a property holds one value"),
+        (
+            "offices: [{village: Marsh}, 2]",
+            "offices: is a list that holds a mapping, and a property holds one value or a list of values. "
+            '`project` can make properties of it, and ignore_fields = ("offices",) leaves it out',
+        ),
         ("address: {}", "address: is an empty mapping; leave the field out"),
     ],
 )
@@ -182,7 +188,7 @@ def test_flatten_gives_a_property_for_each_name_of_a_mapping(tmp_path):
     [
         ("address: 4 Pennywhistle Lane", "address: is text, and flatten takes a mapping"),
         ("address:", "address: has no value; leave the field out"),
-        ("address: {street: {name: Lane}}", "address.street: is a mapping, and a property holds one value"),
+        ("address: {street: [{name: Lane}]}", "address.street: is a list of mappings, and a property holds one"),
         ("address: {street: }", "address.street: has no value; leave the field out"),
     ],
 )
@@ -226,7 +232,7 @@ def test_a_flattened_field_can_give_a_relationship_too(tmp_path):
     assert problems(facts) == []
     assert props(facts) == {"entrance_lane": "lane-dike", "entrance_lat": 1.5}
     assert [
-        (stated.type, stated.key)
+        (stated.type, stated.other)
         for stated in facts.statements
     ] == [("STARTS_AT", "lane-dike")]
 
@@ -237,12 +243,12 @@ flatten = ("address",)
 
 def project(self, ctx, node):
     super().project(ctx, node)
-    node.set("lat", ctx.data()["address"]["at"]["lat"], at="address.at.lat")
+    node.set("floors", len(ctx.data()["address"]["rooms"]), at="address.rooms")
 """
 
-    assert props(track(tmp_path, "address: {village: Tamberly, at: {lat: 1.5}}\n", body)) == {
+    assert props(track(tmp_path, "address: {village: Tamberly, rooms: [{floor: 1}, {floor: 2}]}\n", body)) == {
         "address_village": "Tamberly",
-        "lat": 1.5,
+        "floors": 2,
     }
 
 
@@ -287,16 +293,12 @@ sources:
             },
         ),
         (
-            "contact: {phone: 555 0142, address: {street: 4 Pennywhistle Lane, at: {lat: 1.5}}}\n",
-            {
-                "contact_phone": "555 0142",
-                "contact_address_street": "4 Pennywhistle Lane",
-                "contact_address_at_lat": 1.5,
-            },
-        ),
-        (
             "contact: {phone: 555 0142, open: [{day: Monday}, {day: Friday}]}\n",
             {"contact_phone": "555 0142", "contact_open_day": ["Monday", "Friday"]},
+        ),
+        (
+            "contact: {phone: 555 0142, office: {open: [{day: Monday}, {day: Friday}]}}\n",
+            {"contact_phone": "555 0142", "contact_office_open_day": ["Monday", "Friday"]},
         ),
     ],
 )
@@ -333,6 +335,23 @@ def test_the_lines_for_a_list_leave_out_a_name_that_an_entry_lacks(tmp_path):
     ] == ['node.set("sources_url", [entry["url"] for entry in record["sources"]], at="sources")']
 
 
+def test_the_lines_for_a_large_mapping_end_with_a_whole_loop(tmp_path):
+    """The message shows eight lines at most, and a loop takes two."""
+    gates = ", ".join(
+        f"{name}: {{code: 17}}"
+        for name in ("north", "east", "south", "west")
+    )
+    [problem] = track(tmp_path, f"tamberly.example/gates: {{count: 4, {gates}}}\n").problems
+    lines = problem.message.splitlines()[1:]
+    compile("\n".join(["def project(self, ctx, node):", *lines]), "project.py", "exec")
+
+    assert sum(
+        "for name, value in" in line
+        for line in lines
+    ) == 3
+    assert lines[-1].strip().startswith("node.set(")
+
+
 @pytest.mark.parametrize(
     ("value", "ways"),
     [
@@ -353,30 +372,44 @@ def test_a_list_whose_entries_share_no_name_gets_no_lines(
     )
 
 
-def test_a_group_inside_a_flattened_group_is_said_to_be_out_of_reach(tmp_path):
-    """The lines name no field of the group, because a group of another record
-    can have others."""
-    fields = "contact: {'the {office}': {phone: 555 0142, fax: 555 0143}}\n"
-    [problem] = track(tmp_path, fields, 'flatten = ("contact",)\n').problems
+def test_the_lines_for_a_group_that_no_declaration_can_name_read_any_group(
+    tmp_path,
+):
+    """They name no field of the group, because that of another record can
+    have others."""
+    [problem] = track(tmp_path, "'the {office}.': {phone: 555 0142, fax: 555 0143}\n").problems
 
-    assert problem.place == "contact.the {office}"
+    assert problem.place == "the {office}."
     assert problem.message == (
-        "is a mapping, and a property holds one value or a list of values. flatten goes one level deep, "
-        'ignore_fields = ("contact.the {office}",) leaves it out, and these lines give properties, in '
+        "is a mapping, and a property holds one value or a list of values. "
+        'ignore_fields = ("the {office}.",) leaves it out, and these lines give properties, in '
         "`def project(self, ctx, node):` after `super().project(ctx, node)`:\n"
         "    record = ctx.data()\n\n"
-        '    if "the {office}" in record.get("contact", {}):\n'
-        '        for name, value in record["contact"]["the {office}"].items():\n'
-        '            node.set(f"contact_the {{office}}_{name}", value, at=f"contact.the {{office}}.{name}")'
+        '    if "the {office}." in record:\n'
+        '        for name, value in record["the {office}."].items():\n'
+        '            node.set(f"the {{office}}._{name}", value, at=f"the {{office}}..{name}")'
     )
 
 
+def test_a_group_with_a_name_that_no_property_can_have_gets_no_lines(tmp_path):
+    """The properties that `flatten` and the lines give start with that name."""
+    [problem] = track(tmp_path, "the `gate`: {phone: 555 0142}\n").problems
+
+    assert problem.message == (
+        "is a mapping, and a property holds one value or a list of values. "
+        '`project` can make properties of it, and ignore_fields = ("the `gate`",) leaves it out'
+    )
+
+
+@pytest.mark.parametrize("body", ["", 'edges = [EdgeRule("tamberly.example/walks.lane", "NEAR")]'])
 def test_a_field_with_a_dot_in_its_name_gets_no_advice_that_cannot_work(
     tmp_path,
+    body,
 ):
-    """`flatten` and an EdgeRule take no such name."""
-    [mapping] = track(tmp_path, "tamberly.example/walks: {open: true}\n").problems
-    [entries] = track(tmp_path, "tamberly.example/walks: [{open: true}]\n").problems
+    """`flatten` and an EdgeRule take no such name. The EdgeRule looks for a
+    field `tamberly`."""
+    [mapping] = track(tmp_path, "tamberly.example/walks: {open: true}\n", body).problems
+    [entries] = track(tmp_path, "tamberly.example/walks: [{open: true}]\n", body).problems
 
     for problem in (mapping, entries):
         assert "flatten" not in problem.message
@@ -426,20 +459,56 @@ def test_a_manifest_replaces_no_value_that_another_one_gave_too(
     ] == ["PROPERTY_CONFLICT"]
 
 
-def test_each_manifest_flattens_a_field_with_its_own_prefix(tmp_path):
-    places = """
+TWO_PREFIXES = f"""{TRACKS}
+    flatten = {{"address": ""}}
+
+
 class Places(NodeManifest):
     label = "Place"
-    flatten = {"address": "place_"}
+    flatten = {{"address": "place_"}}
 
     def matches(self, ctx):
         return True
 """
-    manifest = TRACKS + textwrap.indent('flatten = {"address": ""}\n', "    ")
-    facts = track(tmp_path, "address: {village: Tamberly}\n", "", f"{manifest}\n\n{places}")
+
+
+def test_each_manifest_flattens_a_field_with_its_own_prefix(tmp_path):
+    facts = track(tmp_path, "address: {village: Tamberly}\n", "", TWO_PREFIXES)
 
     assert problems(facts) == []
     assert props(facts) == {"village": "Tamberly", "place_village": "Tamberly"}
+
+
+@pytest.mark.parametrize(
+    ("fields", "found"),
+    [
+        (
+            "address: {rooms: [{floor: 1}], days: , 'a`b': 1, _key: 2}\n",
+            [
+                ("BAD_VALUE", "address.rooms"),
+                ("BAD_VALUE", "address.days"),
+                ("BAD_VALUE", "address.a`b"),
+                ("RESERVED_NAME", "address._key"),
+            ],
+        ),
+        ("address.rooms: 1\naddress: {rooms: [{floor: 1}]}\n", [("BAD_VALUE", "address.rooms")]),
+        (
+            "village: Reed\nplace_village: Fern\naddress: {village: Tamberly}\n",
+            [("PROPERTY_CONFLICT", "address.village"), ("PROPERTY_CONFLICT", "address.village")],
+        ),
+    ],
+    ids=["four mistakes", "beside a field with the same place", "two fields with the names of the properties"],
+)
+def test_a_mistake_in_a_mapping_with_two_prefixes_is_one_problem(
+    tmp_path,
+    fields,
+    found,
+):
+    """A conflict with each of two fields is two."""
+    assert [
+        (problem.code, problem.place)
+        for problem in track(tmp_path, fields, "", TWO_PREFIXES).problems
+    ] == found
 
 
 def test_a_nested_value_that_super_leaves_gets_the_same_help(tmp_path):
@@ -501,7 +570,7 @@ def test_without_super_a_field_is_a_property_only_when_project_sets_it(
 ):
     facts = track(
         tmp_path,
-        "name: Otter Loop\nlength_km: 3.2\n",
+        "name: Otter Loop\nlength_km: 3.2\naddress: {village: Tamberly}\nclosed:\n",
         """
 def project(self, ctx, node):
     node.set("title", ctx.data()["name"])
@@ -512,7 +581,10 @@ def project(self, ctx, node):
     assert facts.props == {"title": "Otter Loop"}
     assert problems(facts) == [
         "UNREAD_FIELD otter.yaml: length_km: no rule reads this field; node.set or "
-        'super().project(ctx, node) makes it a property, and ignore_fields = ("length_km",) leaves it out'
+        'super().project(ctx, node) makes it a property, and ignore_fields = ("length_km",) leaves it out',
+        "UNREAD_FIELD otter.yaml: address: no rule reads this field; `project` can read it, and "
+        'ignore_fields = ("address",) leaves it out',
+        "UNREAD_FIELD otter.yaml: closed: no rule reads this field, and it has no value; leave the field out",
     ]
 
 
@@ -610,6 +682,29 @@ def project(self, ctx, node):
         "BAD_VALUE otter.yaml: tags: is an empty list; leave the field out",
         "BAD_VALUE otter.yaml: name: has no value; leave the field out",
     ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'node.set("where", place)',
+        'node.set("where", place, at="place")',
+        'node.set("where", [place])',
+        'node.refer("STANDS_AT", place)',
+        'node.refer("STANDS_AT", "track-heron", props={"where": place})',
+    ],
+)
+def test_a_mapping_that_a_rule_hands_on_is_one_problem(tmp_path, call):
+    """The fields in it count as read."""
+    body = f"""
+def project(self, ctx, node):
+    super().project(ctx, node)
+    place = ctx.data()["place"]
+    {call}
+"""
+    [problem] = track(tmp_path, "place: {lane: Otter Lane, side: left}\n", body).problems
+
+    assert "a mapping" in problem.message
 
 
 @pytest.mark.parametrize(
@@ -750,10 +845,10 @@ def project(self, ctx, node):
     [stated] = facts.statements
 
     assert problems(facts) == []
-    assert (stated.type, stated.key, stated.incoming) == ("WATCHED_BY", "person-ines", True)
+    assert (stated.type, stated.other, stated.incoming) == ("WATCHED_BY", "person-ines", True)
     assert (stated.on_missing, stated.gate.text) == ("defer", "Track")
     assert stated.props == {"since": date(2019, 4, 1)}
-    assert (stated.file, stated.place, stated.nesting) == ("otter.yaml", "wardens[0]", False)
+    assert (stated.file, stated.place, stated.giver) == ("otter.yaml", "wardens[0]", "node.refer")
     assert stated.rule == f"manifests/refuges.py:{BODY + 4}"
 
 
@@ -762,11 +857,11 @@ def project(self, ctx, node):
     [
         (
             'node.refer("NEAR", None, at="near")',
-            "BAD_REFERENCE otter.yaml: near: the key of the reference has no value",
+            "BAD_REFERENCE otter.yaml: near: the reference has no value",
         ),
         (
             'node.refer("NEAR", 2.5)',
-            "BAD_REFERENCE : : the key of the reference is a fraction, and a key is text or a "
+            "BAD_REFERENCE : : the reference is a fraction, and a key is text or a "
             "whole number; put it in quotes",
         ),
         (
@@ -833,6 +928,9 @@ def project(self, ctx, node):
     if record["length_km"] <= 0:
         node.problem("a track has a length above zero", at="length_km")
 
+    if not isinstance(record["length_km"], float):
+        node.problem("a track has a length with one decimal", at="length_km")
+
     if record["opened"].year < 1900:
         node.problem("is before the first refuge", at="opened", code="BAD_YEAR")
 
@@ -842,6 +940,7 @@ def project(self, ctx, node):
 
     assert problems(facts) == [
         "REFUSED otter.yaml: length_km: a track has a length above zero",
+        "REFUSED otter.yaml: length_km: a track has a length with one decimal",
         "BAD_YEAR otter.yaml: opened: is before the first refuge",
     ]
     assert facts.props == {"id": "track-otter-loop"}
@@ -886,7 +985,7 @@ def test_a_manifest_that_adds_a_label_leaves_the_properties_to_the_default(
 ):
     facts = track(tmp_path, "name: Otter Loop\n", manifest=PLACES + TRACKS)
 
-    assert facts.matched == ("refuges.Places", "refuges.Tracks")
+    assert facts.matched == ("refuges.Tracks", "refuges.Places")
     assert facts.labels == {"Place", "Track"}
     assert props(facts) == {"name": "Otter Loop"}
 
@@ -913,6 +1012,48 @@ def test_the_default_does_not_run_beside_a_project(tmp_path):
     )
 
     assert facts.props == {"title": "OTTER LOOP"}
+
+
+@pytest.mark.parametrize("layout", ["", "    layout = File()\n"], ids=["no layout", "a layout"])
+@pytest.mark.parametrize("first", ["", "        super().project(ctx, node)\n"], ids=["alone", "after super"])
+def test_a_project_without_an_identity_adds_to_the_default_of_the_kind(
+    tmp_path,
+    layout,
+    first,
+):
+    """`super()` is harmless there: one place gives one value twice."""
+    facts = track(
+        tmp_path,
+        "guide: Ana Brook\nlength_km: 2.4\n",
+        manifest=f"""{PLACES}
+{layout}
+    def project(self, ctx, node):
+{first}        node.set("guide_words", len(ctx.data()["guide"].split()), at="guide")
+{TRACKS}""",
+    )
+
+    assert problems(facts) == []
+    assert props(facts) == {"guide": "Ana Brook", "length_km": 2.4, "guide_words": 2}
+
+
+def test_a_project_without_an_identity_can_read_what_the_default_cannot_take(
+    tmp_path,
+):
+    """What neither takes is an error under the name of the kind of node, which
+    is where `flatten` belongs."""
+    places = PLACES + """
+    def project(self, ctx, node):
+        node.set("warden", ctx.data()["crew"]["warden"], at="crew.warden")
+"""
+    read = track(tmp_path, "crew: {warden: Ana Brook}\n", manifest=places + TRACKS)
+    missed = track(tmp_path, "crew: {warden: Ana Brook}\nnotes: {gate: open}\n", manifest=places + TRACKS)
+
+    assert (problems(read), props(read)) == ([], {"warden": "Ana Brook"})
+    assert [
+        (found.code, found.place, found.rule)
+        for found in missed.problems
+    ] == [("UNREAD_FIELD", "notes", "manifests/refuges.py: Tracks")]
+    assert 'flatten = ("notes",) makes a property of each value in it' in missed.problems[0].message
 
 
 def test_the_projects_of_two_manifests_join_and_two_values_of_them_conflict(

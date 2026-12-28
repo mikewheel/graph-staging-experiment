@@ -2,44 +2,9 @@
 
 | Feature | Recommended | Size |
 |---|---|---|
-| [Guards of a load](#guards-of-a-load) | One guard, against a step back to an older commit | S |
 | [Checking against a plan file](#checking-against-a-plan-file) | `gse check plan.json`, which runs no manifest | S |
-| [Names of the settings](#names-of-the-settings) | The names that `cypher-shell` reads, and one for the database | S |
 | [Amazon Neptune](#amazon-neptune) | A probe on a cluster, then statements for a second kind of server | S, then L |
 | [Smaller gaps](#smaller-gaps) | Four fixes | S to M |
-
-## Guards of a load
-
-### Today
-
-| Guard of `gse load` | Refuses | Lifted by |
-|---|---|---|
-| A step back | A commit that does not come after the one in the ledger | `--allow-rewind` |
-| Many deletes | A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
-| An empty graph | A commit without nodes, over a graph that has some | `--allow-empty` |
-
-`gse plan` compares any two commits, and `gse apply` applies any plan that starts at the commit of the database.
-
-A graph that was loaded from the wrong commit is loaded again from the right one, because git has every version of it. What a load can destroy for good is what other programs put on a node that it deletes. For their relationships there is `foreign_relationships`: `"fail"`, the default, refuses such a load. Labels and properties that somebody added to the node go with it.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. As today | | | A repository that deletes much on purpose passes an option |
-| B. The step back alone | The other two guards go, with `--max-deletes` and `--allow-empty` | S | A commit that deletes most of the graph by mistake is loaded, and only the plan and the output of the load show it |
-| C. No guard | The one against a step back goes too, with `--allow-rewind` | S | Two jobs that load `main` at the same time: when the one for the older commit comes second, it takes the graph back, and nothing brings it forward until the next merge |
-| D. The same guards for `gse apply` | `gse apply` refuses what `gse load` refuses | S to M | |
-
-### Recommended
-
-B. The size of a change says nothing about whether it is meant. The order of two jobs is not something that the author of a commit can see.
-
-### Steps
-
-1. `load.py`, `__main__.py`: the two guards and their options go.
-2. `SPEC.md`, `AGENTS.md`, `docs/ci.md`: the options, and one line that a plan runs in any direction.
-3. Tests: a commit without nodes, and a load that deletes all nodes but one.
 
 ## Checking against a plan file
 
@@ -63,30 +28,6 @@ B, once somebody uses that workflow.
 1. `load.py`: the comparison takes a graph and a commit, from a compile or from `apply_ops` over an empty graph.
 2. `__main__.py`: a file name in place of a ref.
 3. Tests: equal, different, and a plan of another commit.
-
-## Names of the settings
-
-### Today
-
-`LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD`, from the environment or `.env`. The database is the default one of the server, or that of `--database`.
-
-### Options
-
-| Option | What changes | Size | Leaves open |
-|---|---|---|---|
-| A. As today | | | A server that is not local has a setting named `LOCAL` |
-| B. The names of `cypher-shell` | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`, in place of the names of today | S | The Docker image of Neo4j takes each `NEO4J_*` variable for a setting of the server, so its container must not read the same file |
-| C. Options for the address and the user | `--uri` and `--user`, with the password from the environment | S | |
-
-### Recommended
-
-B, before other programs rely on the names of today.
-
-### Steps
-
-1. `settings.py`, and the names in its messages.
-2. `.env.example`, `docker-compose.yml`, `scripts/` and the guides.
-3. Tests: each name, and the file against the environment.
 
 ## Amazon Neptune
 

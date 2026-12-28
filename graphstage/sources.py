@@ -12,6 +12,8 @@ import posixpath
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
+from unicodedata import is_normalized, normalize
 
 from .context import Candidate, Parent
 from .facts import Facts, files_of
@@ -52,6 +54,72 @@ def by_file(sources: Iterable[Source]) -> dict[str, Source]:
         for source in sources
         for name, _ in source.files
     }
+
+
+class Records:
+    """The sources of a commit by what a reference can hold: the key of one,
+    its path, or for a folder the path of a data file in it that its rules
+    read."""
+
+    def __init__(self, sources: Mapping[str, Source]):
+        self.by_path = sources
+        self.by_key: dict[str, list[Source]] = {}  # several share a key by mistake
+
+        for source in sources.values():
+            if source.facts.key is not None:
+                self.by_key.setdefault(source.facts.key, []).append(source)
+
+    @cached_property
+    def by_file(self) -> dict[str, Source]:
+        return by_file(self.by_path.values())
+
+    def at(self, path: str) -> Source | None:
+        """The source at a path."""
+        path = self._in_git(path)
+
+        return self.by_path.get(path) or (self.by_file.get(path) if is_data_name(path) else None)
+
+    def with_file(self, path: str) -> Source | None:
+        """The source that reads the file at a path."""
+        return self.by_file.get(self._in_git(path))
+
+    def _in_git(self, path: str) -> str:
+        return path if path.isascii() else self._decomposed.get(path, path)
+
+    @cached_property
+    def _decomposed(self) -> dict[str, str]:
+        """The paths in which git holds a letter and its accent as two
+        characters, by the text with one character for both, which a reference
+        holds."""
+        return {
+            normalize("NFC", path): path
+            for path in (*self.by_path, *self.by_file)
+            if not is_normalized("NFC", path)
+        }
+
+    def named(self, text: str) -> list[Source]:
+        """The sources that a reference can mean. It names one record when they
+        share one key, and is ambiguous otherwise."""
+        found, there = self.by_key.get(text, []), self.at(text)
+        is_another = there is not None and not any(
+            each is there
+            for each in found
+        )
+
+        return [*found, there] if is_another else found
+
+    def name_of(self, source: Source) -> str | None:
+        """A text that a reference can hold to mean this source alone: its
+        path, its key or the path of its main file. None when each of them is
+        a name of another source too."""
+        return next(
+            (
+                text
+                for text in (source.path, source.facts.key, source.main)
+                if self.named(text) == [source]
+            ),
+            None,
+        )
 
 
 @dataclass
@@ -265,10 +333,11 @@ class _Walk:
         )
 
     def _takers_in(self, facts: Facts) -> list[Loaded]:
+        """The manifests whose layout is that of a record."""
         return [
             loaded
             for loaded in self.rules.manifests
-            if loaded.qualname in facts.matched
+            if loaded.qualname in facts.matched and not loaded.follows
         ]
 
     def _take_the_folder(
@@ -276,7 +345,7 @@ class _Walk:
         taken: list[Source],
         data: list[str],
     ) -> _Around:
-        source = taken[0] if len(taken) == 1 else _in_conflict(taken)
+        source = taken[0] if len(taken) == 1 else self._in_conflict(taken)
         self.found.sources[source.path] = source
         takers = self._takers_in(source.facts)
         pieces = {
@@ -289,7 +358,12 @@ class _Walk:
         for name in data:
             if name not in pieces:
                 close = near_file(name, sorted(pieces))
-                hint = f"close to {close}, which {layout} names" if close else f"not in {layout}"
+                hint = (
+                    f"close to {close}, which {layout} names"
+                    if close
+                    else f"not in {layout}; name it there in a `Part`, or move a record of its own into a folder "
+                    "inside this one, such as tracks/"
+                )
                 self._leave(source.path, name, hint)
 
         key = source.facts.key
@@ -303,6 +377,10 @@ class _Walk:
                 key,
                 tuple(sorted(source.facts.labels)),
                 is_sound=not source.facts.problems,
+                files=tuple(
+                    source.path_of(name)
+                    for name, _ in source.files
+                ),
             )
         )
 
@@ -320,6 +398,39 @@ class _Walk:
                 self.found.sources[source.path] = source
             else:
                 self._leave(folder, name, self._hint(folder, name, source.facts))
+
+    def _in_conflict(self, taken: list[Source]) -> Source:
+        """The source of a folder that manifests with several markers take. It
+        is a record without a key."""
+        markers = " and ".join(
+            f"{source.marker} ({_classes(self._takers_in(source.facts))})"
+            for source in taken
+        )
+        problem = Problem(
+            "MARKER_CONFLICT",
+            "",
+            "",
+            f"holds the markers {markers}, and a folder is one record; move one of the files to a folder of its own",
+        )
+        files = {
+            file
+            for source in taken
+            for file in source.files
+        }
+        facts = replace(
+            taken[0].facts,
+            matched=tuple(dict.fromkeys(
+                name
+                for source in taken
+                for name in source.facts.matched
+            )),
+            key=None,
+            statements=(),
+            paths=(),
+            problems=(problem,),
+        )
+
+        return replace(taken[0], files=tuple(sorted(files)), facts=facts)
 
     # --- data files that no manifest takes ------------------------------------
 
@@ -356,7 +467,7 @@ class _Walk:
         if read:
             return f"`matches` read {read}"
 
-        return "correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths"
+        return "correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths"
 
     def _marker_beside(self, folder: str) -> str | None:
         """The marker of the first folder that lies in this one and has one,
@@ -382,6 +493,16 @@ class _Walk:
 
     def _takers(self, marker: str) -> str:
         return _classes(self.by_marker[marker])
+
+
+def is_ignored(rules: Rules, path: str) -> bool:
+    """Whether a pattern of `ignore_paths` covers a path, or all that lies in
+    it."""
+    return any(
+        _expression(pattern).fullmatch(form)
+        for pattern in rules.ignore_paths
+        for form in (path, f"{path}/")
+    )
 
 
 def _expression(pattern: str) -> re.Pattern:
@@ -424,40 +545,6 @@ def _what_was_read(facts: Facts) -> str:
         f"{place}, which is {value}"
         for place, value in facts.tested
     )
-
-
-def _in_conflict(taken: list[Source]) -> Source:
-    """The source of a folder that manifests with several markers take. It is
-    a record without a key."""
-    markers = " and ".join(
-        f"{source.marker} ({', '.join(source.facts.matched)})"
-        for source in taken
-    )
-    problem = Problem(
-        "MARKER_CONFLICT",
-        "",
-        "",
-        f"holds the markers {markers}, and a folder is one record; move one of the files to a folder of its own",
-    )
-    files = {
-        file
-        for source in taken
-        for file in source.files
-    }
-    facts = replace(
-        taken[0].facts,
-        matched=tuple(
-            name
-            for source in taken
-            for name in source.facts.matched
-        ),
-        key=None,
-        statements=(),
-        paths=(),
-        problems=(problem,),
-    )
-
-    return replace(taken[0], files=tuple(sorted(files)), facts=facts)
 
 
 # --- the warning about them ---------------------------------------------------

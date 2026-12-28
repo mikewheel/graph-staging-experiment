@@ -108,7 +108,7 @@ wrote plan.json
 
 - `matches` takes every file under `people/`, and `identity` says that its key is in the field `id`.
 - Each field of the file is a property of the node.
-- The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it.
+- The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it. The path `teams/analytics.yaml` would lead to the same node.
 - `New names` lists what the graph did not have before. A misspelled label or field shows there.
 
 `plan.json` holds the same plan, for `gse apply plan.json`, which refuses the file once somebody has edited it. The same two commits always give the same file.
@@ -125,7 +125,7 @@ Plan: 698fe2b -> 305bb99
 Phase 1 — create nodes:
   + (bob :Person) props: id, name, team
 Pending references (each waits for a record):
-  ? (bob)-[MEMBER_OF]->(mna)  [no source has the key mna]
+  ? (bob)-[MEMBER_OF]->(mna)  [no record has the key or the path mna]
 Summary: 1 op(s), 1 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
@@ -157,6 +157,8 @@ Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
+
+A file that refers to him by his key, `bob`, stays as it is. In a field with a rule, the old path would be an error that names the new one.
 
 B2 changes the `id` of alice to `alicia`, which makes another node:
 
@@ -391,7 +393,7 @@ On the branch `e1-fail`, the rule for `team` has no `on_missing="defer"`, so the
 $ gse plan fdcdc8d 94cf918
 Plan: fdcdc8d -> 94cf918
 Errors (plan is UNAPPLIABLE):
-  x DANGLING_REF people/alice.yaml: team: no source has the key analytics
+  x DANGLING_REF people/alice.yaml: team: no record has the key or the path analytics; the record that had it, teams/analytics.yaml, is gone
       rule: manifests/people.py: People.edges[0] (team MEMBER_OF)
 Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 1 error(s)
 
@@ -536,7 +538,7 @@ The last commit takes the name of a milestone as its key in place of the `id`. N
 $ gse load
 target: neo4j://neo4j:7687, the default database, user neo4j
 error: HEAD cannot be loaded; correct these errors and commit:
-  x REIDENTIFICATION_UNSUPPORTED projects/2026/atlas/milestones/beta.yaml: the manifests give this record the key Public beta in place of atlas-beta, and its files did not change. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again
+  x REIDENTIFICATION_UNSUPPORTED projects/2026/atlas/milestones/beta.yaml: the manifests give this record the key Public beta in place of atlas-beta, and none of its files was edited. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again
       rule: milestones.Milestones
       2 places: projects/2026/atlas/milestones/beta.yaml, projects/2026/atlas/milestones/launch.yaml
 $ echo $?

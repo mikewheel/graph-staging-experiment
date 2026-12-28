@@ -1,10 +1,10 @@
-"""How a message quotes a value."""
+"""How a message quotes a value, and which known name it calls close."""
 
 from datetime import date, datetime, time
 
 import pytest
 
-from graphstage.text import shown
+from graphstage.text import near, renamed, shown
 
 pytestmark = pytest.mark.compiler
 
@@ -46,3 +46,51 @@ def test_a_value_that_cannot_be_printed_is_quoted_by_its_type():
     assert shown(Lazy()) == "<Lazy object>"
     assert shown([Lazy()]) == "<list object>"
     assert shown(10**5000).startswith("<an integer of 16610 bits>")
+
+
+@pytest.mark.parametrize(
+    ("name", "known", "close"),
+    [
+        ("quilbrook", ["otterbank", "quillbrook"], "quillbrook"),
+        ("Open_Hours", ["openhours"], "openhours"),
+        ("track-12", ["track-13", "track-1", "track-2"], None),
+        ("trakc-12", ["track-13", "track-12"], "track-12"),
+        ("refuge-marsh/7", ["refuge-marsh/1", "refuge-marsh"], None),
+        ("track-12", ["track-12"], None),
+    ],
+)
+def test_a_name_is_close_to_one_with_the_same_digits(name, known, close):
+    """Two numbered records are no misspelling of one another."""
+    assert near(name, known) == close
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [("refuges/marsh", "refuges/fen"), ("refuges/marsh/tracks/otter.yaml", "refuges/fen/tracks/otter.yaml")],
+        [("refuges/marsh", "refuges/marsh-north"), ("refuges/marsh/otter.yaml", "refuges/marsh-north/otter.yaml")],
+        [("refuges/marsh", "refuges/marshy"), ("refuges/marsh/otter.yaml", "refuges/marshy/otter.yaml")],
+        [("refuges/marsh", "refuges/old-marsh"), ("refuges/marsh/otter.yaml", "refuges/old-marsh/otter.yaml")],
+        [("marsh", "refuges/marsh"), ("marsh/otter.yaml", "refuges/marsh/otter.yaml")],
+        [("agency-fern", "org-fern"), ("agency-tamberly", "org-tamberly")],
+        [("fern", "agency-fern"), ("tamberly", "agency-tamberly")],
+        [("agency-fern", "fern"), ("agency-tamberly", "tamberly")],
+        [("people/ana", "people/ana.yaml"), ("people/bram", "people/bram.yaml")],
+        [("tracks/otter.yaml", "tracks/otter"), ("tracks/heron.yaml", "tracks/heron")],
+    ],
+)
+def test_the_changes_of_one_kind_have_one_description(changes):
+    assert len({renamed(*change) for change in changes}) == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [("region-otte", "region-otter"), ("region-harbo", "region-harbor")],
+        [("region-dune", "region-tune"), ("region-dale", "region-tale")],
+        [("refuges/marsh", "refuges/fen"), ("refuges/moor", "refuges/fen")],
+        [("tracks/heron.yaml", "tracks/reed.yaml"), ("tracks/otter.yaml", "tracks/dune.yaml")],
+    ],
+)
+def test_two_changes_have_two_descriptions(changes):
+    assert len({renamed(*change) for change in changes}) == 2

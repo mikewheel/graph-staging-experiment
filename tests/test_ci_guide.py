@@ -261,7 +261,7 @@ def shell(tmp_path):
     ("near", "status", "line"),
     [
         ("region-harbor", 0, "  + (region-lakes)-[NEAR]->(region-harbor)"),
-        ("region-habor", 2, "  x DANGLING_REF regions/lakes.yaml: near: no source has the key region-habor"),
+        ("region-habor", 2, "  x DANGLING_REF regions/lakes.yaml: near: no record has the key or the path region-habor"),
     ],
     ids=["good", "with an error"],
 )

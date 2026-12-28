@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from .gitio import MANIFESTS, is_data_name
 from .manifest import (
+    NO_BACKTICK,
     PLAIN_NAME,
     AnyOf,
     EdgeRule,
@@ -32,6 +33,7 @@ from .manifest import (
     is_abstract,
     is_plain_name,
     names_problem,
+    property_problem,
 )
 from .ops import CompileError
 from .text import close_to, failure, near, shown
@@ -95,6 +97,12 @@ class Loaded:
         """The path of its module, such as `manifests/reserves/refuges.py`."""
         return f"{MANIFESTS}/{self.dataset}.py"
 
+    @property
+    def follows(self) -> bool:
+        """Whether it has no identity and no layout. It is asked about the
+        records that other manifests take, and makes none itself."""
+        return not self.file and self.folder is None
+
 
 @dataclass(frozen=True)
 class Rules:
@@ -113,6 +121,14 @@ class Rules:
     foreign_relationships: str
     id: str
     gates: dict[object, Gate]
+
+    @property
+    def nests_keys(self) -> bool:
+        """Whether a key can start with that of the record around."""
+        return any(
+            isinstance(loaded.identity, FieldIdentity) and loaded.identity.within_parent
+            for loaded in self.manifests
+        )
 
     def gate(self, written: object) -> Gate | None:
         """The gate of a `target` as a rule writes it, and None for a target
@@ -306,8 +322,12 @@ def _identity(value: object) -> FieldIdentity | PathIdentity | None:
     raise _Refused(f'must be FieldIdentity("id"), PathIdentity() or None, got {shown(value)}')
 
 
-def _layout(value: object) -> tuple[bool, Folder | None]:
-    """Whether a layout takes a data file, and the folder that it takes."""
+def _layout(value: object) -> tuple[bool, Folder | None] | None:
+    """Whether a layout takes a data file, and the folder that it takes. None
+    for a manifest that sets no layout."""
+    if value is None:
+        return None
+
     forms = value.alternatives if isinstance(value, AnyOf) else (value,)
     folders = [
         form
@@ -352,19 +372,30 @@ def _prefixes(value: object) -> Mapping[str, str]:
     names = _names(list(value) if is_a_mapping else value)
 
     for name in names:
+        outer = re.split(r"\.|\[\d*\]", name)[0]  # of a path into a field
+
+        if outer and outer != name:
+            raise _Refused(
+                f"names the field {name!r}; write {outer!r}, which takes each mapping in it too. For a mapping in the "
+                "entries of a list, write its values as fields of the entry, such as since_year, and name them in "
+                "props_from. `project` reads a field whose own name holds a dot or a bracket"
+            )
+
         _refuse(field_problem(name))
 
-    if not is_a_mapping:
-        return types.MappingProxyType({
-            name: f"{name}_"
-            for name in names
-        })
+    prefixes = list(value.values()) if is_a_mapping else [
+        f"{name}_"
+        for name in names
+    ]
 
-    for prefix in value.values():
+    for name, prefix in zip(names, prefixes):
         if not isinstance(prefix, str):
             raise _Refused(f"must give each field a prefix that is text, got {shown(value)}")
 
-    return types.MappingProxyType(dict(zip(names, map(str.__str__, value.values()))))
+        if property_problem(f"{prefix}x") is not None:
+            raise _Refused(f"gives the values in {name!r} the prefix {prefix!r}, and {NO_BACKTICK}")
+
+    return types.MappingProxyType(dict(zip(names, map(str.__str__, prefixes))))
 
 
 def _nesting(value: object) -> ParentEdge | str:
@@ -424,8 +455,10 @@ _ARGUMENTS = {
     "key_from": "EdgeRule",
     "type_from": "EdgeRule",
     "props_from": "EdgeRule",
+    "position_as": "EdgeRule",
     "on_missing": "EdgeRule",
     "incoming": "EdgeRule",
+    "within_parent": "FieldIdentity",
     "into": "Part",
     "optional": "Part",
 }  # names that a rule or a file of a layout takes, and no manifest
@@ -454,6 +487,7 @@ class _Declaration:
         self.cls = cls
         self.declared = declared
         self.sound = True
+        self.refused: set[str] = set()  # attributes with a problem
         self.instance = None
 
         try:
@@ -489,10 +523,12 @@ class _Declaration:
         extends it."""
         self.declared.refuse_attribute(*self.holder(attribute), attribute, problem)
         self.sound = False
+        self.refused.add(attribute)
 
     def lacks(self, problem: str, *attributes: str) -> None:
-        """Note that the class sets none of these attributes. When it has one
-        of them under a misspelled name, that is noted already."""
+        """Note that the class lacks the first of these attributes, unless
+        that can follow from a mistake in one of them that is noted already: a
+        misspelled name, or a value that was refused."""
         misspelled = {
             meant
             for base in self.cls.__mro__
@@ -500,7 +536,7 @@ class _Declaration:
         }
         self.sound = False
 
-        if misspelled.isdisjoint(attributes):
+        if self.refused.union(misspelled).isdisjoint(attributes):
             self.refuse(attributes[0], problem)
 
     def holder(self, attribute: str) -> tuple[str, str]:
@@ -723,14 +759,16 @@ def _loaded(
     read = declaration.read
     matches = read("matches", _method("matches", "ctx"))
     project = read("project", _method("project", "ctx", "node"))
-    takes_a_file, folder = read("layout", _layout) or (False, None)
+    identity = read("identity", _identity)
+    layout = read("layout", _layout)
+    takes_a_file, folder = layout or (identity is not None, None)
     found = Loaded(
         dataset=dataset_of(path),
         name=name,
         qualname=_qualname(path, name),
         manifest=declaration.instance,
         labels=labels,
-        identity=read("identity", _identity),
+        identity=identity,
         file=takes_a_file,
         folder=folder,
         edges=read("edges", _list_of(EdgeRule)) or (),
@@ -745,15 +783,45 @@ def _loaded(
         }),
     )
 
-    if takes_a_file and getattr(matches, "__func__", None) is NodeManifest.matches:
-        declaration.lacks(
-            "is missing, and a manifest whose layout takes a data file says which files are "
-            "its records, such as `def matches(self, ctx)` with "
-            '`return ctx.path.startswith("refuges/")`',
-            "matches",
-        )
+    if getattr(matches, "__func__", None) is NodeManifest.matches:
+        _require_matches(declaration, found, has_a_layout=layout is not None)
 
     return found if labels else None
+
+
+_BY_ITS_PATH = '`def matches(self, ctx)` with `return ctx.path.startswith("refuges/")`'
+
+
+def _require_matches(
+    declaration: _Declaration,
+    loaded: Loaded,
+    has_a_layout: bool,
+) -> None:
+    """Note a missing `matches`, which every manifest needs apart from one
+    whose records are all folders."""
+    if loaded.file and has_a_layout:
+        declaration.lacks(
+            "is missing, and a manifest whose layout takes a data file says which files are its records, such as "
+            f"{_BY_ITS_PATH}",
+            "matches",
+        )
+    elif loaded.file:
+        declaration.lacks(
+            "is missing, and a kind without a layout has data files as its records and says which ones, such as "
+            f'{_BY_ITS_PATH}. A kind whose records are folders has `layout = Folder("refuge.yaml")` and needs no '
+            "`matches`",
+            "matches",
+            "layout",
+        )
+    elif loaded.follows:
+        declaration.lacks(
+            "is missing, and a manifest without an identity and a layout says which records of other manifests get "
+            'its label, such as `def matches(self, ctx)` with `return "season" in ctx.data()`. A kind of node of its '
+            'own has an identity, such as FieldIdentity("id")',
+            "matches",
+            "layout",
+            "identity",
+        )
 
 
 def _labels(declaration: _Declaration) -> frozenset[str] | None:

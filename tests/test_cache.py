@@ -278,8 +278,8 @@ FACTS = Facts(
     props=VALUES,
     origins=MappingProxyType({"a text": "refuge.yaml: name"}),
     statements=(
-        Statement("NEAR", STRANGE, False, "defer", None, frozen_props({}), "refuge.yaml", "near", "a rule"),
-        Statement("MANAGED_BY", "agency-tamberly", True, "fail", PUBLIC, VALUES, "", "managers[0]", "another rule", True),
+        Statement("NEAR", STRANGE, False, "defer", None, frozen_props({}), "refuge.yaml", "near", "a rule", "EdgeRule"),
+        Statement("MANAGED_BY", "agency-tamberly", True, "fail", PUBLIC, VALUES, "", "managers[0]", "another rule", "ParentEdge"),
     ),
     paths=(PathReference("GUIDE", "guides/otters.yaml", "refuge.yaml", "guide"),),
     problems=(),
@@ -288,6 +288,7 @@ FACTS = Facts(
         (("children", "."), ("a.txt", STRANGE)),
         (("path", ""), "refuges/quillbrook"),
         (("parent path", ""), None),
+        (("parent reads", f"notes/{STRANGE}"), False),
     ),
     used=frozenset({"a rule", "another rule"}),
     tested=(("name", '"Quillbrook"'),),

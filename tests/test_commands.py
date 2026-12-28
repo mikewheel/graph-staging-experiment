@@ -784,7 +784,7 @@ refuges/quillbrook
     -[MANAGED_BY]-> agency-tamberly-lands  (role = "owner")
     -[NEAR]-> refuge-otterbank
   waiting for a node:
-    -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key of no record
+    -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key or the path of no record
 """
 
     for what in ("refuge-quillbrook", "refuges/quillbrook/", "./refuges/quillbrook/contact.yaml"):
@@ -847,6 +847,13 @@ def test_show_says_why_a_key_or_a_path_has_no_record(gse, data, what, reason):
     assert reason in gse("show", what, "--repo", data.path).error()
 
 
+def test_show_takes_a_path_that_starts_at_the_root_folder(gse, data):
+    of_the_folder = gse("show", "refuges/otterbank", "--repo", data.path)
+
+    assert of_the_folder.status == 0
+    assert gse("show", "/refuges/otterbank/", "--repo", data.path) == of_the_folder
+
+
 def test_show_names_the_record_whose_key_is_missing(gse, tmp_path):
     mini_repo(tmp_path / "data", FIRST | {"refuges/quillbrook/refuge.yaml": "name: Quillbrook\n"})
 
@@ -897,11 +904,28 @@ def test_show_finds_a_file_that_the_warning_about_its_folder_counts_and_does_not
     )
 
 
+def test_show_tells_an_ignored_file_from_the_unclaimed_ones_beside_it(
+    gse,
+    tmp_path,
+    monkeypatch,
+):
+    """The warning about the folder names the first file and counts the rest."""
+    monkeypatch.setattr("graphstage.sources.MOST_PLACES", 1)
+    rules = edited(SECOND, "manifests/reserves.py", ('("lookups/**",)', '("lookups/**", "notes/c.yaml")'))
+    mini_repo(tmp_path / "data", rules | {"notes/c.yaml": "x: 1\n"})
+
+    assert gse("show", "notes/c.yaml", "--repo", "data").error() == (
+        "notes/c.yaml is left out by GraphRules.ignore_paths"
+    )
+
+
 def test_show_prints_the_error_of_a_file_whose_name_is_no_unicode(
     gse,
     tmp_path,
 ):
-    rules = RULES.replace('    identity = FieldIdentity("id")\n\n    def matches', "\n    def matches")
+    rules = RULES.replace("import EdgeRule", "import PathIdentity, EdgeRule", 1).replace(
+        'FieldIdentity("id")\n\n    def matches', "PathIdentity()\n\n    def matches"
+    )
     raw_repo(tmp_path / "data", {
         b"manifests": {b"reserves.py": rules.encode()},
         b"agencies": {b"caf\xe9.yaml": b"name: Tamberly Lands\n"},
@@ -983,9 +1007,9 @@ managers[0], by manifests/reserves.py: Refuges.edges[0] (managers MANAGED_BY)
 (near NEAR)
     + <-[FLAGSHIP]- agency-tamberly-lands  from agencies/tamberly.yaml: flagship
   waiting for a node:
-    - -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key of no record  from refuge.yaml: near[0], by \
+    - -[NEAR]-> refuge-fernhollow: refuge-fernhollow is the key or the path of no record  from refuge.yaml: near[0], by \
 manifests/reserves.py: Refuges.edges[1] (near NEAR)
-    - -[NEAR]-> refuge-otterbank: refuge-otterbank is the key of no record  from refuge.yaml: near[1], by \
+    - -[NEAR]-> refuge-otterbank: refuge-otterbank is the key or the path of no record  from refuge.yaml: near[1], by \
 manifests/reserves.py: Refuges.edges[1] (near NEAR)
 """
 
@@ -1079,6 +1103,20 @@ def test_show_says_that_no_manifest_takes_the_file_of_a_record_any_more(shown):
     assert shown("agency-tamberly-lands", rules, SECOND).startswith(f"{head}  new: in A, {reason}")
 
 
+def test_show_names_a_file_that_the_layout_of_a_record_has_lost(
+    shown,
+    monkeypatch,
+):
+    """The warning about the folder of the record names its first file alone."""
+    monkeypatch.setattr("graphstage.sources.MOST_PLACES", 1)
+    before = FIRST | {"refuges/quillbrook/atlas.yaml": "sheet: 12\n"}
+    after = edited(before, "manifests/reserves.py", ('Part("contact.yaml", optional=True), ', ""))
+
+    assert "  warnings:\n    ! UNCLAIMED_FILE refuges/quillbrook: 2 data files are not loaded" in shown(
+        "refuge-quillbrook", before, after
+    )
+
+
 def test_show_prints_both_nodes_of_a_record_with_an_edited_id(shown):
     after = edited(FIRST, REFUGE, ("id: refuge-quillbrook", "id: refuge-quill"))
     deleted = (
@@ -1125,9 +1163,43 @@ def test_show_says_why_a_path_gives_no_relationship(gse, shown, tmp_path):
     assert printed.out.endswith(f"{told}, so this field gives no relationship; agencies/fernhollows.yaml is close\n")
 
 
+def test_show_quotes_the_path_of_its_record_where_several_have_one_mistake(
+    gse,
+    shown,
+    tmp_path,
+):
+    """The commit and the plan have one entry for both records, and it quotes
+    the path in the first."""
+    waits = {"manifests/reserves.py": RULES}
+    fails = edited(waits, "manifests/reserves.py", (', on_missing="defer"', ""))
+
+    def refuges(start: str, folder: str = "refuges") -> dict[str, str]:
+        """A refers to C, and B to D."""
+        return {
+            "refuges/a/refuge.yaml": f"id: refuge-a\nnear: [{start}c/refuge.yaml]\n",
+            "refuges/b/refuge.yaml": f"id: refuge-b\nnear: [{start}d/refuge.yaml]\n",
+            f"{folder}/c/refuge.yaml": "id: refuge-c\n",
+            f"{folder}/d/refuge.yaml": "id: refuge-d\n",
+        }
+
+    for rules, code in ((waits, "BROKEN_PATH"), (fails, "DANGLING_REF")):
+        printed = shown("refuge-b", rules | refuges("refuges/"), rules | refuges("refuges/", "lakes"))
+
+        assert f" {code} refuges/b/refuge.yaml: near[0]: no record has the " in printed
+        assert "; the record that had it is at lakes/d/refuge.yaml\n" in printed
+        assert "refuges/a" not in printed
+
+    mini_repo(tmp_path / "short", fails | refuges(""))
+    printed = gse("show", "refuge-b", "--repo", "short").out
+
+    assert "near[0]: no record has the key or the path d/refuge.yaml; write refuges/d/refuge.yaml, " in printed
+    assert "refuges/a" not in printed
+    assert " 0 warning(s), 1 error(s)" in gse("plan", "--init", "--repo", "short").out
+
+
 def test_show_says_where_a_record_went_whose_path_is_its_key(shown):
     rules = """\
-from graphstage import GraphRules, NodeManifest
+from graphstage import GraphRules, NodeManifest, PathIdentity
 
 
 class Graph(GraphRules):
@@ -1136,6 +1208,7 @@ class Graph(GraphRules):
 
 class Agencies(NodeManifest):
     label = "Agency"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return "tamberly" in ctx.path
@@ -1200,6 +1273,21 @@ def test_show_prints_the_errors_of_a_record_in_place_of_its_changes(shown):
     printed = shown("refuges/otterbank", both, both)
 
     assert printed.count("x MISSING_IDENTITY_FIELD") == printed.count("refuges/otterbank/refuge.yaml: id is") == 2
+
+
+def test_show_prints_the_error_of_a_record_that_only_the_rules_leave_without_a_key(
+    shown,
+):
+    """The track lies in the folder of the refuge, and its file is the same."""
+    misspelled = edited(
+        SECOND,
+        "manifests/reserves.py",
+        ('label = "Track"\n    identity = FieldIdentity("id")', 'label = "Track"\n    identity = FieldIdentity("idd")'),
+    )
+
+    for before, after, side in ((misspelled, SECOND, "A"), (SECOND, misspelled, "B")):
+        said = f"in {side}: x MISSING_IDENTITY_FIELD refuges/quillbrook/tracks/otter-loop/track.yaml: id: idd is missing"
+        assert said in shown("track-otter-loop", before, after)
 
 
 def test_show_compares_a_record_beside_an_error_of_a_reference_or_of_another_record(

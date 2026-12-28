@@ -31,7 +31,7 @@ Workflows for a data repository on GitHub. One prints the plan of each pull requ
 | Point | Detail |
 |---|---|
 | Loads by hand | Leave loads to the workflow from here on. A commit that was loaded from a branch and squashed on its merge is not in `main`, and each later run then stops |
-| Versions | The jobs that run manifests need the same versions of Python, graphstage, PyYAML and the packages that the manifests import. Add those packages to the `pip install` lines, with their versions. After a change of one, `gse load` can plan from the graph, which also removes what others changed on its nodes |
+| Versions | The jobs that run manifests need the same versions of Python, graphstage, PyYAML and the packages that the manifests import. Add those packages to the `pip install` lines, with their versions. After a change of one, `gse load` can plan from the graph, which also removes what others changed on its nodes. The plan of the pull request does not show that. `gse plan --from-graph HEAD` does, on a computer that reaches the database |
 | A private repository with GitHub Free | It has no such rules and environments. Leave out step 1, `--env graph` and the lines `environment: graph`. A workflow on any branch can then read the password |
 | A database that GitHub cannot reach | The jobs with `environment: graph` need a self-hosted runner in its network, named in `runs-on`. A workflow on any branch can use that runner as well, and what it leaves there can read the password in a later job. GitHub has [advice for this](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners), such as a new machine for each job, and advises against such runners in a public repository |
 
@@ -61,7 +61,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0" PyYAML==6.0.5
+      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0" PyYAML==6.0.5
       - run: gse plan HEAD^1 HEAD 2>&1 | tee plan.txt
       - if: always()
         run: |
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0" PyYAML==6.0.5
+      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0" PyYAML==6.0.5
       - run: |
           gse load HEAD $OPTIONS
           gse check
@@ -153,7 +153,7 @@ concurrency:
 env:
   NEO4J_URI: neo4j+s://graph.example.org:7687
   NEO4J_USERNAME: neo4j
-  GRAPHSTAGE: graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0
+  GRAPHSTAGE: graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0
 
 jobs:
   ledger:

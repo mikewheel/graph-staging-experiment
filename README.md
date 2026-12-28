@@ -82,7 +82,7 @@ wrote plan.json
 ## Use it
 
 ```bash
-pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0"
+pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0"
 ```
 
 | Command | Does |

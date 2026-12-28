@@ -1,8 +1,11 @@
-"""References from one source to other nodes.
+"""References from one source to other records.
 
 A `Statement` is one reference. `statements_of` gives those of an `EdgeRule`,
 and `node.refer` makes one for each call. The checks of a key, of a
 relationship type and of the properties of a relationship serve both.
+
+A reference holds the key or the path of the other record. Which record that
+is depends on all others of the commit, and `Records` in `sources.py` finds it.
 """
 
 from __future__ import annotations
@@ -13,8 +16,8 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
-from .document import below
-from .manifest import PLAIN_NAME, EdgeRule, is_plain_name, property_problem
+from .document import below, is_nested
+from .manifest import PLAIN_NAME, EdgeRule, field_problem, is_plain_name, property_problem
 from .model import RESERVED_PROPS, frozen_props
 from .rules import Gate, Rules
 from .text import close_to, is_unicode, near
@@ -32,13 +35,14 @@ SCALARS = frozenset({str, bool, int, float, date, datetime, time})
 
 @dataclass(frozen=True, slots=True)
 class Statement:
-    """One reference of a source to the node with a key.
+    """One reference of a source to another record.
 
     The relationship starts at the source, and at the other node when
-    `incoming` is true. `nesting` is true when a `ParentEdge` gave it."""
+    `incoming` is true. `giver` says what gave it: "EdgeRule", "ParentEdge",
+    "node.refer", or "" for a field without a rule."""
 
     type: str
-    key: str  # of the other node
+    other: str  # the key or the path of the other record
     incoming: bool
     on_missing: str  # "fail" or "defer"
     gate: Gate | None
@@ -46,7 +50,12 @@ class Statement:
     file: str  # name of the file inside the source, "" for the source itself
     place: str  # such as managers[0]
     rule: str  # the line of a manifest, or the name of a declared rule
-    nesting: bool = False
+    giver: str
+
+    def edge(self, own: str, other: str) -> tuple[str, str, str]:
+        """The relationship between the node of the source and the other one,
+        as start, type and end."""
+        return (other, self.type, own) if self.incoming else (own, self.type, other)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +76,8 @@ _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 
 
 def key_problem(value: object) -> str | None:
-    """Why a value cannot be the key of a node, as the rest of a sentence that
-    starts with what holds it, or None for one that can.
+    """Why a value cannot be the key of a node, or a reference to one, as the
+    rest of a sentence that starts with what holds it. None for one that can.
 
     The messages here leave the value out. A rule that reads the wrong field
     meets another value in each record, and that is one mistake."""
@@ -189,41 +198,70 @@ def has_in_an_entry(value: object, field: str) -> bool:
     )
 
 
+def how_to_write(field: str, value: dict | list) -> str:
+    """What to write in place of a mapping, or of a list that holds mappings or
+    lists, in a field of an entry. No property of a relationship can hold
+    it."""
+    names = (
+        name
+        for name in _names_for(field, value)
+        if name != field and field_problem(name) is None
+    )
+    first = next(names, None)
+    example = "" if first is None else f", such as {first}"
+
+    return f"write each value in it as a field of the entry{example}, and name that field in props_from"
+
+
+def _names_for(name: str, value: object) -> Iterator[str]:
+    """A name for each value in a mapping or a list, at any depth, such as
+    `since_year` for the `year` in `since`."""
+    if isinstance(value, dict):
+        for inner, content in dict.items(value):
+            yield from _names_for(f"{name}_{inner}", content)
+    elif is_nested(value):
+        for content in value:
+            yield from _names_for(name, content)
+    else:
+        yield name
+
+
 def statements_of(
     rule: EdgeRule,
     name: str,
     file: str,
     value: object,
     rules: Rules,
-) -> Iterator[Statement | tuple[str, str, str]]:
-    """What a rule gives for the value of its field: a statement for each key
-    or entry, and a code, a place and a message for each problem. `name` is
+) -> Iterator[Statement | tuple[str, ...]]:
+    """What a rule gives for the value of its field: a statement for each
+    reference or entry, and a code, a place and a message for each problem,
+    with a group after a message that shows what the entry holds. `name` is
     that of the rule, and `file` the one that holds the field.
 
     Two entries of one field that give one relationship are a problem. Joined,
     the properties of both would be those of one relationship, and the graph
     would hold one where the file states two."""
     gate = rules.gates.get(rule.target)
-    given: dict[tuple[str, str], str] = {}  # from a type and a key to the place that gave them
+    given: dict[tuple[str, str], str] = {}  # from a type and a reference to the place of the first
 
     if isinstance(value, list) and not value:
         yield "BAD_REFERENCE", rule.field, "is an empty list; leave the field out"
 
-    for place, element in _elements(rule.field, value):
+    for position, (place, element) in enumerate(_elements(rule.field, value), start=1):
         problems = list(_problems_of(rule, element, rules))
 
         if problems:
             yield from (
-                (code, below(place, field) if field else place, message)
-                for code, field, message in problems
+                (code, below(place, field) if field else place, *said)
+                for code, field, *said in problems
             )
 
             continue
 
-        key, type_, props = element, rule.type, {}
+        other, type_, props = element, rule.type, {}
 
         if rule.key_from is not None:
-            key = dict.get(element, rule.key_from)
+            other = dict.get(element, rule.key_from)
             type_ = rule.type or dict.get(element, rule.type_from)
             props = {
                 prop: dict.get(element, field)
@@ -231,10 +269,14 @@ def statements_of(
                 if dict.__contains__(element, field)
             }
 
-        first = given.setdefault((type_, key_text(key)), place)
+        if rule.position_as is not None:
+            props[rule.position_as] = position
+
+        first = given.setdefault((type_, key_text(other)), place)
 
         if first != place:
-            advice = "write the key once" if rule.key_from is None else _ONE_ENTRY
+            advice = "write it once" if rule.key_from is None else _ONE_ENTRY
+            advice = advice if rule.position_as is None else _ONE_POSITION
 
             yield "EDGE_CONFLICT", place, f"gives the relationship that {first} gives; {advice}"
 
@@ -242,7 +284,7 @@ def statements_of(
 
         yield Statement(
             type=type_,
-            key=key_text(key),
+            other=key_text(other),
             incoming=rule.incoming,
             on_missing=rule.on_missing,
             gate=gate,
@@ -250,12 +292,17 @@ def statements_of(
             file=file,
             place=place,
             rule=name,
+            giver="EdgeRule",
         )
 
 
 _ONE_ENTRY = (
     "write one entry, give each a type of its own with type_from, or a record of its own that lies between the "
     "two nodes"
+)
+_ONE_POSITION = (
+    "a relationship holds one position, so write it once, or give each position a record of its own that lies "
+    "between the two nodes"
 )
 
 
@@ -271,8 +318,12 @@ def _elements(field: str, value: object) -> Iterator[tuple[str, object]]:
         yield f"{field}[{position}]", element
 
 
-def _holds_mappings_alone(value: dict) -> bool:
-    return all(
+def _is_no_entry(rule: EdgeRule, value: dict) -> bool:
+    """Whether a mapping is empty or holds entries by their keys: it has none
+    of the fields that the rule reads, and other mappings alone."""
+    fields = {rule.key_from, rule.type_from, *(field for _, field in rule.props_from)}
+
+    return fields.isdisjoint(dict.keys(value)) and all(
         isinstance(inner, dict)
         for inner in dict.values(value)
     )
@@ -282,9 +333,10 @@ def _problems_of(
     rule: EdgeRule,
     element: object,
     rules: Rules,
-) -> Iterator[tuple[str, str, str]]:
+) -> Iterator[tuple[str, ...]]:
     """What is wrong with a key or an entry that a rule reads: a code, the
-    field of the entry or "" for the element itself, and a message."""
+    field of the entry or "" for the element itself, and a message, with a
+    group after one that shows what the entry holds."""
     if element is None:
         yield "BAD_REFERENCE", "", "has no value; leave it out"
 
@@ -310,12 +362,16 @@ def _problems_of(
     for field in filter(None, (rule.key_from, rule.type_from)):
         value = dict.get(element, field, ABSENT)
 
+        if value is ABSENT and _is_no_entry(rule, element):
+            has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them" if element else ""
+
+            yield "BAD_REFERENCE", "", f"{field} is missing{has}"
+
+            return  # The other fields are missing for the same reason.
+
         if value is ABSENT:
             close = near(field, dict.keys(element))
             has = f"; the entry has {close}" if close else ""
-
-            if element and _holds_mappings_alone(element):
-                has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them"
 
             yield "BAD_REFERENCE", "", f"{field} is missing{has}"
         elif value is None:
@@ -338,6 +394,7 @@ def _problems_of(
             problem = value_problem(value)
 
             if problem is not None:
-                advice = f"; take {field} out of props_from, or write one value" if isinstance(value, dict) else ""
-
-                yield "BAD_VALUE", field, f"{problem}{advice}"
+                if value and is_nested(value):
+                    yield "BAD_VALUE", field, f"{problem}; {how_to_write(field, value)}", f"{field} {problem}"
+                else:
+                    yield "BAD_VALUE", field, problem

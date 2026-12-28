@@ -9,7 +9,7 @@
 | Field | A name at the top of a data file, with its value |
 | Marker | The file that makes a folder a record, such as `refuge.yaml` in `Folder("refuge.yaml")` |
 | Part | Another data file in the folder of a record, whose fields join those of the marker |
-| Manifest | A Python class under `manifests/` that extends `NodeManifest`: the rules for one kind of node |
+| Manifest | A Python class under `manifests/` that extends `NodeManifest`: the rules for one kind of node, or for a label that records of several kinds have |
 | `GraphRules` | The class that holds the rules of the graph as a whole. A repository has one class that extends it |
 | Rules | All that is under `manifests/` in a commit. A plan and the ledger hold an id of them, a digest |
 | Declaration | A rule that is written as a value, such as an `EdgeRule`. Where none fits, a method named `project` says in Python what a record gives |
@@ -19,8 +19,8 @@
 | Term | Meaning |
 |---|---|
 | Key | The text that identifies a node from commit to commit. All kinds of nodes share one set of keys |
-| Identity | Where a manifest takes the key from: a field with `FieldIdentity("id")`, or the path with `PathIdentity()` |
-| Reference | A value of a record that names another record, by its key or by the path of its file |
+| Identity | Where a manifest takes the key from: a field with `FieldIdentity("id")`, or the path with `PathIdentity()`. With `within_parent=True`, the key of the parent stands before that of the field |
+| Reference | A value of a record that names another record, by its key or by its path |
 | Target | Which nodes a reference can lead to |
 | Pending reference | A reference under `on_missing="defer"` to a record that the commit lacks. Every plan lists it until a commit adds the record |
 | Parent | The record of the nearest folder around a record |

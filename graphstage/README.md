@@ -56,15 +56,18 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 | `fingerprint.py` | A digest of the rules, by which a load and the cache know that they changed |
 | `sources.py` | Walks the tree and finds the data files and folders that are records |
 | `facts.py` | `evaluate`: what one record gives the graph |
+| `hints.py` | What a reference that leads to no record may mean, for its message |
+| `keyless.py` | Which references can lead to a record that has no key because of a mistake |
 | `twice.py` | Evaluates a record again, to find rules that give two answers |
 | `cache.py` | The facts of records in a file, from one process to the next |
 | `reader.py`, `document.py` | A data file as Python values, and the dict that notes which fields a rule read |
-| `context.py`, `node.py`, `references.py` | `ctx` and `node` of a rule, and references to other nodes |
+| `context.py`, `node.py`, `references.py` | `ctx` and `node` of a rule, and references to other records |
 
 ### From two graphs to a plan
 
 | Module | Holds |
 |---|---|
+| `pairs.py` | Which records of two commits are the same, also when they moved or have other keys |
 | `step.py` | The plan between two compiled commits, and the checks that compare them |
 | `order.py` | The five phases of a plan |
 | `plan.py` | `Plan`, its file and its printed form |
@@ -116,8 +119,8 @@ class Refuges(NodeManifest):
 |---|---|---|
 | 1. Load the rules | `load_rules` | Runs `manifests/**/*.py` as the commit holds them |
 | 2. Find the records | `find_sources` | Walks from the root down. A data file is a candidate, and so is a folder with a marker. The files that no manifest takes are collected for a warning |
-| 3. Evaluate each one | `evaluate` | Asks each manifest for its kind whether it takes the candidate, and runs the rules of those that do. The result is `Facts`: key, labels, properties, references, problems |
-| 4. Bring them together | `_Together` | Gives each key one node and each reference its target, and joins the statements of one relationship |
+| 3. Evaluate each one | `evaluate` | Asks the manifests with such a layout whether they take the candidate, then those without a layout, and runs the rules of those that do. The result is `Facts`: key, labels, properties, references, problems |
+| 4. Bring them together | `_Together` | Gives each key one node, finds the record of each reference by key or by path, and joins the statements of one relationship |
 
 A folder with a marker is one record, and records in folders below it are related to it:
 
@@ -156,7 +159,7 @@ A rule that reads a clock breaks the claim that `evaluate` is pure, and the cach
 `plan_between` in `step.py`:
 
 1. `diff` gives the ops between the two graphs.
-2. The checks look at what each commit alone cannot show: a path that leads to no record any more, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
+2. The checks look at what each commit alone cannot show: where the record of a reference went, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type. `Pairs` in `pairs.py` says which record of one commit is which of the other.
 3. `Plan` sorts the ops into the phases of `order.py`: create nodes, set properties and labels, create relationships, delete relationships, delete nodes.
 
 A plan with an error holds no ops. For every other pair of commits the plan leads from one graph to the other:
@@ -208,12 +211,39 @@ A label or a property that another program changes on a staged node is drift: `g
 
 ## Releases
 
-A release is a commit with the tag `v` plus its `__version__`, such as `v0.3.0`. The version goes up when a caller can observe a change, because `pip` keeps an installed build until the version changes.
+A release is a commit with the tag `v` plus its `__version__`, such as `v0.4.0`. The version goes up when a caller can observe a change, because `pip` keeps an installed build until the version changes.
 
 To make a release:
 
-1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and add an entry below.
+1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md`, `AGENTS.md` and `docs/ci.md`, and add an entry below.
 2. Merge, then push the tag on the merge commit.
+
+### 0.4.0
+
+To bring a repository from 0.3.0:
+
+| 0.3.0 | 0.4.0 |
+|---|---|
+| `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER`, `LOCAL_NEO4J_PASSWORD` | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` |
+| A copy of `AGENTS.md` in the data repository | Replace it with the one of 0.4.0 |
+| `on_delete` in a manifest | Take the line out, since nothing reads it. A delete that 0.3.0 refused with `BLOCKED_DELETE`, also without the line, goes through. [The rule that refers to the record](../SPEC.md#deletes) says what becomes of the reference |
+| `gse load --max-deletes` and `--allow-empty`, and these arguments of `load` | Take them out. A load that empties the graph or deletes most of it is no longer refused, so look at the deletes in the plan. A program can set a limit of its own in [`planned`](../SPEC.md#10-the-python-interface) |
+| A manifest of data files without an `identity`, whose keys were the paths | Add `identity = PathIdentity()`. One that also adds its label to other kinds becomes two manifests: the old one, and one with that line whose `matches` takes the other files alone |
+| A manifest that adds a label and sets no `layout`, or takes that of a kind which sets none | It is asked about records in folders too. `layout = File()` keeps it at data files |
+| Such a manifest with a `project` that changes a property of the kind or leaves a field out | The method adds to what the kind gives, and another value for one property is a `PROPERTY_CONFLICT`. Change the value in the `project` of the kind, and name the field in its `ignore_fields` |
+| `flatten` for a mapping with another one in it, which `project` reads | `flatten` gives the inner values too. Take the lines out of `project`, or name the inner mapping in `ignore_fields`, such as `"address.gate"` |
+| `node.refer(..., at="guide")` where the field `guide` holds a path | The call takes the place of the relationship `GUIDE` that the field gives. Leave `at` out to keep both |
+| A program that calls `connect(settings)` | Pass `settings.database` to `load`, `check_graph` and the others, so that `NEO4J_DATABASE` counts |
+| A database that 0.3.0 loaded | Run `gse check` with 0.3.0 first. The next `gse load` plans from the graph, which removes the drift that the check lists and makes the changes of these rows. `gse plan --from-graph HEAD` shows that plan before the load. `gse plan <from> HEAD` shows none of these changes, because it compiles both commits with 0.4.0 |
+
+New:
+
+- A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key
+- `FieldIdentity("number", within_parent=True)`, for a field that is unique inside one record alone
+- `EdgeRule("contact.office.agency", "CONTACT")` for a reference in a mapping, and `flatten` at any depth
+- `position_as`, which gives each relationship its place in the list
+- A manifest that adds a label takes files and folders without a `layout`
+- `NEO4J_DATABASE`
 
 ### 0.3.0
 

@@ -115,14 +115,17 @@ def test_a_model_gives_the_graph_that_the_guide_shows(tmp_path, section):
     ]
     shown = blocks[-1].text.splitlines()
     files = files_of(blocks)
-    keys = re.findall(r"^id: (\S+)$", "\n".join(files.values()), flags=re.M)
-
-    for kind, name in re.findall(r"\((\w+)-([\w-]+)\)", blocks[-1].text):
-        if f"{kind}-{name}" not in keys:
-            files[PLACES[kind].format(name)] = f"id: {kind}-{name}\n"
-
-    files[RULES] = with_the_classes_of(EXAMPLE[RULES], classes)
-    result = compiled(tmp_path, files)
+    others = {
+        PLACES[kind].format(name): f"id: {kind}-{name}\n"
+        for kind, name in re.findall(r"\((\w+)-([\w-]+)\)", blocks[-1].text)
+        if f"id: {kind}-{name}\n" not in "".join(files.values())
+    }
+    result = compiled(tmp_path, files | others | {RULES: with_the_classes_of(EXAMPLE[RULES], classes)})
+    keys = [
+        source.facts.key
+        for source in result.sources.values()
+        if source.main in files
+    ]
     given = [
         line
         for line in written_graph(result)
@@ -166,7 +169,7 @@ def test_every_declaration_of_the_table_is_one_of_graphstage():
     ]
     known = {*vars(NodeManifest), *EdgeRule.__dataclass_fields__}
 
-    assert len(codes) == 14
+    assert len(codes) == 17
 
     for code in codes:
         given = eval(f"dict({code})" if re.match(r"\w+ ?=", code) else f"dict(edges={code})", names)
@@ -179,7 +182,7 @@ def test_every_declaration_of_the_table_is_one_of_graphstage():
 
 def test_the_guide_has_the_models_it_is_meant_to_have():
     """A section whose blocks are written in another form would be passed over."""
-    assert len(MODELS) == 4
+    assert len(MODELS) == 5
 
 
 def test_the_python_blocks_follow_the_layout_of_the_repository():

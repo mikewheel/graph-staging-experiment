@@ -45,6 +45,7 @@ class Agencies(NodeManifest):
 
 class Regions(NodeManifest):
     label = "Region"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("regions/")
@@ -112,6 +113,7 @@ def test_a_record_without_fields_is_a_node_without_properties(tmp_path, file):
     notes = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return True
@@ -205,18 +207,13 @@ def test_a_key_that_several_records_have_is_one_error_with_all_places(
 @pytest.mark.parametrize(
     ("key", "message"),
     [
-        ("agency-tamberley", "no source has the key agency-tamberley"),
-        ("agency-tamberly-land", "no source has the key agency-tamberly-land; agency-tamberly-lands is close"),
+        ("agency-tamberley", "no record has the key or the path agency-tamberley"),
         (
-            TAMBERLY,
-            f"no source has the key {TAMBERLY}; the record there has the key agency-tamberly-lands: write that key, "
-            "or set identity = PathIdentity() on Agencies, which makes the path the key",
-        ),
-        (
-            QUILLBROOK,
-            f"no source has the key {QUILLBROOK}; the record there has the key refuge-quillbrook: write that key",
+            "agency-tamberly-land",
+            "no record has the key or the path agency-tamberly-land; agency-tamberly-lands is close",
         ),
         ("track-otter-loop", "track-otter-loop is no Agency; its labels are Track, Walk"),
+        (HARBOR, f"{HARBOR} is no Agency; its labels are Region"),
     ],
 )
 def test_a_reference_without_its_node_is_an_error_at_its_place(
@@ -245,8 +242,8 @@ def test_a_key_with_another_number_is_no_misspelling(tmp_path):
         error.detail
         for error in compiled(tmp_path, files).errors
     ] == [
-        "managers[0]: no source has the key agency-13",
-        "managers[1]: no source has the key agenci-12; agency-12 is close",
+        "managers[0]: no record has the key or the path agency-13",
+        "managers[1]: no record has the key or the path agenci-12; agency-12 is close",
     ]
 
 
@@ -412,6 +409,45 @@ def test_a_key_with_spaces_and_quotes_is_found_in_a_file_that_cannot_be_read(
     ] == [("PARSE_ERROR", ANY), ("DANGLING_REF", "managers[1]")]
 
 
+@pytest.mark.parametrize(
+    ("file", "keyless"),
+    [
+        ("refuges/marsh/refuge.yaml", "name: Marsh\nmanagers:\n  agency: agency-gone\n"),
+        ("refuges/marsh/refuge.yaml", "managers:\n\n- role: owner\n  agency: agency-gone\nname: Marsh\n"),
+        ("agencies/marsh.json", '{\n  "looks_after": [\n    {"refuge": "agency-gone"}\n  ],\n  "name": "Marsh"\n}\n'),
+    ],
+    ids=["a mapping", "a list", "JSON"],
+)
+def test_a_record_without_a_key_hides_no_wrong_reference_that_it_shares(
+    tmp_path,
+    file,
+    keyless,
+):
+    """What it holds in the field of a rule is the key of another record."""
+    text = RESERVES[QUILLBROOK] + "managers: [{agency: agency-gone}]\n"
+
+    assert [
+        (error.code, error.file)
+        for error in compiled(tmp_path, RESERVES | {QUILLBROOK: text, file: keyless}).errors
+    ] == [("MISSING_IDENTITY_FIELD", file), ("DANGLING_REF", QUILLBROOK)]
+
+
+def test_a_field_that_is_the_key_of_another_kind_can_hold_the_key_that_is_missed(
+    tmp_path,
+):
+    rules = RULES.replace("identity = PathIdentity()", 'identity = FieldIdentity("region")')
+    files = {
+        "manifests/reserves.py": rules,
+        QUILLBROOK: "id: refuge-quillbrook\nregion: North Shore\n",
+        HARBOR: "region: North Shore\nname: [\n",
+    }
+
+    assert [
+        error.code
+        for error in compiled(tmp_path, RESERVES | files).errors
+    ] == ["PARSE_ERROR"]
+
+
 def test_a_reference_to_a_key_that_two_records_have_is_no_second_mistake(
     tmp_path,
 ):
@@ -524,6 +560,21 @@ owner: {agency: agency-tamberly-lands, role: owner}
         f"is stated twice; role is 'owner' here and 'ranger' in {QUILLBROOK}: managers[0]; write one value, "
         "or give each its own type or its own record between the two"
     ]
+
+
+def test_a_number_and_a_truth_value_are_two_values_of_a_relationship(tmp_path):
+    """Python takes `1` and `True` for one, and the graph has two types."""
+    near = 'EdgeRule("near", "NEAR",'
+    rules = RULES.replace(near, f'EdgeRule("owner", "MANAGED_BY", key_from="agency", props_from=("role",)), {near}')
+    text = """
+managers: [{agency: agency-tamberly-lands, role: 1}]
+owner: {agency: agency-tamberly-lands, role: true}
+"""
+    files = RESERVES | {"manifests/reserves.py": rules, QUILLBROOK: f"{RESERVES[QUILLBROOK]}{text}"}
+    [error] = compiled(tmp_path, files).errors
+
+    assert error.code == "EDGE_CONFLICT"
+    assert "is stated twice; role is True here and 1 in " in error.detail
 
 
 def test_the_places_of_a_relationship_that_no_field_gives_are_the_paths_of_its_records(
@@ -644,33 +695,6 @@ def test_a_path_one_slip_away_from_that_of_a_record_is_a_warning(
     assert not found.errors
 
 
-def test_a_text_that_is_close_to_a_key_and_to_a_path_gets_the_right_one_at_each_place(
-    tmp_path,
-):
-    """The rule of `owner` looks for a key, and `office` holds a path."""
-    rules = """
-class Notes(NodeManifest):
-    label = "Note"
-    edges = [EdgeRule("owner", "OWNED_BY")]
-
-    def matches(self, ctx):
-        return ctx.path.startswith("notes/")
-"""
-    text = "agencies/tamberley.yaml"
-    files = {
-        "manifests/notes.py": rules,
-        "agencies/fern.yaml": "id: agencies/tamberleys.yaml\n",
-        "notes/reeds.yaml": f"owner: {text}\noffice: {text}\n",
-    }
-    found = compiled(tmp_path, RESERVES | files)
-
-    assert listed([*found.errors, *found.warnings]) == [
-        f"DANGLING_REF notes/reeds.yaml: owner: no source has the key {text}; agencies/tamberleys.yaml is close",
-        f"BROKEN_PATH notes/reeds.yaml: office: no record has the path {text}, so this field gives no "
-        f"relationship; {TAMBERLY} is close",
-    ]
-
-
 def test_the_path_of_a_file_that_is_no_record_has_no_warning(tmp_path):
     """A record can hold the paths of files that the repository lacks, and of
     files that are no part of the graph."""
@@ -736,8 +760,7 @@ def test_a_field_whose_name_gives_no_type_at_all_is_named_in_the_error(
     assert error.code == "BAD_VALUE"
     assert error.detail == (
         f"{field}: holds the path of agency-tamberly-lands, and the name of the field gives no relationship type, "
-        "because it holds other letters than A to Z; write the key in place of the path, and an EdgeRule for the "
-        "field"
+        "because it holds a character outside ASCII, or no letter; an EdgeRule for the field names the type"
     )
 
 
@@ -761,6 +784,7 @@ def test_a_commit_with_ten_mistakes_lists_them_all_in_one_run(tmp_path):
     rules = RULES + """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -821,9 +845,9 @@ def test_one_mistake_in_many_records_is_one_error(tmp_path):
         (error.detail, error.count)
         for error in found.errors
     ] == [
-        ("managers[0]: no source has the key agency-x", 2),
-        ("managers[1]: no source has the key agency-y", 1),
-        ("managers[0]: no source has the key agency-w", 1),
+        ("managers[0]: no record has the key or the path agency-x", 2),
+        ("managers[1]: no record has the key or the path agency-y", 1),
+        ("managers[0]: no record has the key or the path agency-w", 1),
     ]
     assert found.errors[0].places == (
         ("refuges/a/refuge.yaml", "managers[0]"),
@@ -861,6 +885,7 @@ def test_a_rule_that_raises_for_many_records_is_one_error(tmp_path):
     rules = RULES + """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -885,6 +910,7 @@ def test_a_missing_field_is_one_error_for_each_rule_and_name(tmp_path):
     rules = """
 class Notes(NodeManifest):
     label = "Note"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
@@ -972,9 +998,110 @@ def test_a_rule_that_applied_to_no_source_is_listed(tmp_path):
         "manifests/reserves.py: Refuges.edges[1] (managers MANAGED_BY) applied to no source",
         "manifests/reserves.py: Refuges.edges[2] (near NEAR) applied to no source",
         'manifests/reserves.py: Refuges.layout: Ignored("history.yaml") applied to no source',
-        "manifests/reserves.py: Agencies takes no source",
+        "manifests/reserves.py: Agencies takes no source; its records are data files, and without an identity and a "
+        "layout it adds its label to the records of other manifests",
         'GraphRules.ignore_paths: "lookups/**" covers no data file',
     )
+
+
+REFUGES_OF_BOTH_FORMS = """
+class Refuges(NodeManifest):
+    label = "Refuge"
+    identity = FieldIdentity("id")
+    layout = any_of(File(), Folder("refuge.yaml"))
+
+    def matches(self, ctx):
+        return ctx.path.startswith("refuges/")
+
+
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+    BODY
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+"""
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['identity = FieldIdentity("id")', 'identity = FieldIdentity("id")\n    layout = File()', "layout = File()"],
+    ids=["an identity", "both", "a layout"],
+)
+def test_a_manifest_for_data_files_is_told_how_it_adds_its_label_to_folders(
+    tmp_path,
+    body,
+):
+    """Once it has neither of the two, the label is on the folder."""
+    files = {
+        "manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", body),
+        "refuges/marsh/refuge.yaml": "id: refuge-marsh\nseason: spring\n",
+    }
+    files_without_both = files | {"manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", "pass")}
+
+    assert compiled(tmp_path, files).unused == (
+        "manifests/refuges.py: Seasonal takes no source; its records are data files, and without an identity and a "
+        "layout it adds its label to the records of other manifests",
+    )
+    assert compiled(tmp_path, files_without_both).graph.nodes["refuge-marsh"].labels == {"Refuge", "Seasonal"}
+
+
+def test_a_manifest_that_turns_every_data_file_down_is_unused_without_a_reason(
+    tmp_path,
+):
+    """No folder is a record here, so its `matches` is the reason."""
+    files = {
+        "manifests/refuges.py": REFUGES_OF_BOTH_FORMS.replace("BODY", 'identity = FieldIdentity("id")'),
+        "refuges/marsh.yaml": "id: refuge-marsh\n",
+    }
+
+    assert compiled(tmp_path, files).unused == ("manifests/refuges.py: Seasonal takes no source",)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "contact.phone.",
+        "contact..phone",
+        ".contact.phone",
+        "contact[phone]",
+        "tags[]",
+        "tags[0]",
+        "links[]",
+        "links[0].way",
+    ],
+)
+def test_a_path_that_leaves_no_field_out_is_unused(tmp_path, path):
+    """`contact.Tel.` leaves one out, because the field has that name."""
+    rules = """
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = FieldIdentity("id")
+    flatten = ("contact",)
+    edges = [EdgeRule("links", "LINKS_TO", key_from="to", props_from=("way",))]
+    ignore_fields = ("contact.Tel.", "PATH")
+
+    def matches(self, ctx):
+        return ctx.path.startswith("tracks/")
+"""
+    track = """
+id: track-fern
+tags: [wet, dry]
+contact:
+  phone: "5550134"
+  Tel.: "5550135"
+links:
+  - to: track-fern
+    way: north
+"""
+    found = compiled(tmp_path, {"manifests/tracks.py": rules.replace("PATH", path), "tracks/fern.yaml": track})
+
+    assert dict(found.graph.nodes["track-fern"].props) == {
+        "id": "track-fern",
+        "tags": ["wet", "dry"],
+        "contact_phone": "5550134",
+    }
+    assert found.unused == (f'manifests/tracks.py: Tracks.ignore_fields: "{path}" applied to no source',)
 
 
 def test_a_pattern_is_unused_when_it_covers_no_data_file(tmp_path):
@@ -1023,8 +1150,8 @@ def test_beside_an_error_only_what_does_not_follow_from_it_is_unused(
     assert found.errors
     assert found.unused == (
         *([
-            "manifests/reserves.py: Seasonal takes no source; it is asked about data files alone, and layout = "
-            "Refuges.layout asks it about folders"
+            "manifests/reserves.py: Seasonal takes no source; it adds its label to the records of other manifests, "
+            "and an identity makes it a kind of its own"
         ] if lists_manifests else []),
         'GraphRules.ignore_paths: "lookups/**" covers no data file',
     )

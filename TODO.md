@@ -2,42 +2,38 @@
 
 Pending work on graphstage, highest priority first. An item marked "decide" waits for a choice of the owner. The pages under [plans/](plans/README.md) have the options and the steps of the larger features.
 
-## References, labels and declarations
+## Release 0.4.0
 
-1. **References by path and by id** (Claude). A rule such as `EdgeRule("region", "IN_REGION")` finds a region with `identity = FieldIdentity("id")` by its `id` alone, and calls the path `regions/harbor.yaml` an error. It is to take both. Finished when a reference with a rule leads to a record by path or by `id`, each cell of the two tables in [References by path and by id](plans/data-model.md#references-by-path-and-by-id) has a test, and `SPEC.md` and `AGENTS.md` have these tables.
-2. **Remove `on_delete`** (Claude). The setting says what happens when a record is deleted while another one still names it. It has gaps, and `on_missing` of the rule answers the same question. Without it, a deleted record leaves a pending reference under `on_missing="defer"`, a `BROKEN_PATH` warning in a field without a rule, and an error under every other rule. Finished when `on_delete` and `BLOCKED_DELETE` are gone from the code, the demo repository and the guides. The steps are in [Without `on_delete`](plans/data-model.md#without-on_delete).
-3. **A manifest that adds a label needs no `layout`** (Claude). A record that several manifests take has the labels of all. A manifest without an `identity`, which adds a label to the records of others, is never asked about a folder unless it repeats their `layout`. Finished when it is asked about each record that another manifest takes, with a test of a folder with three labels. The steps are in [Labels from several manifests](plans/data-model.md#labels-from-several-manifests).
-4. **Declarations in place of `project`** (decide). Thirteen kinds of data needed a method, a script or another shape in three trial repositories. [Declarations in place of code](plans/data-model.md#declarations-in-place-of-code) shows each with its data and what to do. Finished when the chosen ones have an argument in `graphstage/manifest.py`, a test and an example in `SPEC.md`.
+1. **The tag `v0.4.0`** (Claude, once the owner agrees). The code, the guides and the version are on `main`, and the install lines name a tag that does not exist yet. Finished when the tag is on the merge commit, and an installation from it in an empty environment prints `0.4.0` for `gse --version`.
 
-   | Data | Wanted in the graph | Today | Declaration |
-   |---|---|---|---|
-   | `contact: {office: {agency: agencies/tamberly.yaml, room: 4}}` | `-[CONTACT]->(agencies/tamberly.yaml)` and `contact_office_room: 4` | A method of 7 lines | `flatten = ("contact",)` and `EdgeRule("contact.office.agency", "CONTACT")` |
-   | `stops: [refuges/quillbrook, refuges/fernhollow]` | `-[CALLS_AT {position: 1}]->`, `-[CALLS_AT {position: 2}]->` | A method of 4 lines | `EdgeRule("stops", "CALLS_AT", position_as="position")` |
-   | `number: 2` in a track in the folder of `refuge-quillbrook` | The key `refuge-quillbrook/2` | No method can do it. An `id` in each track repeats that of the refuge | `FieldIdentity("number", within_parent=True)` |
+## Release 1.0.0
+
+From 1.0.0 on, a repository that works with one release works with each later 1.x. Releases 0.3.0 and 0.4.0 both changed what a manifest says, so use has to show first that the interface holds. The work under the other headings can come in a 1.x, and so can each feature in [plans/](plans/README.md), because it adds something and changes nothing that exists.
+
+1. **A long run on a private repository** (the owner). Agents write and correct records in a repository of about 31,000, and graphstage loads each change. So far it has compiled and loaded this repository in trials alone. Finished when a run has ended with a graph that equals its commit, and each case that it reports is fixed or an item here.
+2. **Two graphs in other fields** (the owner picks them, then Claude). An agent builds each one from `AGENTS.md` alone, with some thousand records. The first takes the files of another program, whose shape is given, with paths as keys and references. The second is written from documents, so that the agent chooses the kinds, the keys and the relationships. References by path, keys within a parent and places in a list are new in 0.4.0, and only tests and two small trials have used them. Finished when both graphs are loaded, and neither needs a change that breaks an existing repository.
+3. **What a 1.x keeps** (decide). How much of graphstage stays the same from 1.0.0 until a 2.0.0? Finished when `graphstage/README.md` says it under "Releases".
 
    Background:
-   - **A manifest** is a Python class that says what one kind of record gives the graph. A declaration is an attribute of it: an `EdgeRule` turns a field into a relationship, and `flatten` turns the values inside a mapping into properties.
-   - **`project`** is the method of a manifest that says the same in Python. It cannot give the key of a node.
-   - **The key** says which node a record is. It is the path of the file with `PathIdentity()`, and a field with `FieldIdentity`, which no other record of the graph may share. The third row is for records with a number or a name that is unique only inside their parent.
-   - **The others** have an answer already: a path, an `id`, a manifest for each label, another spelling in the data, or a function in the query.
+   - **What a repository writes down** is its manifests, with the names that they import, such as `EdgeRule`, and the `gse` commands of its workflows, with their options and exit statuses.
+   - **What a program uses** is the codes, such as `DANGLING_REF`, and the functions under [The Python interface](SPEC.md#10-the-python-interface), such as `load`.
+   - **The plan file** holds the changes between two commits. It carries a number for its form, and `gse apply` refuses a file with another number, so one release cannot apply the plan of another.
+   - **The ledger** is a node in the database that says which commit the graph is at, and which compiler gave it. After an upgrade that changes the compiler, `gse load` plans from the graph by itself.
 
    Options:
-   1. **These three.**
-      - Pros: nested data and ordered lists load without code. Records in a folder keep their nodes when the folder is renamed, without an `id` that repeats the parent.
-      - Cons: about a week, and three more things to learn. A walk that stops at one place twice stays an error, because two nodes have one relationship of a type.
-   2. **The first two.**
-      - Pros: a few days, and a key stays what one file says.
-      - Cons: a repository that uses `FieldIdentity` for nested records writes the `id` of the parent into each.
-   3. **These three, and some of the others.**
-      - Pros: a field with two names, a date as text and a marker with another ending load without a change to the data. A missing field or a misspelled `kind` becomes an error, where today the plan passes.
-      - Cons: under a day for most, a few days for a node for each tag, and a week or more for two relationships of one type. Each is one more argument to know.
+   1. **What a repository writes down, the graph that it gives, and its database.**
+      - Pros: no data repository has to change for an upgrade, and the Python code stays free to change.
+      - Cons: a program that calls `load` or reads the codes has to read the release notes before each upgrade.
+   2. **The same, with the codes and the Python interface.**
+      - Pros: such a program upgrades without a look at the notes as well.
+      - Cons: fifty more names and thirty codes to keep, and those with the word *source* have to change before 1.0.0.
+   3. **The same, with the form of the plan file.**
+      - Pros: a plan that one release wrote can be applied by the next.
+      - Cons: [two relationships of one type](plans/data-model.md#several-relationships-of-one-type) between two nodes need another form, and would wait for 2.0.0.
 
-   Recommended: option 1, because the first two are common in files from other programs, and without the third each nested record repeats the `id` of its parent.
-
-## The commands and their settings
-
-1. **The names of the settings** (Claude). `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` become `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD`, the names that `cypher-shell` reads, and `NEO4J_DATABASE` is new. The Docker image of Neo4j takes each `NEO4J_*` variable for a setting of the server and does not start on one that it does not know, so its container must go on to get `NEO4J_AUTH` alone, as in `docker-compose.yml`. Finished when the code, `.env.example`, the scripts, the workflows and the guides have the new names, and the demo database starts beside such an `.env`.
-2. **Fewer guards on `gse load`** (Claude). The guards against many deletes and against an empty graph go, with their options `--max-deletes` and `--allow-empty`: the size of a change says nothing about whether it is meant, and a graph can be loaded again from any commit. The guard against a step back stays, with `--allow-rewind` to lift it. It stops a job that starts first and ends last from taking the graph back to an older commit. `gse plan` and `gse apply` get no guard. Finished when the two are gone from the code and the guides, which say that a plan runs in any direction. The steps are in [Guards of a load](plans/operations.md#guards-of-a-load).
+   Recommended: option 2, because the reference lists these names already, and a plan file is made again in seconds.
+4. **The names** (Claude). A name cannot change after 1.0.0, and two say something else than the guides. The guides say *record*, where the class `Source`, `Compiled.sources`, the reason `no_source` in a plan file and messages such as `Agencies takes no source` say *source*. `key_from` names a field that can hold a path as well as a key. Finished when the code, the messages and the plan file say *record*, `key_from` is renamed or kept on purpose, and `SPEC.md` has one word for each thing.
+5. **A test of an upgrade** (Claude). Every test loads a graph and goes on with the same code. Finished when a CI job loads the demo repository with the last release, goes on with the code of the branch, and `gse check` finds the graph equal.
 
 ## Speed on large graphs
 
@@ -58,11 +54,18 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## Amazon Neptune
 
-1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, does not confirm a stored commit in the way that graphstage checks, and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts a cluster, or allows Claude to start one, after Claude has written down its size, its price for an hour and how long it is needed. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
+1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, does not confirm a stored commit in the way that graphstage checks, and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts a cluster, or allows Claude to start one, after Claude has named the AWS account, the size of the cluster, its price for an hour and how long it is needed. Claude deletes what it created as soon as the probe has run, and shows that nothing is left. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
 2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. A week or more, and two databases to test from then on. Finished when the load tests pass against both servers.
 
 ## Done recently
 
+- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
+- 2026-12-28: A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key.
+- 2026-12-28: `FieldIdentity("number", within_parent=True)`, `position_as`, an `EdgeRule` for a field in a mapping, and `flatten` at any depth. [Further declarations](plans/data-model.md#further-declarations) has the kinds of data that keep their present answer.
+- 2026-12-28: A manifest that adds a label needs no `layout`, and is asked about files and folders alike.
+- 2026-12-28: `on_delete` and `BLOCKED_DELETE` are gone. What a deleted record leaves behind follows from the rule that refers to it.
+- 2026-12-28: The settings are `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` and `NEO4J_DATABASE`, the names that `cypher-shell` reads.
+- 2026-12-28: `gse load` has one guard, against a step back to an older commit. `--max-deletes` and `--allow-empty` are gone.
 - 2026-12-28: Three questions are settled without a change. An edited `id` deletes a node and creates another. A reference with `on_missing="defer"` waits without an error, also when its key is misspelled. Whoever compiles a repository decides whether to trust its manifests.
 - 2026-12-28: Release 0.3.0. An installation from the tag in an empty environment prints `0.3.0` for `gse --version`.
 - 2026-12-28: `docs/ci.md`, with workflows for GitHub that plan each pull request and load each merge. They ran in a scratch repository: pull requests with and without an error, merges close together, loads that were cancelled part of the way, and a rewritten `main`.

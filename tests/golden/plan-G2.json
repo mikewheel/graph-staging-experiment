@@ -1,11 +1,11 @@
 {
   "graphstage_plan": 2,
-  "from": {"commit": "d40eddd45bd2d035dfce66d9fd53fccf9bff5549", "compile_version": 1, "rules": "the id of the rules", "tree": "002357a52c49a7b5671ad936a41a1ae6e177361d"},
-  "to": {"commit": "eaeea90f34be6bca88819f3c7a853d074f744a7f", "compile_version": 1, "rules": "the id of the rules", "tree": "9d812d8ad5eaf750e11a19cba70eb2e6eaa03e8f"},
+  "from": {"commit": "d40eddd45bd2d035dfce66d9fd53fccf9bff5549", "compile_version": 2, "rules": "the id of the rules", "tree": "002357a52c49a7b5671ad936a41a1ae6e177361d"},
+  "to": {"commit": "eaeea90f34be6bca88819f3c7a853d074f744a7f", "compile_version": 2, "rules": "the id of the rules", "tree": "9d812d8ad5eaf750e11a19cba70eb2e6eaa03e8f"},
   "foreign_relationships": "fail",
   "ledger": null,
   "errors": [
-    {"op": "CompileError", "code": "REIDENTIFICATION_UNSUPPORTED", "count": 2, "detail": "the manifests give this record the key Public beta in place of atlas-beta, and its files did not change. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again", "file": "projects/2026/atlas/milestones/beta.yaml", "key": "Public beta", "place": "", "places": [["projects/2026/atlas/milestones/beta.yaml", ""], ["projects/2026/atlas/milestones/launch.yaml", ""]], "rule": "milestones.Milestones", "side": null, "subject": "projects/2026/atlas/milestones/beta.yaml"}
+    {"op": "CompileError", "code": "REIDENTIFICATION_UNSUPPORTED", "count": 2, "detail": "the manifests give this record the key Public beta in place of atlas-beta, and none of its files was edited. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again", "file": "projects/2026/atlas/milestones/beta.yaml", "key": "Public beta", "place": "", "places": [["projects/2026/atlas/milestones/beta.yaml", ""], ["projects/2026/atlas/milestones/launch.yaml", ""]], "rule": "milestones.Milestones", "side": null, "subject": "projects/2026/atlas/milestones/beta.yaml"}
   ],
   "warnings": [],
   "ops": [],
@@ -13,5 +13,5 @@
   "names": [],
   "unused": [],
   "strays": [],
-  "sha256": "9c7b964a2f64e7cb3e7276d09ae98d4ed7898d1496f9fcb6eb9d825a7297d97f"
+  "sha256": "d78602d75c46bb8e87f3ed332349603f1fd369541cc535320204d10ae00d540a"
 }

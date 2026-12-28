@@ -64,11 +64,11 @@ assert apply_ops(old.graph, compiler.plan(a, b).ops) == new.graph
 
 | Where | What is compared |
 |---|---|
-| `test_invariant.py` | Every pair of commits of random histories, in both directions. A share of the plans is made again through a cache, and has the same text |
+| `test_invariant.py` | Every pair of commits of random histories, in both directions. A share of the plans is made again through a cache, and has the same text. The graph of each commit is also compared with the one that `support/commits.py` works out without graphstage |
 | `test_demo_repository.py` | The demo history from its first commit to its last |
 | `test_load_neo4j.py` | The database after each load of a random history, with the graph of the commit |
 
-This equation holds for a graph that is wrong in the same way on both sides. The other tests therefore write a small commit down and state the nodes, relationships and messages that it has to give.
+This equation holds for a graph that is wrong in the same way on both sides. The random histories therefore state the graph of each commit too, and the other tests write a small commit down and state the nodes, relationships and messages that it has to give.
 
 ## Test modules
 
@@ -85,8 +85,10 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_manifest_loading.py` | How the loader finds and runs the modules under `manifests/` |
 | `test_sources.py` | Which files and folders are records, what lies around each, and data files that no manifest takes |
 | `test_facts.py` | One record: the manifests that take it, its key, its relationships and its problems |
-| `test_projection.py` | From the fields of a record to properties and labels: the default, `flatten`, `ignore_fields` and `project` |
-| `test_compiler.py` | A commit as a whole: keys, references and relationships between records, and what a compiler keeps between two compiles |
+| `test_projection.py` | From the fields of a record to properties and labels: the default, `ignore_fields`, `project`, and what each advises for a value that nothing takes |
+| `test_declarations.py` | `flatten` at any depth, the field of a rule inside a mapping, `position_as`, and keys within that of the parent |
+| `test_compiler.py` | A commit as a whole: keys and relationships between records, and what a compiler keeps between two compiles |
+| `test_references.py` | References by key and by path, in one commit and when the other record moves, gets another key or goes |
 | `test_cache.py` | What a compiler finds that another one has left, and what becomes of a damaged, locked or full file |
 | `test_twice.py` | Rules that give two answers, within one compile and in a new process |
 | `test_git_objects.py` | What a repository can hold beside plain files: links, submodules, names that are not UTF-8, missing objects, and refs that lead to no commit |
@@ -97,8 +99,9 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | Module | Covers |
 |---|---|
 | `test_ops.py` | What an op may hold, which ops go together, their order, and what they do to a graph |
+| `test_pairs.py` | Which record of one commit is which of another, when it moved, has another key or was edited |
 | `test_step.py` | The plan between two commits, and the checks when a node goes, gets another key or gets another parent |
-| `test_invariant.py` | The equation above on random histories |
+| `test_invariant.py` | The equation above on random histories, and the graph of each of their commits |
 | `test_demo_repository.py` | The plan of each commit of the demo repository, its commit ids, and the golden files |
 | `test_plan.py` | What a plan says about a change, its file and its printed form |
 
@@ -185,7 +188,7 @@ The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branc
 | `conftest.py` | The fixtures `fixture_repo`, the demo repository, `evaluated`, the records that a compiler evaluates, and `db`, a driver for an empty database |
 | `support/fixture_repo.py` | The demo repository: `COMMITS`, `build_fixture_repo`, `MAIN_LABELS`, and `PARENT`, the commit before each one |
 | `support/repos.py` | Small repositories for one test: `mini_repo` from texts, `graph_repo` with the `GraphRules` class added, `raw_repo` for what git can hold and a dict of texts cannot say |
-| `support/commits.py` | `compiled` and `planned` for commits that a test writes down, and the random histories |
+| `support/commits.py` | `compiled` and `planned` for commits that a test writes down, and the random histories with the graph that each commit has to give |
 | `support/sources.py` | `committed`, for one record evaluated by itself |
 | `support/guides.py` | The code blocks of a markdown page, the files in them, and the graph of a commit as the guides write it |
 | `support/database.py` | Which database the tests may wipe, what it holds, and `ScriptedServer`, a stand-in that gives chosen answers |
@@ -202,3 +205,4 @@ After a deliberate change of a plan or of the plan format, `just goldens` writes
 - State what a user sees: the ops, the graph, or the message.
 - Give the test a name that says what holds.
 - Add a commit to the demo repository when a behaviour belongs in the tutorial. At the end of `COMMITS` it leaves the ids of the others.
+- Add a new declaration to the random histories in `support/commits.py`: to the manifests and `SWITCHES`, to the edits when it reads something new in the data, and to `World.expected`, which says what it gives. A demand in `test_invariant.py` says that it has to turn up.

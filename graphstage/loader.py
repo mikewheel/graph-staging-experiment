@@ -44,7 +44,7 @@ from threading import get_ident, local
 from .errors import RulesError
 from .fingerprint import held_packages, imported_packages, namespace_of, rules_id
 from .gitio import MANIFESTS, TreeView, is_data_name, join
-from .manifest import GraphRules, NodeManifest, is_abstract
+from .manifest import File, GraphRules, NodeManifest, is_abstract
 from .rules import (
     RAISED_BY_RULES,
     Declared,
@@ -963,19 +963,22 @@ def _labels_and_layout(cls: type) -> tuple[frozenset[str], object]:
     """The labels and the layout of a manifest class, read from an instance.
     For a class that fails when it is made, such as a base that refuses to be
     a manifest itself, they are those that its body or a base declares."""
-    names = ("label", "labels", "layout")
+    names = ("label", "labels", "layout", "identity")
 
     try:
         instance = cls()
-        label, labels, layout = [
+        label, labels, layout, identity = [
             getattr(instance, name)
             for name in names
         ]
     except RAISED_BY_RULES:
-        label, labels, layout = [
+        label, labels, layout, identity = [
             declared_by(cls, name)
             for name in names
         ]
+
+    if layout is None and identity is not None:
+        layout = File()
 
     return frozenset(labels if label is None else [label]), layout
 
@@ -985,7 +988,8 @@ def _stands_for(declared: type, cls: type) -> bool:
     would: it is the class, or it extends the class.
 
     A manifest that extends the class stands for it when the two have the same
-    labels and the same `layout` and it inherits `matches`. `matches` is
+    labels and the same `layout` and it inherits `matches`. A class without an
+    identity and a layout leaves both to the one that extends it. `matches` is
     compared as the classes declare it and is not run, so a subclass that
     overrides an attribute which `matches` reads still stands for its base."""
     if declared is cls:
@@ -1001,7 +1005,10 @@ def _stands_for(declared: type, cls: type) -> bool:
         return False
 
     try:
-        return bool(_labels_and_layout(declared) == _labels_and_layout(cls))
+        labels, layout = _labels_and_layout(cls)
+        own_labels, own_layout = _labels_and_layout(declared)
+
+        return bool(own_labels == labels and (layout is None or own_layout == layout))
     except RAISED_BY_RULES:
         return False
 

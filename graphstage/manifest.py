@@ -33,6 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .node import Node
 
 PLAIN_NAME = "a name of letters, digits and underscores that starts with a letter"
+NO_BACKTICK = "a name cannot hold a backtick, a backslash or a character that does not print"
 _PLAIN_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
@@ -50,7 +51,8 @@ def canon(field: str) -> str:
         canon("reportsTo")   REPORTS_TO
         canon("works-with")  WORKS_WITH
 
-    Nothing for a name with a letter outside ASCII, which no type can hold.
+    Nothing for a name with a character outside ASCII, or without a letter or
+    a digit.
     """
     if not field.isascii():
         return ""
@@ -102,6 +104,46 @@ def field_problem(name: object) -> str | None:
     return None
 
 
+def path_problem(name: object) -> str | None:
+    """For the field of an `EdgeRule`: the name of one, or the names that lead
+    to one inside a mapping, such as `contact.agency`."""
+    if not isinstance(name, str) or not re.search(r"[\[\].]", name):
+        return field_problem(name)
+
+    in_entries = re.fullmatch(r"([^\[\]]+)\[\d*\]\.([^\[\].]+)", name)
+
+    if in_entries:
+        return (
+            f"names the field {name!r}, which lies in the entries of a list; write {in_entries[1]!r} and "
+            f"key_from={in_entries[2]!r}"
+        )
+
+    listed = re.fullmatch(r"([^\[\]]+)\[\d*\]", name)
+
+    if listed:
+        return f"names the field {name!r}; write {listed[1]!r}, also for a field that holds a list"
+
+    if not re.search(r"[\[\]]", name) and all(name.split(".")):
+        return None
+
+    return (
+        f"names the field {name!r}, and takes the name of a field, or names with a dot between them, such as "
+        "'contact.agency'"
+    )
+
+
+def key_field_problem(name: object) -> str | None:
+    """For the field of a `FieldIdentity`, which lies at the top of the
+    record. A `project` runs after the key is known and cannot give one."""
+    if isinstance(name, str) and re.search(r"[\[\].]", name):
+        return (
+            f"names the field {name!r}, and a key comes from a field at the top of the record, whose name holds no dot "
+            "and no bracket; give the record such a field, or write PathIdentity() to take its path"
+        )
+
+    return field_problem(name)
+
+
 def call_problem(function: object, *arguments: str) -> str | None:
     """For a value that is called with the named arguments. A function whose
     parameters Python cannot tell passes."""
@@ -147,10 +189,7 @@ def property_problem(name: object) -> str | None:
         return f"names the property {name}, which graphstage writes for itself"
 
     if not is_quotable(name) or not name.isprintable():
-        return (
-            f"names the property {name!r}, and a name cannot hold a backtick, a backslash or a "
-            "character that does not print"
-        )
+        return f"names the property {name!r}, and {NO_BACKTICK}"
 
     return None
 
@@ -177,7 +216,7 @@ def _keep_plain(rule: object, *names: str) -> None:
 @dataclass(frozen=True)
 class File:
     """The layout of a kind of node whose record is one data file. It is the
-    default::
+    default for a manifest with an `identity`::
 
         class Agencies(NodeManifest):
             label = "Agency"
@@ -394,7 +433,7 @@ class EdgeRule:
     forms. Each example shows fields of the record `refuge-quillbrook` on the
     left, the rule on the right, and what the two give below.
 
-    **The field holds a key, or a list of keys**::
+    **The field holds a reference, or a list of references**::
 
         region: region-harbor             EdgeRule("region", "IN_REGION")
         near:                             EdgeRule("near", "NEAR")
@@ -406,7 +445,7 @@ class EdgeRule:
         (refuge-quillbrook)-[NEAR]->(refuge-otterbank)
 
     **The field holds a list of entries.** `key_from` names the field of an
-    entry that holds the key, and `props_from` the fields that become
+    entry that holds the reference, and `props_from` the fields that become
     properties of the relationship::
 
         managers:                         EdgeRule(
@@ -436,23 +475,53 @@ class EdgeRule:
     The names that end in `_from` are all names of fields of an entry. A field
     that holds one entry is read as a list of one. A record without the field
     gives no relationship. An empty list is an error, and so are two entries
-    with one key and one type.
+    with one type that lead to one record.
+
+    **In each form, the field can lie in a mapping.** Its name is then the
+    names that lead to it, with a dot between them::
+
+        contact:                          flatten = ("contact",)
+          agency: agency-fernhollow       edges = [EdgeRule("contact.agency", "CONTACT")]
+          phone: "5550134"
+
+        (refuge-quillbrook {contact_agency: "agency-fernhollow", contact_phone: "5550134"})
+        (refuge-quillbrook)-[CONTACT]->(agency-fernhollow)
+
+    The rule gives the relationship alone, and `NodeManifest.flatten` gives a
+    property for each value in the mapping. Without it, nothing reads the
+    phone, which is an error.
+
+    A reference is the key of the other record or its path from the root of the
+    repository::
+
+        region: region-harbor             the record with this key, wherever it lies
+        region: regions/harbor.yaml       the record that lies there, whatever its key is
+
+    The path of a record that is a folder is that of the folder, of its marker
+    or of a `Part`.
 
     `target`
-        Which nodes the key may lead to: a manifest class, ``Label("Agency")``,
-        the name of a module under `manifests/` such as ``"agencies"`` or
-        ``"reserves/agencies"``, or ``any_of(...)`` of these. Without one, any
-        node.
+        Which nodes the reference may lead to: a manifest class,
+        ``Label("Agency")``, the name of a module under `manifests/` such as
+        ``"agencies"`` or ``"reserves/agencies"``, or ``any_of(...)`` of these.
+        Without one, any node.
 
     `on_missing`
-        What to do when no such node has the key. ``"fail"`` makes it an
-        error. ``"defer"`` leaves the relationship out and lists it as pending
-        in every plan, until a commit brings the node.
+        What to do when the reference leads to no such node. ``"fail"`` makes
+        it an error. ``"defer"`` leaves the relationship out and lists it as
+        pending in every plan, until a commit brings the node.
 
     `props_from`
         A mapping gives a property another name than the field has:
         ``props_from={"since": "member_since"}`` copies the field
         `member_since` to the property `since`.
+
+    `position_as`
+        The name of a property for the place in the list, counted from 1. The
+        rule ``EdgeRule("near", "NEAR", position_as="position")`` gives::
+
+            (refuge-quillbrook)-[NEAR {position: 1}]->(refuge-fernhollow)
+            (refuge-quillbrook)-[NEAR {position: 2}]->(refuge-otterbank)
 
     `incoming`
         ``True`` turns the relationship around, so that it starts at the other
@@ -467,14 +536,16 @@ class EdgeRule:
     type_from: str | None = None
     key_from: str | None = None
     props_from: Sequence[str] | Mapping[str, str] = ()
+    position_as: str | None = None
     incoming: bool = False
 
     def __post_init__(self) -> None:
-        _require("EdgeRule", "field", field_problem(self.field))
+        _require("EdgeRule", "field", path_problem(self.field))
         _keep_plain(self, "field")
         owner = f'EdgeRule("{self.field}")'
         self._check_the_type(owner)
         self._check_the_entry(owner)
+        self._check_the_position(owner)
         _require(owner, "target", gate_problem(self.target))
         _require(owner, "on_missing", choice_problem(self.on_missing, "fail", "defer"))
 
@@ -536,6 +607,19 @@ class EdgeRule:
             for name, read in pairs
         )
         object.__setattr__(self, "props_from", plain)
+
+    def _check_the_position(self, owner: str) -> None:
+        if self.position_as is None:
+            return
+
+        _require(owner, "position_as", property_problem(self.position_as))
+        _keep_plain(self, "position_as")
+
+        if self.position_as in dict(self.props_from):
+            raise ValueError(
+                f"{owner}: position_as and props_from both give the property {self.position_as}; choose another "
+                "name for one of them"
+            )
 
 
 @dataclass(frozen=True)
@@ -615,19 +699,45 @@ class FieldIdentity:
         id: refuge-quillbrook        identity = FieldIdentity("id")
 
     The node keeps its key when the file or the folder moves. An edit of the
-    field gives another node: the old one is deleted and a new one created."""
+    field gives another node: the old one is deleted and a new one created. A
+    reference to the record holds its key or its path.
+
+    ``within_parent=True`` is for a field that is unique inside one record
+    alone, such as a number. The key starts with that of the record around it,
+    as in `refuge-quillbrook/2` for::
+
+        refuges/quillbrook-preserve/      id: refuge-quillbrook
+          tracks/otter-loop.yaml          number: 2
+                                          identity = FieldIdentity("number", within_parent=True)
+
+    The record around is the nearest folder above that is a record, of any
+    kind, whatever `parent_edges` names. A record in no such folder is an
+    error, and one that moves into another record becomes another node.
+
+    All kinds inside one record share one range of keys, so a second numbered
+    kind writes its field as `sign-1`. A key is a place here: when the numbers
+    move, another record takes over the key and its node."""
 
     field: str
+    _: KW_ONLY
+    within_parent: bool = False
 
     def __post_init__(self) -> None:
-        _require("FieldIdentity", "field", field_problem(self.field))
+        _require("FieldIdentity", "field", key_field_problem(self.field))
         _keep_plain(self, "field")
+
+        if not isinstance(self.within_parent, bool):
+            raise ValueError(
+                f'FieldIdentity("{self.field}"): within_parent must be True or False, got '
+                f"{shown(self.within_parent)}"
+            )
 
 
 @dataclass(frozen=True)
 class PathIdentity:
     """The key of a node is the path of its file or folder, such as
-    `refuges/quillbrook.yaml`. A record that moves becomes another node."""
+    `refuges/quillbrook.yaml`. A record that moves becomes another node. A
+    reference to the record holds its path."""
 
 
 # --- the classes that a repository extends ------------------------------------
@@ -693,10 +803,18 @@ class NodeManifest:
             parent_edges = [ParentEdge("HAS_TRACK", parent=Label("Refuge"), start="parent")]
 
     A field that holds a value, or a list of values of one type, becomes a
-    property of the node. One that holds a mapping, or a list of mappings,
-    needs `flatten`, an `EdgeRule` with `key_from`, or a `project` method. A
-    record that several manifests take is one node, with the labels of all of
-    them.
+    property of the node. One that holds a mapping needs `flatten`, an
+    `EdgeRule` with `key_from` or for a field in the mapping, a `project`
+    method, or its name in `ignore_fields`. One that holds a list of mappings
+    needs an `EdgeRule` with `key_from`, `project` or `ignore_fields`.
+
+    A field without a rule that holds the path of a data file of another
+    record, as in ``guide: people/fern.yaml``, also gives a relationship named
+    after the field, here `GUIDE`. A list of paths, a path in a mapping and the
+    path of a folder are plain text without an `EdgeRule`.
+
+    A record that several manifests take is one node, with the labels of all
+    of them.
 
     `label`, `labels`
         The label of the nodes, or several: ``labels = ("Place", "Refuge")``.
@@ -705,15 +823,22 @@ class NodeManifest:
     `identity`
         Where the key of a node comes from: ``FieldIdentity("id")`` or
         ``PathIdentity()``. ``None``, the default, is for a manifest that adds
-        a label to records which another manifest gives a key. When no manifest
-        gives one, the key of a data file is its path, and a folder is an
-        error.
+        a label to records which another manifest gives a key.
 
     `layout`
-        The form of a record: ``File()``, the default, ``Folder(...)``, or
-        ``any_of(File(), Folder(...))`` for a kind that has both. A manifest
-        that adds a label to the records of another one has the layout of
-        that one: ``layout = Refuges.layout``.
+        The form of a record: ``File()``, the default with an `identity`,
+        ``Folder(...)``, or ``any_of(File(), Folder(...))`` for a kind that
+        has both.
+
+    A manifest with neither is asked about every record that another manifest
+    takes, a file as well as a folder, and adds its label where `matches`
+    returns ``True``::
+
+        class Seasonal(NodeManifest):
+            label = "Seasonal"
+
+            def matches(self, ctx):
+                return "season" in ctx.data()
 
     `edges`
         A list of `EdgeRule`, for relationships that a field gives.
@@ -731,13 +856,15 @@ class NodeManifest:
         Fields that hold a mapping whose values become properties:
         ``flatten = ("address",)`` gives `address_street` and `address_village`.
         ``flatten = {"address": "home_"}`` sets another prefix and gives
-        `home_street`, and ``{"address": ""}`` gives `street`.
+        `home_street`, and ``{"address": ""}`` gives `street`. A mapping inside
+        the mapping is taken too, as in `address_gate_code`.
 
     `ignore_fields`
         Fields that are left out of the graph on purpose. In
         ``("notes", "address.floor", "sources[].url")`` the second is a field
         of the mapping `address`, and the third is the field `url` of each
-        entry of the list `sources`.
+        entry of the list `sources`. A field that a rule reads still gives its
+        relationship, and only the property goes.
 
     A base class that is no kind of node says so, and sets no label::
 
@@ -752,7 +879,7 @@ class NodeManifest:
     label: ClassVar[str | None] = None
     labels: ClassVar[Sequence[str] | None] = None
     identity: ClassVar[FieldIdentity | PathIdentity | None] = None
-    layout: ClassVar[File | Folder | AnyOf] = File()
+    layout: ClassVar[File | Folder | AnyOf | None] = None
     edges: ClassVar[Sequence[EdgeRule]] = ()
     parent_edges: ClassVar[Sequence[ParentEdge]] = ()
     parent_required: ClassVar[bool | Callable[..., bool]] = False
@@ -774,9 +901,9 @@ class NodeManifest:
         `ctx.path` is the path of the file or the folder from the root of the
         repository, and `ctx.data()` returns its fields.
 
-        A manifest whose layout takes a data file has to define it. For a
-        ``Folder(...)`` the marker decides, and a manifest can define it to
-        turn some of the folders down."""
+        A manifest with a ``Folder(...)`` alone takes every folder with the
+        marker, and can define it to turn some of them down. Any other has to
+        define it."""
         return True
 
     def project(self, ctx: SourceContext, node: Node) -> None:

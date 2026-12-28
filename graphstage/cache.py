@@ -292,14 +292,14 @@ def _props(props: dict[str, object]) -> FrozenProps:
 
 def _statement(
     type_: str,
-    key: str,
+    other: str,
     incoming: bool,
     on_missing: str,
     gate: str | None,
     props: dict[str, object],
     *more: object,
 ) -> Statement:
-    return Statement(type_, key, incoming, on_missing, gate and _gate(gate), _props(props), *more)
+    return Statement(type_, other, incoming, on_missing, gate and _gate(gate), _props(props), *more)
 
 
 @lru_cache(maxsize=1024)

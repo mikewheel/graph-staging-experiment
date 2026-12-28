@@ -44,7 +44,7 @@ class Agencies(NodeManifest):
 | Node | One for each record |
 | Key | Identifies a node in the whole graph, across all labels. It is text of at most 4,000 bytes in the Unicode form NFC, without control characters and without white space at an end. A whole number gives its digits, so `7` and `"7"` are one key |
 | Labels | Those that the manifests of the record declare, and those that `node.label` adds |
-| Properties | One for each field of the record, unless a manifest says otherwise. A field that holds the key of another node is a property too |
+| Properties | One for each field of the record, unless a manifest says otherwise. A field that refers to another record is a property too |
 | Relationship | Has a start, a type, an end and properties. Two nodes have at most one of a type in each direction |
 
 ### Names
@@ -172,18 +172,17 @@ A commit with data files or manifests has exactly one class that extends `GraphR
 | Attribute | Meaning | Default |
 |---|---|---|
 | `label` or `labels` | One label, or a tuple of them. Required, one of the two | |
-| `identity` | Where the key comes from | `None` |
-| `layout` | The form of a record: `File()`, `Folder(...)`, or `any_of(File(), Folder(...))` | `File()` |
-| `matches(self, ctx)` | Whether a record is of this kind: exactly `True` or `False`. Required when the layout takes a data file. For a folder the marker decides, and `matches` can turn some down | `True` |
+| `identity` | [Where the key comes from](#identity) | `None`, for a manifest that [adds a label](#a-manifest-that-adds-a-label) |
+| `layout` | [The form of a record](#layouts): `File()`, `Folder(...)`, or `any_of(File(), Folder(...))` | `File()` with an `identity`, else `None` |
+| `matches(self, ctx)` | Whether a record is of this kind: exactly `True` or `False`. Required, unless the layout is a `Folder(...)`: then the marker decides, and `matches` can turn some down | `True` |
 | `edges` | A list of `EdgeRule` | `()` |
 | `parent_edges` | A list of `ParentEdge` | `()` |
 | `parent_required` | `True`, or a method `(self, ctx)`, makes a record that lies in no other record an error | `False` |
-| `flatten` | Fields that hold a mapping whose values become properties. `("address",)` gives `address_street`, `{"address": "addr_"}` gives `addr_street`, and `{"address": ""}` gives `street`. It goes one level deep | `()` |
+| `flatten` | Fields that hold a [mapping whose values become properties](#values-in-a-mapping) | `()` |
 | `ignore_fields` | Fields to leave out: `"notes"`, `"address.floor"`, or `"sources[].url"` for the field of each entry | `()` |
 | `project(self, ctx, node)` | What the record gives its node | Each field becomes a property |
 
 - A record that several manifests take is one node with the labels of all of them. The rules of each apply. When more than one of them has an `identity`, the plan has a `SEVERAL_KINDS` warning, unless one extends the other.
-- A manifest that adds a label to the records of another one takes their layout: `layout = Refuges.layout`. With `File()`, the default, it is asked about data files and no folder.
 - A base class that is no kind of its own is declared with `class Record(NodeManifest, abstract=True)` and has no label.
 - A misspelled attribute, such as `edge`, is an error, and so is an argument of a rule among the attributes, such as `on_missing`.
 
@@ -212,13 +211,80 @@ refuges/quillbrook-preserve/
 |---|---|---|---|
 | `FieldIdentity("id")` | The value of the field | Stays the same node | Becomes another node |
 | `PathIdentity()` | The path of the file or the folder | Becomes another node | A property changes |
-| `None` | That of another manifest that takes the record. When there is none, the key of a data file is its path, and a folder is a `NO_IDENTITY` error | | |
+| `FieldIdentity("number", within_parent=True)` | The key of the record around it, a slash and the value of the field, such as `refuge-quillbrook/2` | Stays the same node in the folder of its parent, and becomes another one elsewhere | Becomes another node |
 
-Manifests that take one record have to agree on its key.
+- `within_parent` is for a field that is unique inside one record alone, such as the number of a track. A record that lies in no other one is a `NEEDS_PARENT` error then. When the parent gets another key, so do the records in its folder. When its folder is renamed, they stay the same nodes, unless its key is its path.
+- All records in the folder of one record share one range of such keys. Two kinds that both count from 1 need numbers of different forms, such as `track-1` and `sign-1`.
+- For a record that becomes another node, the plan deletes the old one and creates the new one, with a `REIDENTIFICATION` warning when it [recognises the record](#changed-keys). When another record takes the old key over, as when all numbers move up, the node stays: it gets the fields of that record, and keeps what other programs linked to it.
+- Manifests that take one record have to agree on its key.
+
+### A manifest that adds a label
+
+```python
+class Seasonal(NodeManifest):
+    label = "Seasonal"
+
+    def matches(self, ctx):
+        return "season" in ctx.data()
+```
+
+Every refuge and every track with a field `season` gets the label `Seasonal` beside its own.
+
+| `identity` | `layout` | The manifest |
+|---|---|---|
+| Given | Given, or `File()` | Is a kind of node |
+| `None` | `None` | Is asked about each record that a kind of node takes, a file as well as a folder, and reads the same files. Its label, its rules and its `project` add to the node. It makes no node, and needs a `matches` |
+| `None` | Given | Is asked about the records with this layout. One that no other manifest gives a key is a `NO_IDENTITY` error |
+
+### Values in a mapping
+
+```yaml
+# refuges/quillbrook.yaml
+id: refuge-quillbrook
+contact:
+  phone: "5550134"
+  office:
+    street: 4 Pennywhistle Lane
+    floor: 2
+```
+
+| Declaration | Properties |
+|---|---|
+| `flatten = ("contact",)` | `contact_phone`, `contact_office_street`, `contact_office_floor` |
+| `flatten = {"contact": "c_"}` | `c_phone`, `c_office_street`, `c_office_floor` |
+| `flatten = {"contact": ""}` | `phone`, `office_street`, `office_floor` |
+| `flatten = ("contact",)` with `ignore_fields = ("contact.office",)` | `contact_phone` |
+
+- A list of values in the mapping gives a property with the list. A list of mappings needs an [`EdgeRule`](#edgerule) with `key_from`, a `project`, or `ignore_fields`.
+- Two different values for one property are a `PROPERTY_CONFLICT`.
+- An empty mapping gives nothing when `flatten` names it or the field of an `EdgeRule` lies in it, as `contact.agency` lies in `contact`. Any other is an error.
+- A mapping of which `ignore_fields` names every value gives nothing.
+
+### References
+
+A reference is the key of another record or its path. An `EdgeRule` and `node.refer` take both:
+
+| Written | Leads to |
+|---|---|
+| `region: region-harbor` | The record with this key, wherever it lies |
+| `region: regions/harbor.yaml` | The record that lies there, whatever its key is |
+| `near: refuges/fernhollow` or `near: refuges/fernhollow/refuge.yaml` | The record that is this folder. The path of a `Part` names it too, and that of any other file in the folder does not |
+
+| When the other record | A key | A path |
+|---|---|---|
+| Moves | Still leads to it | Leads nowhere until it is corrected. The error names the new path |
+| Gets another key | Leads nowhere until it is corrected. The error names the new key | Still leads to it |
+| Leaves its path to another record | Still leads to it | Leads to the new one |
+
+- A path starts at the root of the repository and has no `./` or `../`.
+- The property of the field holds the text as it is written.
+- The key of a record with `PathIdentity()` is its path.
+- A text that is the key of one record and the path of another one is an `AMBIGUOUS_REF` error.
+- When the reference led to a record in the commit that the plan starts from, the error says what became of it: its new path, its new key, or that it is gone. For one that is gone, and for any other reference, it names a path or a key that is close.
 
 ### EdgeRule
 
-**The field holds a key, or a list of keys.**
+**The field holds a reference, or a list of references.**
 
 ```yaml
 # refuges/quillbrook.yaml
@@ -240,7 +306,7 @@ EdgeRule("near", "NEAR", target=Label("Refuge"))
 (refuge-quillbrook)-[NEAR]->(refuge-alderwick)
 ```
 
-**The field holds entries.** `key_from` names the field of an entry that holds the key, and `props_from` the fields that become properties of the relationship.
+**The field holds entries.** `key_from` names the field of an entry that holds the reference, and `props_from` the fields that become properties of the relationship.
 
 ```yaml
 managers:
@@ -280,18 +346,60 @@ EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))
 (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
 ```
 
-A record without the field gives no relationship, and a field with one entry counts as a list of one. An empty list is an error, and so are two entries that give the same relationship. A rule takes the name of one field: a path such as `address.region` and a mark such as `managers[]` are refused. A field that `key_from` reads is no property of the node, unless `flatten` names the field that holds it.
+**The field lies in a mapping.** A dot separates the names that lead to it.
+
+```yaml
+contact:
+  office:
+    agency: agency-fernhollow
+```
+
+```python
+EdgeRule("contact.office.agency", "CONTACT")
+```
+
+```
+(refuge-quillbrook)-[CONTACT]->(agency-fernhollow)
+```
+
+The rule gives the relationship alone, and reads no other value of the mapping. `flatten = ("contact",)` makes a property of each value in it, this one included, and `ignore_fields` leaves values out. A value there that nothing reads is an `UNREAD_FIELD` error.
+
+**The order of a list counts.** `position_as` names a property for the place in the list, from 1.
+
+```yaml
+near:
+  - refuge-fernhollow
+  - refuge-alderwick
+```
+
+```python
+EdgeRule("near", "NEAR", position_as="position")
+```
+
+```
+(refuge-quillbrook)-[NEAR {position: 1}]->(refuge-fernhollow)
+(refuge-quillbrook)-[NEAR {position: 2}]->(refuge-alderwick)
+```
+
+For every form:
+
+- A record without the field gives no relationship, and a field with one entry counts as a list of one.
+- An empty list is an error, and so are two entries that give the same relationship.
+- A field that `key_from` reads is no property of the node, unless `flatten` names that field.
+- `ignore_fields` with the field of a rule leaves out the property and keeps the relationship. A [field without a rule](#a-field-without-a-rule) in `ignore_fields` gives neither.
+- A dot in the first argument leads into a mapping, unless the record has a field with the whole name. `key_from`, `type_from` and `props_from` name fields of an entry and take no dot.
 
 | Argument | Meaning |
 |---|---|
-| `target` | Which nodes the key can lead to: a manifest class, `Label("Refuge")`, the module of a manifest such as `"regions"` or `"reserves/refuges"`, or `any_of(...)` of these. By default any node |
-| `on_missing` | When no such node has the key: `"fail"`, the default, is an error, and `"defer"` makes the reference [pending](#pending-references) |
+| `target` | Which nodes the reference can lead to: a manifest class, `Label("Refuge")`, the module of a manifest such as `"regions"` or `"reserves/refuges"`, or `any_of(...)` of these. By default any node |
+| `on_missing` | When it leads to no such node: `"fail"`, the default, is an error, and `"defer"` makes the reference [pending](#pending-references) |
 | `props_from` | A tuple of fields, or a mapping from property to field: `{"distance": "miles"}` |
+| `position_as` | The property that holds the place in the list |
 | `incoming` | `True` lets the relationship start at the other node |
 
-### Path references
+### A field without a rule
 
-A text field that holds the path of a file of another record gives a relationship without a rule. Its type is the name of the field in upper case, with underscores between the words.
+A text field that holds the path of a data file of another record gives a relationship without a rule. Its type is the name of the field in upper case, with underscores between the words.
 
 ```yaml
 # refuges/quillbrook.yaml
@@ -303,22 +411,25 @@ managedBy: agencies/tamberly.yaml
 (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands)
 ```
 
-This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. The name of the field consists of letters from A to Z, digits and signs between them.
+This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. A key, the path of a folder and a list of paths are plain text there. `node.refer("GUIDED_BY", ctx.data()["guide"], at="guide")` in the `project` of a manifest takes the place of the relationship `GUIDE` that the field `guide` gives.
 
-A path that leads to no record is plain text and gives no error, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Two kinds look like a mistake and give a `BROKEN_PATH` warning:
+The name of the field is ASCII text, and the first letter or digit in it is a letter. Under any other name, such as `2nd_agency` or `größe`, the path of a record is a `BAD_VALUE` error, until an `EdgeRule` names the type or `ignore_fields` leaves the field out.
+
+A path that leads to no record is plain text too, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Three kinds look like a mistake and give a `BROKEN_PATH` warning:
 
 | Path | Warning |
 |---|---|
-| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record agency-tamberly-lands is gone` |
+| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record that had it, agency-tamberly-lands, is gone` |
+| It leads to the file of another record from the folder of this one, or starts with `/` or `./` | `no record has the path ../../agencies/tamberly.yaml, so this field gives no relationship; write agencies/tamberly.yaml, the whole path from the root of the repository` |
 | No file has it, and it is that of another record with one slip in the name of the file or of a folder: a letter added, left out, changed or swapped | `no record has the path agencies/tamberley.yaml, so this field gives no relationship; agencies/tamberly.yaml is close` |
 
-The first stands in the plan that moves or deletes the record, and in none that starts after it. To make every wrong path an error, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
+The first stands in the plan that moves or deletes the record, and in none that starts after it. With an `EdgeRule` for the field, every wrong path is an error, or under `on_missing="defer"` a [pending reference](#pending-references).
 
 A compile looks for a close path at the first 20 different names that the commit lacks, in the order of the records. All paths into one missing folder count as one name. A commit with more of them can hold a slip without this warning.
 
 ### Nesting
 
-The parent of a record is the record of the nearest folder above it. Folders between the two that are no record are passed over. For the refuge and the track of [Layouts](#layouts):
+The parent of a record is the record of the nearest folder above it, of any kind. Folders between the two that are no record are passed over. For the refuge and the track of [Layouts](#layouts):
 
 | Rule | Result |
 |---|---|
@@ -329,7 +440,7 @@ The parent of a record is the record of the nearest folder above it. Folders bet
 | `nesting = "fail"` in `GraphRules` | A `NO_RULE_FOR_PARENT` error |
 
 - `start` has to be given. `parent` takes the forms of `target`. The first `ParentEdge` of a manifest that fits the parent applies.
-- `GraphRules.nesting` applies when no `ParentEdge` fits and no `node.refer` names the key of the parent.
+- `GraphRules.nesting` applies when no `ParentEdge` fits and no `node.refer` leads to the parent.
 - `props` holds properties of the relationship: a mapping, or a function `(ctx, parent)` that returns one.
 
 ### project and Node
@@ -344,17 +455,17 @@ def project(self, ctx, node):
         node.label("Seasonal")
 ```
 
-`super().project(ctx, node)` gives a property for each field. Without it, the method gives them all itself. `edges` and `parent_edges` apply in either case.
+`super().project(ctx, node)` gives a property for each field. Without it, the method gives them all itself. In a manifest without an `identity` the method adds to what the kind of node gives, and needs no `super()`. `edges` and `parent_edges` apply in every case.
 
 | Method | Gives |
 |---|---|
 | `node.set(name, value)` | A property |
 | `node.label(name)` | A label |
-| `node.refer(type, key, target=, props=, on_missing=, incoming=)` | A relationship, with the arguments of `EdgeRule` |
+| `node.refer(type, key, target=, props=, on_missing=, incoming=)` | A relationship with the record of a [reference](#references), a key or a path. The other arguments are those of `EdgeRule` |
 | `node.problem(message, code="REFUSED")` | An error of the record, under a code of your own in upper case |
 
-- Each takes `at="managers[0].agency"`, the place in the record that error messages name.
-- A property that gets two values from two places is a `PROPERTY_CONFLICT`. A second `node.set` for one place replaces the first.
+- Each takes `at="managers[0].agency"`, the place in the record that error messages name. A `node.set` without it speaks of the field with the property's name.
+- A second `node.set` of one manifest for a name and a place replaces the first, so a method can change what `super().project(ctx, node)` gave. Two different values for one property from two places, from two manifests, or from one line, as in a loop, are a `PROPERTY_CONFLICT`.
 - Every field has to be read by some rule, or stand in `ignore_fields`. Any other is an `UNREAD_FIELD` error, so a misspelled field is found. A field is read by the default `project`, by an `EdgeRule`, by `record["name"]`, `record.get("name")` or `"name" in record`, and by a loop over the mapping.
 
 `ctx` is what a rule knows about its record:
@@ -363,7 +474,7 @@ def project(self, ctx, node):
 |---|---|
 | `ctx.path` | The path of the data file or the folder |
 | `ctx.data()` | The fields as a read-only dict. A missing field that is read with `record["name"]` is a `MISSING_FIELD` error |
-| `ctx.raw(name)` | The bytes of the data file or the marker, or of the part with this name |
+| `ctx.raw(name)` | The bytes of the data file or the marker, or of the part with this name. `None` for a part that the folder lacks |
 | `ctx.parent` | The parent with its `key`, `labels` and `path`, or `None` |
 | `ctx.exists(path)`, `ctx.children(path)` | Whether the commit has something at a path, and the names in a folder. A path starts at the root of the repository and holds no `.` or `..` |
 
@@ -434,12 +545,13 @@ graphstage walks the folders from the root down:
 1. Files that `ignore_paths` covers are left out.
 2. A folder that holds a marker is shown to the manifests of that marker. When one takes it, the folder is a record and the data files directly in it belong to it. When all turn it down, the marker is unclaimed.
 3. Every other data file is shown to the manifests whose layout takes a file.
+4. A record that one of these takes is shown to the manifests without an `identity` and a `layout`.
 
 ### Resolving references
 
-A reference resolves when a record has the key and carries the labels that `target` asks for. The order of files has no influence, and records can refer to each other.
+A reference resolves when it is the key or the path of a record that carries the labels which `target` asks for. The order of files has no influence, and records can refer to each other.
 
-Several rules can give the same relationship, also from the records at both ends. Their properties are joined, and two values for one property are an `EDGE_CONFLICT`. Two entries of one field that give the same relationship are one as well.
+Several rules can give the same relationship, also from the records at both ends. Their properties are joined, and two different values for one property are an `EDGE_CONFLICT`. Two entries of one field that an `EdgeRule` reads and that lead to one record with one type are such a conflict as well, also when one holds the key and the other the path. Two calls of `node.refer` are joined.
 
 ### Pending references
 
@@ -455,16 +567,18 @@ EdgeRule("track", "HAS_TRACK", on_missing="defer")
 
 ```
 Pending references (each waits for a record):
-  ? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)  [no source has the key track-heron-walk]
+  ? (refuge-quillbrook)-[HAS_TRACK]->(track-heron-walk)  [no record has the key or the path track-heron-walk]
 ```
 
-Every plan lists the references that wait in its target commit. The commit that brings the node creates the relationship, also when the file with the reference did not change.
+Every plan lists the references that wait in its target commit. The commit that brings the record creates the relationship, also when the file with the reference did not change.
+
+A reference by path waits in the same way, also after its record has moved elsewhere. A `BROKEN_PATH` warning in the plan of the move names the new path.
 
 ### Unclaimed files
 
 A data file that no manifest takes and no pattern of `ignore_paths` covers is not loaded. It gives an `UNCLAIMED_FILE` warning, one for each folder, with a hint such as a marker whose name is close to that of the file. The warning also names submodules, and links to a folder or out of the repository, because data files can lie there. The pattern `"vendor/**"` covers such a `vendor`.
 
-Under `Unused`, a plan lists the rules, the fields of `props_from`, the patterns and the files of a layout that applied to nothing. A `Part` with `optional=True` is left out. When the commit has errors, the list holds only what cannot follow from them.
+Under `Unused`, a plan lists the manifests, the rules, the names in `props_from`, `flatten` and `ignore_fields`, the patterns and the files of a layout that applied to nothing. A `Part` with `optional=True` is left out. When the commit has errors, the list holds only what cannot follow from them.
 
 ### The cache
 
@@ -492,24 +606,25 @@ The folder can be deleted at any time. It holds values of the data files, as the
 
 ### One mistake, one entry
 
-A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each, is one entry with a count and the first 1,000 places.
+A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each or a folder that their paths lack, is one entry with a count and the first 1,000 places. The message quotes the first record, and `gse show` gives that of another one.
 
-- A reference to a record with an error is no second error.
+- A reference to a record with an error is no second error. Neither is one to a key that stands in the file of a record without a key, other than in a field that an `EdgeRule` reads.
 - The data files below a folder without a key wait, and the entry of the folder counts them.
 - When a manifest does not load, the errors of the manifests are reported alone.
 - A file with a `PARSE_ERROR` shows its other mistakes once it can be read.
 
 ## 5. The step between two commits
 
-A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
+A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first. It then also lacks these warnings: `MIXED_TYPES`, `REIDENTIFICATION`, `PARENT_CHANGED`, and `BROKEN_PATH` for a path that led to a record before. They come once the errors are corrected.
 
 | Change in the commit | Plan |
 |---|---|
 | A new record | Creates the node, its relationships, and those that waited for it |
 | An edited field | Sets the property. An edited reference deletes one relationship and creates another |
 | A removed field | Removes the property and the relationship it gave |
-| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [path reference](#path-references) that names the old path gives no relationship, with a `BROKEN_PATH` warning |
-| An edited `id` | Deletes the node and creates another, with a `REIDENTIFICATION` warning. When the file moves as well, the warning needs the labels and all other properties and references to be the same, and no second record like it |
+| A moved file or folder, with `FieldIdentity` | Nothing, unless a rule depends on the path or the parent changes. A [reference](#references) that holds the old path is an error, or waits under `on_missing="defer"`. The relationship of a [field without a rule](#a-field-without-a-rule) that holds it is deleted, with a `BROKEN_PATH` warning |
+| A moved file or folder, with `PathIdentity` | Deletes the node and creates another, with a `REIDENTIFICATION` warning when it [recognises the record](#changed-keys) |
+| An edited `id` | The same |
 | A deleted record | Deletes the node and its relationships |
 | An edited manifest | Whatever the new rules change in the graph |
 | Another parent | Changes the relationship, with a `PARENT_CHANGED` warning when a rule for nesting gave it |
@@ -522,14 +637,26 @@ A commit deletes a record, and another record still names it:
 |---|---|
 | A rule with `on_missing="fail"`, the default | A `DANGLING_REF` error. Change the reference in the same commit |
 | A rule with `on_missing="defer"` | The node is deleted, and the reference is [pending](#pending-references) |
-| No rule, and it holds the path of the record's data file | The node is deleted, with a [`BROKEN_PATH` warning](#path-references) in this one plan that says that the record is gone |
+| No rule, and it holds the path of the record's data file | The node is deleted, with a [`BROKEN_PATH` warning](#a-field-without-a-rule) in this one plan that says that the record is gone |
 
-- A record that no manifest takes any more counts as deleted.
-- A reference to the old `id` of a record is one to a deleted record. A path still leads to the record that lies there.
+A record that no manifest takes any more counts as deleted.
 
 ### Changed keys
 
-A record is followed from one commit to the other by its key, its path and its files. When its key changes, the plan replaces the node. When the key changes because of the manifests, and the files of the record did not change, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also for a record that moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. A record that moves and had its path as its key is replaced in any case.
+A record with the same key is the same node, wherever its files lie. One with another key is recognised by the first of these that holds:
+
+1. Its files are the same and at the same paths, apart from a `Part` that came or went.
+2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common. A `Part` can have come or gone here too, when no second record has the same main file.
+3. A record elsewhere has the same labels, properties and references, at least one property or reference among them. The key does not count, and neither does a property that holds the name of the file, such as the number of a record in a list. No second record is like it, no record has the old key now, and none had the new one before, unless that key is a path or one `within_parent`.
+4. It has the same path, or it is at the same place in a folder that has another name now, as another record that moved with the folder shows. With a property or a reference in common the ending does not count, as when `otter.yaml` becomes `otter/track.yaml` or `otter.json`. When the key of one of the two belongs to a record elsewhere in the other commit, that one is the same record instead, unless the two at this path have more properties and references in common. With `within_parent`, as many are enough while the parent keeps its key.
+
+The plan then gives the record another node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
+
+When the manifests alone give a record another key, the plan is refused with `REIDENTIFICATION_UNSUPPORTED`, also when the file moved, because a new node would lose what other programs added to the old one. Keep the key, or clear the graph and load it again. These records are replaced in any case:
+
+- One with an edited file. A `Part` that came or went is no edit.
+- One that moved, when its path was its key or it is of another kind now.
+- One with a key `within_parent`, when its parent is another record or has another key.
 
 ### Mixed types
 
@@ -554,8 +681,8 @@ The ops run by phase, and by key within a phase. A plan has at most one op for a
 ```json
 {
   "graphstage_plan": 2,
-  "from": {"commit": "ed28567c...", "compile_version": 1, "rules": "230246d8...", "tree": "8be4ac2e..."},
-  "to": {"commit": "991866a7...", "compile_version": 1, "rules": "230246d8...", "tree": "405fc809..."},
+  "from": {"commit": "ed28567c...", "compile_version": 2, "rules": "230246d8...", "tree": "8be4ac2e..."},
+  "to": {"commit": "991866a7...", "compile_version": 2, "rules": "230246d8...", "tree": "405fc809..."},
   "foreign_relationships": "fail",
   "ledger": null,
   "errors": [],
@@ -697,7 +824,7 @@ A load that stops between two of its transactions leaves the graph between two c
 | The graph is at another commit, or another load has not ended | `StalePlanError` | Nothing was written |
 | Another call has taken over this load | `StalePlanError` | The other call finishes it |
 | The graph was loaded under other rules | `RulesDiffer` | Nothing was written |
-| The ledger is missing, damaged or of an earlier release | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
+| The ledger is missing, damaged or of a release before 0.3.0 | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
 
 For a load in several transactions, the message says how many were stored.
 
@@ -773,7 +900,7 @@ Such a plan knows the nodes of the graph and not the records behind them. It rep
 
 `gse clear` removes the ledger and the staged nodes with all their relationships, and says how many relationships of other programs went with them. Other nodes and the two constraints stay. A run that is cut short is finished by another run.
 
-A graph that an earlier release loaded is cleared and loaded again.
+A graph that a release before 0.3.0 loaded is cleared and loaded again.
 
 ## 9. The command line
 
@@ -850,7 +977,7 @@ agency-tamberly-lands, 5d0c1f2 -> 91b3e07
 | `+`, `-`, `~` | A label, a property or a relationship that came, went or has another value. After `from` comes the place in a file, the rule, or both, for `-` in the first commit |
 | `waiting for a node` | References that began (`+`) or ceased (`-`) to wait for their node |
 | `warnings` | The warnings of the plan between the two commits about the record |
-| `nothing changed in the graph` | The node and its relationships are the same, as after an edit of a comment or of a field in `ignore_fields`, or after a move |
+| `nothing changed in the graph` | The node and its relationships are the same, as after an edit of a comment or of a field in `ignore_fields` that no rule reads, or after a move |
 | `errors` | The errors of the record in either commit, and those that the plan between the two has for it |
 
 - The changes are those of `gse plan <from> <to>`. A plan with errors has none, and the command then compares what the two commits give without the records in error. A record that an error keeps out of the graph is `not compared`.
@@ -886,21 +1013,23 @@ with connect(settings) as driver:
 | `graphstage.load` | `load`, `check_graph`, `plan_from_graph`, `compare_with_a_new_process` |
 
 - A compiler keeps what it has read, so later calls evaluate only the records that differ.
+- `load` calls the function in `planned` with each plan before it applies the plan. An exception from it ends the load, so a limit of your own goes there, such as one on `len(plan.deleted)`.
 - The mistakes of a commit are data: `Compiled.errors` and `Plan.errors`. A refused call raises a `GraphStageError`.
 - `graphstage.db` and `graphstage.load` need the Neo4j driver of `pip install "graphstage[apply]"`.
 
 ## 11. Error and warning codes
 
-An error leaves the plan without ops, and a warning does not. `gse show <path>` prints the errors and the warnings of one record.
+An error leaves the plan without ops, and a warning does not. `gse show <path>` prints those of one record. Some warnings compare two commits: `MIXED_TYPES`, `REIDENTIFICATION`, `PARENT_CHANGED`, and `BROKEN_PATH` for a path that led to a record before. `gse show <path> <from>..<to>` prints them.
 
 | Code | Kind | Cause | Fix |
 |---|---|---|---|
-| `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a key, a list of them is empty, or an entry lacks the field of `key_from` or `type_from` | Correct the value or the entry |
+| `AMBIGUOUS_REF` | Error | A reference is the key of one record and the path of another | Write what the message names: a text that leads to one of the two alone |
+| `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a reference, a list of them is empty, an entry lacks the field of `key_from` or `type_from`, or a rule with a dot in its field finds something else than a mapping on the way | Correct the value or the entry |
 | `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
-| `BROKEN_PATH` | Warning | A field holds a path that led to a record before, or that is one slip away from that of a record | Write the path that the message names, or take the field out when the record is gone |
-| `DANGLING_REF` | Error | No node has the key, or the one that has it lacks the labels of `target` | Correct the key, add the record, or use `on_missing="defer"` |
+| `BROKEN_PATH` | Warning | A field without a rule holds a path that led to a record before, one that starts at its own folder or with `/` or `./`, or one that is one slip away from that of a record. Or a reference that waits holds the path of a record that moved | Write the path that the message names, or take the field out when the record is gone |
+| `DANGLING_REF` | Error | No record has the key or the path, or the one that has it lacks the labels of `target` | Write what the message names, add the record, or use `on_missing="defer"` |
 | `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |
-| `EDGE_CONFLICT` | Error | One relationship gets two values for a property, or two entries of one field give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
+| `EDGE_CONFLICT` | Error | One relationship gets two different values for a property, or two entries of a field that an `EdgeRule` reads give it | Give one value, or write one entry. Two relationships between the same nodes need two types, or a record each |
 | `IDENTITY_CONFLICT` | Error | The manifests that take a record give it different keys | Leave `identity` out of the one that only adds a label |
 | `MANIFEST_LOAD_ERROR` | Error | A module does not run, a declaration is wrong, or there is no `GraphRules` or more than one | Correct the module |
 | `MARKER_CONFLICT` | Error | A folder holds the markers of two kinds | Move one to a folder of its own |
@@ -908,20 +1037,20 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 | `MISSING_IDENTITY_FIELD` | Error | The field of `FieldIdentity` is absent or empty | Add it |
 | `MISSING_PART` | Error | A folder lacks a `Part` | Add the file, or set `optional=True` |
 | `MIXED_TYPES` | Warning | A property has another type than on as many nodes of the kind, or relationships of the type, or more | Give it one type |
-| `NEEDS_PARENT` | Error | A record under `parent_required` lies in no other record | Move it |
-| `NO_IDENTITY` | Error | No manifest gives a folder a key | Set `identity` |
+| `NEEDS_PARENT` | Error | A record under `parent_required`, or with a key `within_parent`, lies in no other record | Move it |
+| `NO_IDENTITY` | Error | No manifest that takes a record gives it a key | Set `identity`. `PathIdentity()` makes the path the key |
 | `NO_RULE_FOR_PARENT` | Error | No `ParentEdge` fits the parent, under `nesting = "fail"` | Add a `ParentEdge`, or move the record |
 | `PARENT_CHANGED` | Warning | A record lies in the folder of another record than before, or of none | None, if this was meant |
 | `PARSE_ERROR` | Error | A file breaks a rule of [What a file must be](#what-a-file-must-be), or holds a refused spelling | Correct the lines that it names |
 | `PART_CONFLICT` | Error | Two files of a folder have one field | Keep it in one |
-| `PROPERTY_CONFLICT` | Error | A property gets two values from two places | Give each a name of its own |
-| `REIDENTIFICATION` | Warning | A record has another key, so its node is replaced | None, if this was meant |
-| `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and its files did not change | Keep the key, or `gse clear` and `gse load` |
+| `PROPERTY_CONFLICT` | Error | A property gets two different values from two places, from two manifests, or from one line of a manifest, as in a loop | Give each a name of its own, or give one list of all values |
+| `REIDENTIFICATION` | Warning | A record has another key, so it is another node | None, if this was meant |
+| `REIDENTIFICATION_UNSUPPORTED` | Error | The manifests give a record another key, and none of its files was edited | Keep the key, or `gse clear` and `gse load` |
 | `RESERVED_NAME` | Error | A property is named `_key` or `_staged` | Rename it |
 | `RULE_ERROR` | Error | A method of a manifest raises, or returns something else than it has to | Correct the line that the entry names |
 | `SEVERAL_KINDS` | Warning | Several manifests with an `identity` take one record, as when `refuges/quillbrook/tracks/heron-walk.yaml` is a refuge and a track | Narrow a `matches`, or set `identity = None` on the manifest that only adds a label |
 | `TWO_ANSWERS` | Error | The rules of a record give another result when they run again | Take the answer from `ctx` alone, without a clock, a random number or a variable that calls share |
-| `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, the `layout` or `matches`, or list it in `ignore_paths` |
+| `UNCLAIMED_FILE` | Warning | No manifest takes a data file, or files of a submodule or behind a link are not read | Correct its name, or the `identity`, `layout` or `matches` of a manifest, or list it in `ignore_paths` |
 | `UNLISTED_LABEL` | Error | `node.label` gives a label that no manifest declares and `node_labels` leaves out | Correct or list it |
 | `UNLISTED_TYPE` | Error | A type from the data is not in `relationship_types` | Correct or list it |
 | `UNREAD_FIELD` | Error | No rule reads a field | Read it, or list it in `ignore_fields` |

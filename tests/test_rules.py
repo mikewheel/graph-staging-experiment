@@ -9,6 +9,7 @@ makes of them. How the loader finds the classes is in
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -31,11 +32,13 @@ from graphstage.manifest import (
     NodeManifest,
     ParentEdge,
     Part,
+    PathIdentity,
     any_of,
     canon,
     property_problem,
 )
 from graphstage.rules import Rules
+from tests.support.commits import compiled
 from tests.support.repos import graph_repo
 
 pytestmark = pytest.mark.compiler
@@ -138,8 +141,34 @@ def test_a_mapping_gives_a_property_another_name_than_its_field():
             "field names the field 'managers[]'; write 'managers', also for a field that holds a list",
         ),
         (
-            lambda: EdgeRule("address.region", "IN_REGION"),
-            "field names the field 'address.region', and takes one name, where this is a path",
+            lambda: EdgeRule("address..region", "IN_REGION"),
+            "field names the field 'address..region', and takes the name of a field, or names with a dot between "
+            "them, such as 'contact.agency'",
+        ),
+        (
+            lambda: EdgeRule("managers[].agency", "MANAGED_BY"),
+            "field names the field 'managers[].agency', which lies in the entries of a list; write 'managers' and "
+            "key_from='agency'",
+        ),
+        (
+            lambda: EdgeRule("contact.agents[0]", "CONTACT", key_from="agency"),
+            "field names the field 'contact.agents[0]'; write 'contact.agents', also for a field that holds a list",
+        ),
+        (
+            lambda: EdgeRule("near", "NEAR", position_as="_key"),
+            "position_as names the property _key, which graphstage writes for itself",
+        ),
+        (
+            lambda: EdgeRule("near", "NEAR", position_as=1),
+            "position_as names the property 1, and a name is text that is not empty",
+        ),
+        (
+            lambda: EdgeRule("links", "NEAR", key_from="to", props_from=("place",), position_as="place"),
+            "position_as and props_from both give the property place; choose another name for one of them",
+        ),
+        (
+            lambda: FieldIdentity("number", within_parent="yes"),
+            "within_parent must be True or False, got 'yes'",
         ),
         (
             lambda: EdgeRule("links", type_from="type", key_from="to.id"),
@@ -153,7 +182,12 @@ def test_a_mapping_gives_a_property_another_name_than_its_field():
             lambda: EdgeRule("links", "NEAR", key_from="to", props_from={"miles": "way.miles"}),
             "props_from names the field 'way.miles', and takes one name",
         ),
-        (lambda: FieldIdentity("meta.id"), "field names the field 'meta.id', and takes one name"),
+        (
+            lambda: FieldIdentity("contact.id"),
+            "field names the field 'contact.id', and a key comes from a field at the top of the record, whose name "
+            "holds no dot and no bracket; give the record such a field, or write PathIdentity() to take its path",
+        ),
+        (lambda: FieldIdentity("ids[]"), "field names the field 'ids[]', and a key comes from a field at the top"),
         (lambda: EdgeRule("links", "NEAR", key_from=0), "key_from must be the name of a field"),
         (lambda: EdgeRule("links", "NEAR", key_from=""), "key_from must be the name of a field"),
         (
@@ -422,6 +456,7 @@ class Tracks(NodeManifest):
 AGENCIES = '''\
 class Agencies(NodeManifest):
     label = "Agency"
+    identity = PathIdentity()
 
     def matches(self, ctx):
         return ctx.path.startswith("agencies/")
@@ -439,7 +474,7 @@ def test_the_rules_hold_what_the_manifests_declare(tmp_path):
     agencies, refuges = rules.manifests
 
     assert (agencies.dataset, agencies.qualname) == ("reserves/agencies", "reserves/agencies.Agencies")
-    assert (agencies.file, agencies.folder, agencies.identity) == (True, None, None)
+    assert (agencies.file, agencies.folder, agencies.identity) == (True, None, PathIdentity())
     assert agencies.parent_required is False
     assert not agencies.projects
     assert refuges.labels == {"Refuge"}
@@ -608,9 +643,31 @@ class Tracks(NodeManifest):
         ('parent_required = "yes"', "parent_required must be True, False or a method (self, ctx)"),
         ("parent_required = lambda self: True", "parent_required is called with (ctx), and takes"),
         ('flatten = "address"', "flatten must be a tuple of names, got the text 'address'"),
-        ('flatten = ("address.at",)', "flatten names the field 'address.at', and takes one name"),
-        ('flatten = {"stops[]": ""}', "flatten names the field 'stops[]'; write 'stops'"),
+        (
+            'flatten = ("address.at",)',
+            "flatten names the field 'address.at'; write 'address', which takes each mapping in it too. For a mapping "
+            "in the entries of a list, write its values as fields of the entry, such as since_year, and name them in "
+            "props_from. `project` reads a field whose own name holds a dot or a bracket",
+        ),
+        (
+            'flatten = ("managers[].since",)',
+            "flatten names the field 'managers[].since'; write 'managers', which takes each mapping in it too. For a "
+            "mapping in the entries of a list, write its values as fields of the entry",
+        ),
+        (
+            'flatten = {"managers[]": ""}',
+            "flatten names the field 'managers[]'; write 'managers', which takes each mapping in it too. For a "
+            "mapping in the entries of a list, write its values as fields of the entry",
+        ),
+        ('flatten = (".address",)', "flatten names the field '.address', and takes one name"),
+        ('flatten = ("size [km]",)', "flatten names the field 'size [km]', and takes one name, where this is a path"),
         ('flatten = {"address": None}', "flatten must give each field a prefix that is text"),
+        (
+            'flatten = {"address": "at`"}',
+            "flatten gives the values in 'address' the prefix 'at`', and a name cannot hold a backtick, a backslash "
+            "or a character that does not print",
+        ),
+        ('flatten = ("the `gate`",)', "flatten gives the values in 'the `gate`' the prefix 'the `gate`_', and a name"),
         ('ignore_fields = "notes"', "ignore_fields must be a tuple of names, got the text 'notes'"),
         (
             "project = lambda self, node: None",
@@ -625,9 +682,57 @@ def test_an_attribute_that_cannot_work_is_refused(tmp_path, body, message):
 
 
 @pytest.mark.parametrize(
+    "record, path",
+    [
+        ({"p.m.": {"from": "13:00"}}, "p.m."),
+        ({"length [km]": {"up": 3, "down": 5}}, "length [km]"),
+        ({"length[1]": {"up": 3, "down": 5}}, "length[1]"),
+        ({"tags[]": [{"text": "closed"}]}, "tags[]"),
+        ({"the `gate`": {"phone": "5550134"}}, "the `gate`"),
+        ({"contact": {"near": "track-fern", "Tel.": "5550134"}}, "contact.Tel."),
+        ({"contact": {"near": "track-fern", ".htaccess": "none"}}, "contact..htaccess"),
+        ({"links": [{"to": "track-fern", "way.info": "wet"}]}, "links[].way.info"),
+    ],
+)
+def test_the_path_that_a_plan_says_to_ignore_leaves_the_field_out(
+    tmp_path,
+    record,
+    path,
+):
+    """Whatever the own name of the field is: the loader takes a dot at its
+    start and at its end too."""
+    rules = """
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = FieldIdentity("id")
+    edges = [EdgeRule("contact.near", "NEAR"), EdgeRule("links", "LINKS_TO", key_from="to")]
+    ignore_fields = IGNORED
+
+    def matches(self, ctx):
+        return ctx.path.startswith("tracks/")
+"""
+    track = json.dumps({"id": "track-fern", **record})
+    before, after = (
+        compiled(tmp_path, {"manifests/tracks.py": rules.replace("IGNORED", ignored), "tracks/fern.json": track})
+        for ignored in ("()", f'("{path}",)')
+    )
+    [error] = before.errors
+
+    assert f'ignore_fields = ("{path}",) leaves it out' in error.detail
+    assert not after.errors
+    assert dict(after.graph.nodes["track-fern"].props) == {"id": "track-fern"}
+
+
+@pytest.mark.parametrize(
     "method, message",
     [
-        ("", "is missing, and a manifest whose layout takes a data file says which files"),
+        (
+            "",
+            "is missing, and a kind without a layout has data files as its records and says which ones, such as "
+            '`def matches(self, ctx)` with `return ctx.path.startswith("refuges/")`. A kind whose records are folders '
+            'has `layout = Folder("refuge.yaml")` and needs no `matches`',
+        ),
+        ("layout = File()", "is missing, and a manifest whose layout takes a data file says which files"),
         ("matches = 'tracks/'", "must be a function that takes (ctx), got 'tracks/'"),
         ("def matches(ctx): return True", "is called with (ctx), and takes ()"),
         ("async def matches(self, ctx): return True", "is an `async def`, and nothing awaits"),
@@ -639,10 +744,20 @@ def test_a_manifest_for_data_files_needs_a_matches_that_can_answer(
     method,
     message,
 ):
-    text = f'class Tracks(NodeManifest):\n    label = "Track"\n    {method}\n'
+    text = f'class Tracks(NodeManifest):\n    label = "Track"\n    identity = FieldIdentity("id")\n    {method}\n'
     (error,) = refusals(tmp_path, {"tracks.py": text})
 
     assert error.startswith(f"manifests/tracks.py: Tracks.matches {message}")
+
+
+def test_a_manifest_that_adds_a_label_says_to_which_records(tmp_path):
+    seasonal = 'class Seasonal(NodeManifest):\n    label = "Seasonal"\n'
+    (error,) = refusals(tmp_path, {"tracks.py": seasonal})
+
+    assert error.startswith(
+        "manifests/tracks.py: Seasonal.matches is missing, and a manifest without an identity and a layout says "
+        "which records of other manifests get its label"
+    )
 
 
 @pytest.mark.parametrize(
@@ -681,6 +796,8 @@ def test_a_misspelled_attribute_is_refused_with_the_name_it_is_close_to(
         ('lable = "Track"\n    def matches(self, ctx): return True', "lable"),
         ('Labels = ("Track",)\n    def matches(self, ctx): return True', "Labels"),
         ('label = "Track"\n    def match(self, ctx): return True', "match"),
+        ('label = "Track"\n    identety = FieldIdentity("id")', "identety"),
+        ('label = "Track"\n    identity = FieldIdentity("id")\n    layot = Folder("track.yaml")', "layot"),
     ],
 )
 def test_what_is_missing_under_a_misspelled_name_is_one_error(
@@ -691,6 +808,33 @@ def test_what_is_missing_under_a_misspelled_name_is_one_error(
     (error,) = refusals(tmp_path, {"tracks.py": f"class Tracks(NodeManifest):\n    {body}\n"})
 
     assert error.startswith(f"manifests/tracks.py: Tracks.{misspelled} is no attribute of a manifest")
+
+
+@pytest.mark.parametrize(
+    "body, refused",
+    [
+        ('identity = "id"', ["identity"]),
+        ('layout = "track.yaml"', ["layout"]),
+        ('identity = FieldIdentity("id")\n    layout = "track.yaml"', ["layout"]),
+        ('identity = "id"\n    layout = File()', ["identity", "matches"]),
+    ],
+)
+def test_a_missing_matches_is_no_second_error_beside_a_refused_value(
+    tmp_path,
+    body,
+    refused,
+):
+    """Whether the manifest needs one depends on the value that was meant. A
+    `File` needs one in each case."""
+    errors = refusals(tmp_path, {"tracks.py": f'class Tracks(NodeManifest):\n    label = "Track"\n    {body}\n'})
+
+    assert [
+        error.split()[1]
+        for error in errors
+    ] == [
+        f"Tracks.{attribute}"
+        for attribute in refused
+    ]
 
 
 def test_a_helper_with_a_close_name_does_not_hide_what_is_missing(tmp_path):
