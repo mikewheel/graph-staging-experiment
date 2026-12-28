@@ -8,6 +8,7 @@ Programs for maintaining the repository.
 | `regen_goldens.py` | `just goldens` | The golden plan files under `tests/golden/` |
 | `check_layout.py` | `just layout`, `just layout-fix` | With `--fix`, the Python files and notebooks it corrects |
 | `make_diagrams.py` | `just diagrams` | The diagrams under `docs/diagrams/` |
+| `check_upgrade.py` | `just check-upgrade` | A graph in the database of `.env`, which it clears at the end |
 
 ## `make_fixture.py` — build the demo repository
 
@@ -69,3 +70,18 @@ of the icons it uses.
 
 To change a diagram, edit its function, run the tool and commit the SVG with
 the code. A test compares each committed SVG with what the tool draws.
+
+## `check_upgrade.py` — go on from an earlier release
+
+```bash
+just check-upgrade [TAG]          # or: python tools/check_upgrade.py [tag]
+```
+
+Installs a release in a temporary folder, by default the newest one before this checkout, and builds the demo repository of that release.
+
+| Step | What it shows |
+|---|---|
+| The release loads each commit of `main`, and `gse check` of this checkout compares the graph with the commit | The same manifests and records give the same graph |
+| `gse load` of this checkout brings a graph that the release left to a later commit | A database goes on after an upgrade |
+
+It refuses a database that holds a graph already. The exit status is 1 when a graph differs or a command fails. In a pull request it runs in the job `upgrade`.

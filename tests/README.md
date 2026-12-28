@@ -51,6 +51,7 @@ A failure names its seed. `GRAPHSTAGE_INVARIANT_ROUNDS=1 GRAPHSTAGE_INVARIANT_SE
 |---|---|
 | `python` | Every test on each supported release of Python, without a database |
 | `database` | The database tests against a Neo4j 5 container, with `GRAPHSTAGE_NEEDS_NEO4J` |
+| `upgrade` | [`tools/check_upgrade.py`](../tools/README.md#check_upgradepy--go-on-from-an-earlier-release), in which this code goes on with the repository and the graph of the last release |
 | `docs` | The build of the docs site with warnings as errors, and the layout check |
 
 ## How results are checked
