@@ -122,7 +122,7 @@ def test_the_three_jobs_pass_the_commit_and_the_plan_on():
 
 def test_every_gse_command_of_a_job_parses():
     commands = [
-        shlex.split(command.replace("$OPTIONS", "--allow-rewind --max-deletes 500"))
+        shlex.split(command.replace("$OPTIONS", "--allow-rewind --timeout 30"))
         for file, name in JOBS
         for step in scripts(file, name)
         for command in re.findall(r"^\s*(?:commit=\$\()?gse ([^|)\n]*?)(?: 2>&1.*)?\)?$", step["run"], flags=re.M)

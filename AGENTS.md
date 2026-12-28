@@ -12,7 +12,7 @@ Instructions for a coding agent that is asked to build or update a knowledge gra
 | Command | Does | Exit status |
 |---|---|---|
 | `gse plan` | Prints the changes between two commits for a review, and writes them to `plan.json`. Needs no database | 0, or 2 when the plan holds errors |
-| `gse load` | Brings the database to a commit from wherever it is | 0, 2 for a failure, 3 when a guard refuses |
+| `gse load` | Brings the database to a commit from wherever it is | 0, 2 for a failure, 3 when the commit needs `--allow-rewind` |
 | `gse check` | Compares the database with the commit that it is at | 0 when they are equal, 1 when they differ, 2 when they cannot be compared |
 | `gse show <key or path>` | Prints what became of one record, and with `<from>..<to>` after it what changed in the record between two commits | 0, or 2 when no record has the key or path |
 
@@ -574,7 +574,7 @@ git commit -q -m "Describe the change"
 grep -v '^  [-+~] (' plan.txt
 ```
 
-`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes:
+`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes, because `gse load` deletes all of it without asking, up to the whole graph:
 
 - `grep -e '^  - (' -e ' unset: ' plan.txt` prints the deleted nodes, relationships and labels, and the changes that remove a property.
 - `grep -E '"op": "(Add|Remove)Label' plan.json` prints each label that a node gets or loses.
@@ -588,6 +588,8 @@ Then load it:
 ```
 
 `gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed, and refuses the file when somebody edited it. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository. [GitHub Actions](https://github.com/mikewheel/graph-staging-experiment/blob/main/docs/ci.md) has workflows that plan each pull request and load each merge.
+
+A plan runs in any direction, so also back to an older commit. `gse load` alone asks for `--allow-rewind` there.
 
 | Change in the commit | What to know |
 |---|---|
@@ -685,7 +687,7 @@ An `error:` message says what to do. Some of them leave a decision to you or the
 
 | Message or status | Decide |
 |---|---|
-| `gse load` ends with 3 | The load would empty the graph, delete more than 100 nodes and half of the graph, or go back to an older commit. When that is meant, pass the option that the message names |
+| `gse load` ends with 3 | The commit does not come after the one that the graph is at, or this clone lacks that one. In a clone that is behind, run `git pull` and load again. When the graph is meant to go back to the older commit, pass `--allow-rewind` |
 | `the plan deletes nodes that have relationships which it does not delete` | Another program linked to a node that goes. Delete those relationships, or pass `--foreign detach` to delete them with the node |
 | `gse load` waits without an end, or stops with `another program may hold a lock that it waits for` | The Cypher statement `SHOW TRANSACTIONS` lists what is open. Run the command again when the other program is done, or ask the operator to end it. `gse load --timeout 30` gives up in place of waiting |
 | `gse ledger` ends with 3 | A load did not end. `gse load` finishes it, and first waits a minute when the process of that load was killed |

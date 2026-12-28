@@ -15,8 +15,9 @@
 
 `python -m graphstage` runs the same command. The exit status is 0 for success
 and 2 for a failure, with one `error:` message on standard error. `gse check`
-gives 1 for a difference, a guard of `gse load` gives 3, and so does
-`gse ledger` when a load has not ended. Ctrl-C gives 130.
+gives 1 for a difference. `gse load` gives 3 for a commit that needs
+`--allow-rewind`, and `gse ledger` gives 3 when a load has not ended. Ctrl-C
+gives 130.
 """
 
 from __future__ import annotations
@@ -425,8 +426,6 @@ def _load(args: argparse.Namespace) -> int:
             compiler,
             args.ref,
             database,
-            allow_empty=args.allow_empty,
-            max_deletes=args.max_deletes,
             allow_rewind=args.allow_rewind,
             foreign=args.foreign,
             transaction_rows=args.transaction_rows,
@@ -732,15 +731,10 @@ def _parser() -> argparse.ArgumentParser:
 
     load = command(
         "load", _load, "bring the database to a commit",
-        "It plans from wherever the graph is, and finishes a load that did not end. The exit status is 3 when "
-        "one of the guards --allow-empty, --max-deletes and --allow-rewind refuses the load.",
+        "It plans from wherever the graph is, and finishes a load that did not end. The exit status is 3 for a "
+        "commit that does not come after the one that the graph is at, unless --allow-rewind is given.",
     )
     load.add_argument("ref", nargs="?", default="HEAD", help="the commit to load (HEAD)")
-    load.add_argument("--allow-empty", action="store_true", help="load a commit without nodes over a graph")
-    load.add_argument(
-        "--max-deletes", metavar="N", type=_number_from(0),
-        help="delete up to N nodes (100, or half of the nodes if that is more)",
-    )
     load.add_argument(
         "--allow-rewind", action="store_true",
         help="load a commit that does not come after the one that the graph is at",

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -247,11 +248,29 @@ def test_every_command_explains_itself(gse):
         assert printed.out.startswith(f"usage: gse {name} ")
 
 
+def test_the_options_of_load(gse):
+    listed = re.findall(r"^  (?:-\w, )?(--[a-z-]+)", gse("load", "--help").out, flags=re.M)
+
+    assert listed == [
+        "--help",
+        "--allow-rewind",
+        "--print-plan",
+        "--foreign",
+        "--transaction-rows",
+        "--takeover-wait",
+        "--timeout",
+        "--repo",
+        "--no-cache",
+        "--database",
+    ]
+
+
 @pytest.mark.parametrize(
     "args, problem",
     [
         ([], "<command>"),
-        (["load", "--max-deletes", "-1"], "-1 is below 0"),
+        (["check", "--limit", "-1"], "-1 is below 0"),
+        (["load", "--allow-rewinds"], "unrecognized arguments: --allow-rewinds"),
         (["load", "--transaction-rows", "0"], "0 is below 1"),
         (["load", "--takeover-wait", "soon"], "soon is no number of seconds"),
         (["load", "--takeover-wait", "nan"], "nan is no number of seconds"),
@@ -1637,19 +1656,19 @@ def test_a_refused_load_lists_the_warnings_of_the_commit(gse, tmp_path, db):
 
 
 @pytest.mark.neo4j
-def test_a_guard_has_an_exit_status_of_its_own(keep, data):
+def test_a_step_back_has_an_exit_status_of_its_own(keep, data):
     keep("load", data.second)
 
-    rewind = keep("load", data.first)
-    empty = keep("load", data.empty)
-    many = keep("load", data.empty, "--allow-empty", "--max-deletes", 1)
-
-    assert "pass `--allow-rewind`" in rewind.error(3)
-    assert "pass `--allow-empty`" in empty.error(3)
-    assert "pass `--max-deletes 4`" in many.error(3)
+    assert "pass `--allow-rewind`" in keep("load", data.first).error(3)
     assert keep("ledger").out == f"{data.second}\n"
     assert keep("load", data.first, "--allow-rewind").status == 0
-    assert keep("load", data.empty, "--allow-empty").status == 0
+
+
+@pytest.mark.neo4j
+def test_a_commit_without_nodes_empties_the_graph(keep, data):
+    keep("load", data.second)
+
+    assert keep("load", data.empty).status == 0
     assert keep("check").out == f"the graph equals {data.empty[:7]}: 0 node(s), 0 relationship(s)\n"
 
 
