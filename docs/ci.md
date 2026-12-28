@@ -69,7 +69,7 @@ jobs:
 ```
 
 - `HEAD` is the pull request merged into `main`, and `HEAD^1` is `main`, so the plan holds what the merge would change.
-- The plan is on the summary page of the run. [Commit and plan](../AGENTS.md#4-commit-and-plan) says what to look at.
+- The plan is on the summary page of the run. [Commit and plan](../AGENTS.md#4-commit-and-plan) says what to look at. Read what it deletes before you merge, because the load deletes all of it without asking, up to the whole graph.
 - `shell: bash` makes the job fail when `gse plan` fails and `tee` does not.
 - When `main` has an error, the pull request that corrects it fails too, because its plan starts from `main`, and that plan lists no changes. Plan the correction on a computer from the last commit without an error, `gse plan <commit> HEAD`, and lift the rule for its merge.
 
@@ -128,7 +128,7 @@ jobs:
 | When a run fails | Do |
 |---|---|
 | `gse load` ends with status 2 and lists errors | The graph stays at the commit before. Correct the files in a pull request |
-| `gse load` ends with status 3 | The load would delete much, or the graph is at a commit that `main` lacks, as after a rewrite of `main`. When that is meant, start the workflow from the Actions tab with the option that the message names |
+| `gse load` ends with status 3 | The graph is at a commit that `main` lacks, as after a rewrite of `main`. When `main` is to replace it, start the workflow from the Actions tab with the option `--allow-rewind` |
 | It was cancelled, or lost the database | Run it again. After a load that stopped part of the way, it waits a minute first |
 | `gse check` ends with status 1 | Somebody changed the graph by hand. [A graph that differs from its commit](../AGENTS.md#a-graph-that-differs-from-its-commit) has the steps. Take them in a clone of `main`, with the versions of the workflow |
 
@@ -239,5 +239,6 @@ Keep `load.yml` for the cases below, and start it from the Actions tab. It runs 
 | `gse apply` says that the graph is not the one that the plan starts from | Somebody deleted a part of it, and each later run fails too. Start `load.yml`, which also removes what others changed on the nodes of the graph |
 | To see whether somebody changed the graph | Start `load.yml`. No job here runs `gse check` |
 
-- `gse apply` has no limit on what a plan deletes, and the manifests decide what the plan holds. Read both in the pull request.
+- The manifests decide what the plan holds, and `gse apply` deletes all that the plan lists. Read both in the pull request.
+- A plan runs in any direction, so also back to an older commit, and `gse load` alone asks for `--allow-rewind` there. The job `plan` therefore checks with `git merge-base` that `main` contains the commit of the graph.
 - To have a person approve each load, make a second environment with the same password, the same limit to `main` and required reviewers. Name it in the job `apply` and in `load.yml`. GitHub offers required reviewers in public repositories and with Enterprise.

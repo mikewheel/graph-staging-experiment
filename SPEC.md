@@ -502,7 +502,7 @@ A compile goes on after a mistake, and lists those of all records in one run. A 
 
 ## 5. The step between two commits
 
-A plan compares any two commits, in either direction. It has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
+A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
 
 | Change in the commit | Plan |
 |---|---|
@@ -735,15 +735,9 @@ the plan removes or replaces 2 thing(s) that the database holds:
   (refuge-quillbrook) label Popular: in the database alone
 ```
 
-Three guards refuse a load before it writes anything:
+A load deletes the nodes that its plan removes without asking, up to the whole graph. It is refused when such a node has relationships of other programs, unless [`foreign_relationships`](#relationships-of-other-programs-on-a-deleted-node) allows it. `gse plan <from> <to>` lists the deletes of a load between two commits beforehand, and `gse plan --from-graph <ref>` those of a load that plans from the graph.
 
-| Refused | Lifted by |
-|---|---|
-| A commit without nodes, over a graph that has some | `--allow-empty` |
-| A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
-| A commit that does not come after the one that the graph is at, or any commit when the clone lacks that one | `--allow-rewind` |
-
-A load that did not end is finished whatever it deletes, because the graph lies between two commits. The nodes that the commit of that load lacks do not count as deletes, also those that somebody made by hand.
+A commit that does not come after the one that the graph is at is refused before anything is written, and so is any commit when the clone lacks that one. `--allow-rewind` loads it all the same. After a load that did not end, the commit that it leads to counts as the one that the graph is at.
 
 ### gse check
 
@@ -802,7 +796,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | `--database <name>` | All but `show`: a database of the server other than its default one |
 | `--out <file>` | `plan`: another name for the plan file |
 | `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
-| `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
+| `--allow-rewind` | `load`: a commit that does not come after the one that the graph is at |
 | `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
 | `--timeout <seconds>` | `apply`, `load`, `clear`: [a time limit](#a-time-limit) for each transaction, by default the server's own |
 | `--no-cache` | `plan`, `load`, `check`, `show`: evaluate every record, without [the cache](#the-cache) |
@@ -814,7 +808,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | 0 | Success. For `check`, the graph equals its commit |
 | 1 | `check`: the graph differs, or `--fresh` found a difference |
 | 2 | A failure, a plan with errors, or a wrong argument |
-| 3 | `load`: a guard refused. `ledger`: a load has not ended |
+| 3 | `load`: the commit needs `--allow-rewind`. `ledger`: a load has not ended |
 | 130 | Ctrl-C. `apply`, `load` and `clear` stop between two statements and roll back the open transaction. A second Ctrl-C quits at once |
 
 Messages go to standard error, and plans and results to standard output.

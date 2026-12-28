@@ -128,9 +128,9 @@ class RulesDiffer(StalePlanError):
 
 
 class LoadRefused(GraphStageError):
-    """A guard of `load` stopped it before it wrote anything. `guard` is the
-    name of the argument that lifts the guard, and `compared` holds what it
-    looked at."""
+    """`load` was given a commit that does not come after the one that the
+    graph is at, and wrote nothing. `guard` is the name of the argument that
+    allows the load, and `compared` holds the two commits."""
 
     def __init__(
         self,
