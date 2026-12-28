@@ -362,6 +362,11 @@ class _Evaluation:
             taker.loaded.labels
             for taker in takers
         ]
+        referred = {
+            (statement.file, statement.place)
+            for statement in findings.statements
+            if statement.giver == "node.refer"
+        }
 
         return Facts(
             matched=tuple(
@@ -376,7 +381,7 @@ class _Evaluation:
             paths=tuple(dict.fromkeys(  # Each `project` of several manifests gives them.
                 reference
                 for reference in findings.paths
-                if reference.path not in findings.referred
+                if (reference.file, reference.place) not in referred
             )),
             problems=self._mistakes(),
             asked=tuple(self.reading.asked.items()),

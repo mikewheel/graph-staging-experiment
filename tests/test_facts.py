@@ -727,8 +727,17 @@ def test_a_field_of_an_entry_that_the_rule_does_not_name_is_unread(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("field", "content"),
+    [
+        ("regoin", "region-harbor"),
+        ("contcat", "{agency: agency-fernhollow}"),
+    ],
+)
 def test_a_misspelled_field_beside_a_project_names_the_field_of_the_rule(
     tmp_path,
+    field,
+    content,
 ):
     project = """
 
@@ -737,12 +746,13 @@ def test_a_misspelled_field_beside_a_project_names_the_field_of_the_rule(
 """
     facts = refuge(
         tmp_path,
-        {"refuge.yaml": f"{MARKER}regoin: region-harbor\n"},
-        with_edges('EdgeRule("region", "IN_REGION")') + project,
+        {"refuge.yaml": f"{MARKER}{field}: {content}\n"},
+        with_edges('EdgeRule("region", "IN_REGION")', 'EdgeRule("contact.agency", "CONTACT")') + project,
     )
+    meant = {"regoin": "region", "contcat": "contact"}[field]
 
     assert problems(facts) == [
-        "UNREAD_FIELD refuge.yaml: regoin: no rule reads this field; a rule looked for region and did not find it"
+        f"UNREAD_FIELD refuge.yaml: {field}: no rule reads this field; a rule looked for {meant} and did not find it"
     ]
 
 

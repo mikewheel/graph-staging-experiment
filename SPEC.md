@@ -410,7 +410,7 @@ managedBy: agencies/tamberly.yaml
 (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands)
 ```
 
-This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. A key, the path of a folder and a list of paths are plain text there. A path that the `project` of a manifest gives to `node.refer` gives the relationship of that call alone.
+This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. A key, the path of a folder and a list of paths are plain text there. `node.refer("GUIDED_BY", ctx.data()["guide"], at="guide")` in the `project` of a manifest takes the place of the relationship `GUIDE` that the field `guide` gives.
 
 The name of the field consists of letters from A to Z, digits and signs, and the first letter or digit in it is a letter. Under any other name, such as `2nd_agency` or `größe`, the path of a record is a `BAD_VALUE` error, until an `EdgeRule` names the type or `ignore_fields` leaves the field out.
 

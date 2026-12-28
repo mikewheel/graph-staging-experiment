@@ -284,6 +284,10 @@ class Node:
         path. `target`, `on_missing` and `incoming` are those of `EdgeRule`,
         and `props` holds the properties of the relationship.
 
+        A field without a rule that holds the path of a data file gives a
+        relationship named after the field. One that `at` names gives only the
+        one of this call.
+
         A reference to `ctx.parent`, by `key` or by `path`, takes the place of
         the relationship that `GraphRules.nesting` gives."""
         rule = _line_of_the_rule()

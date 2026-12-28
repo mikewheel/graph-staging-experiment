@@ -155,28 +155,28 @@ def test_node_refer_takes_the_key_and_the_path_of_a_record(
 
 
 @pytest.mark.parametrize("reference", ["person-ana", ANA])
-def test_a_field_that_node_refer_reads_gives_one_relationship(
+def test_a_field_that_node_refer_names_gives_one_relationship(
     tmp_path,
     reference,
 ):
-    """Without the call, the path of a file gives a relationship named after
-    the field."""
+    """The path of a file in another field still gives one named after that
+    field, also when both hold the same path."""
     rules = RULES.replace("\n\nclass People", """
 
     def project(self, ctx, node):
         super().project(ctx, node)
 
         if "guide" in ctx.data():
-            node.refer("GUIDED_BY", ctx.data()["guide"])
+            node.refer("GUIDED_BY", ctx.data()["guide"], at="guide")
 
 
 class People""", 1)
-    found = compiled(tmp_path, with_note(f"guide: {reference}\nwarden: {HARBOR}") | {"manifests/reserves.py": rules})
+    found = compiled(tmp_path, with_note(f"guide: {reference}\nwarden: {ANA}") | {"manifests/reserves.py": rules})
 
     assert listed(found.errors) == []
     assert set(of_the_note(found)) == {
         ("refuge-note", "GUIDED_BY", "person-ana"),
-        ("refuge-note", "WARDEN", HARBOR),
+        ("refuge-note", "WARDEN", "person-ana"),
     }
 
 
