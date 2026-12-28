@@ -536,7 +536,7 @@ def test_the_short_form_counts_what_it_does_not_list_by_kind():
     ] == [
         "  and 20 more",
         "  and 160 more: 65 NEAR, 60 unset closed, 17 Refuge:Seasonal, 6 unset closed and warden, 5 SUPPLIES, "
-        "4 Closed, 3 without a label",
+        "4 label Closed, 3 without a label",
         "  and 20 more: 20 HAS_TRACK",
         "  and 20 more: 18 PARENT_CHANGED, 2 REIDENTIFICATION",
     ]

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import math
 import os
 import signal
 import sys
@@ -633,7 +634,10 @@ def _number_from(least: int) -> Callable[[str], int]:
 
 
 def _seconds(text: str) -> float:
-    value = float(text)
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
 
     if not value >= 0:
         raise argparse.ArgumentTypeError(f"{text} is no number of seconds")
@@ -642,9 +646,8 @@ def _seconds(text: str) -> float:
 
 
 def _time_limit(text: str) -> float:
-    value = float(text)
-
     try:
+        value = float(text)
         check_timeout(value)
     except ValueError:
         raise argparse.ArgumentTypeError(

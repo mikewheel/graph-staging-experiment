@@ -164,8 +164,7 @@ managers:
 ```
 
 ```
-x EDGE_CONFLICT refuges/quillbrook.yaml: managers[1]: (refuge-quillbrook)-[MANAGED_BY]->(agency-tamberly-lands)
-  is stated twice; role is 'warden' here and 'owner' in refuges/quillbrook.yaml: managers[0], ...
+x EDGE_CONFLICT refuges/quillbrook.yaml: managers[1]: gives the relationship that managers[0] gives; write one entry, give each a type of its own with type_from, or a record of its own that lies between the two nodes
 ```
 
 | Way around it | Gives |
@@ -204,7 +203,7 @@ Pending references (each waits for a record):
 - Each plan lists every waiting reference of its target commit. The plan file adds the file and the place of each.
 - Nothing tells the references that the plan opened from those that waited before, and `gse plan` ends with status 0 for both.
 - A misspelled key under `defer` therefore waits forever among those that are meant to.
-- An error for a missing key, `DANGLING_REF`, gives the key as it was written and suggests no other.
+- An error for a missing key, `DANGLING_REF`, names a key that is close: `no source has the key refuge-fernholow; refuge-fernhollow is close`. A pending reference names none.
 
 ### Options
 
@@ -212,7 +211,7 @@ Pending references (each waits for a record):
 |---|---|---|---|
 | A. New and carried | The plan lists the references that it opens, and counts the older ones in one line | S | |
 | B. A status for a job | `gse plan --fail-on-new-pending` ends with a status of its own when the plan opens one. The plan file stays appliable | S, after A | References that waited before |
-| C. The closest key | `no source has the key refuge-fernholow; refuge-fernhollow is close`, for pending references and for `DANGLING_REF` | S | |
+| C. The closest key | A pending reference names a key that is close, as `DANGLING_REF` does | S | |
 | D. `gse pending <ref>` | A command that lists every waiting reference with file, place, and the commit that opened it | M | |
 | E. A limit | `gse plan --max-pending N` | S | Which reference is the mistake |
 
@@ -224,7 +223,7 @@ A, B and C. D when a graph keeps so many waiting references that a list in the p
 
 1. `step.py`: compare the pending references of both sides, and mark each as new or carried. A plan from nothing has only new ones.
 2. `plan.py`: the mark in the file and in the printed form.
-3. `compiler.py`: the closest key among the nodes with the labels of the target.
+3. `compiler.py`: the closest key for a pending reference, from `_say_what_is_close`.
 4. `__main__.py`: `--fail-on-new-pending`.
 5. Tests: new in the plan that opens it and carried in the next, the exit status, and a key that is close to two others.
 
@@ -250,7 +249,7 @@ Warnings:
 | Change | Plan |
 |---|---|
 | An edited `id`, or a move under `PathIdentity` | Delete and create, with a `REIDENTIFICATION` warning |
-| A move and an edited `id` in one plan | Delete and create, without a warning |
+| A move and an edited `id` in one plan | Delete and create, with the warning when the record is otherwise the same |
 | Two records swap ids | Each node keeps its key and gets the fields of the other record, with a warning |
 | A manifest that gives other keys to unchanged files | Refused with `REIDENTIFICATION_UNSUPPORTED`. Clear the graph and load it again |
 

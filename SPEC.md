@@ -281,7 +281,7 @@ EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))
 (refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)
 ```
 
-A record without the field gives no relationship, and a field with one entry counts as a list of one. An empty list is an error, and so are two entries that give the same relationship. A rule takes the name of one field: a path such as `address.region` and a mark such as `managers[]` are refused. A field that `key_from` reads is no property of the node.
+A record without the field gives no relationship, and a field with one entry counts as a list of one. An empty list is an error, and so are two entries that give the same relationship. A rule takes the name of one field: a path such as `address.region` and a mark such as `managers[]` are refused. A field that `key_from` reads is no property of the node, unless `flatten` names the field that holds it.
 
 | Argument | Meaning |
 |---|---|
@@ -639,6 +639,7 @@ graphstage writes to Neo4j 5.
 
 | Property | Holds |
 |---|---|
+| `singleton` | `true`. One of the two constraints allows one node with it |
 | `applied_ref` | The full id of the commit that the graph is at. Absent while a load in several transactions has not ended |
 | `rules`, `compile_version` | The rules and the compiler that gave the graph |
 | `release` | The version of graphstage |
@@ -763,6 +764,8 @@ a rule takes its answer from the commit alone: `sorted(...)` gives a set one ord
 ### A plan from the graph
 
 `gse plan --from-graph <ref>` compares the commit with what the database holds. Applying it removes all drift, labels and properties of other programs on staged nodes included. A staged node without a key and the copy of a relationship go too. No op can name these, so the plan lists them under `Strays`, and `gse apply` removes them first. `--foreign` covers the relationships of other programs on such a node as well. The plan is refused once a load has moved the graph.
+
+Such a plan knows the nodes of the graph and not the records behind them. It deletes a node under `on_delete = "block"` that the commit still refers to, and replaces a node whose key only the rules changed. It has no warning for another key, another parent or a path that led to a record before. `gse plan <from> <to>` makes these checks, and so does `gse load` when it can compile the commit that the graph is at.
 
 ### gse clear
 

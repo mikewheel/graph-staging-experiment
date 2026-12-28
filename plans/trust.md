@@ -18,6 +18,9 @@ from graphstage import NodeManifest
 class Refuges(NodeManifest):
     label = "Refuge"
 
+    def matches(self, ctx):
+        return ctx.path.startswith("refuges/")
+
     def project(self, ctx, node):
         super().project(ctx, node)
         node.set("note", os.environ.get("LOCAL_NEO4J_PASSWORD", ""), at="note")
@@ -36,7 +39,7 @@ It matters when the author of a manifest and the person who compiles it differ: 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
 | A. As today | A job that compiles pull requests holds no secret and has a time limit of its own | | On a laptop, the `.env` in the folder where `gse plan` runs |
-| B. A time limit | `gse plan --timeout <seconds>` compiles in a child process and ends it. About 0.1 s for each plan | M | The child reads what the user can read. The right limit grows with the repository |
+| B. A time limit | `gse plan --compile-timeout <seconds>` compiles in a child process and ends it. About 0.1 s for each plan | M | The child reads what the user can read. The right limit grows with the repository |
 | C. The rules of another commit | `gse plan --rules-from main` reads the data of a branch with the manifests of `main`. `gse apply` refuses such a plan | S | A branch that changes data and rules together shows errors |
 | D. A list of approved files | A manifest runs when its blob id is in a list outside the repository. `gse trust <ref>` adds those of a commit | M | Where the list is kept, so that the author of a manifest cannot edit it |
 | E. A container | A service without network, with a root and a repository that it can only read, and without `.env` | S to M | Docker for each plan, and nothing makes anybody use it |
@@ -50,5 +53,5 @@ A, then C and B when a job compiles branches that nobody has read. E for a repos
 
 1. `compiler.py`: `Compiler.compile(ref, rules_from=...)`. `plan.py`: the commit of the rules in each side of a plan, and a warning when it is another.
 2. `__main__.py`: `--rules-from` on `gse plan`, and the refusal in `gse apply`.
-3. A module that compiles in a child and returns the plan as text. `gse plan --timeout`.
+3. A module that compiles in a child and returns the plan as text. `gse plan --compile-timeout`.
 4. Tests: a branch with an edited manifest gives the graph of the reviewed rules, and a loop without an end becomes an error.
