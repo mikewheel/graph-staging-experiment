@@ -336,10 +336,18 @@ def test_a_reference_that_leads_nowhere_says_what_to_write(
     ("written", "message"),
     [
         ("staff/{name}.yaml", "write people/staff/ana.yaml, the whole path from the root of the repository"),
+        ("people/staff/{name}", "write people/staff/ana.yaml, the whole path from the root of the repository"),
+        ("staff/{name}", "write people/staff/ana.yaml, the whole path from the root of the repository"),
         ("poeple/staff/{name}.yaml", "people/staff/ana.yaml is close"),
         ("agencies/{name}.yaml", "that file is no record, because no manifest takes it"),
     ],
-    ids=["paths from another folder", "a misspelled folder", "a folder that no manifest takes"],
+    ids=[
+        "paths from another folder",
+        "paths without the suffix",
+        "both",
+        "a misspelled folder",
+        "a folder that no manifest takes",
+    ],
 )
 def test_references_with_one_cause_are_one_error(tmp_path, written, message):
     names = ("ana", "ben", "zoe")

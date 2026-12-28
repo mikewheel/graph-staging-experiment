@@ -487,7 +487,7 @@ class _Together:
             said = (
                 f"{reference.type}, from the name of the field, {message}{advice}"
                 if reference.type
-                else "the name of the field gives no relationship type, because it holds a character outside ASCII"
+                else "the name of the field gives no relationship type, because it holds a character outside ASCII, or no letter"
                 f"{advice}"
             )
             self._refuse(code, source, reference, f"holds the path of {key}, and {said}")

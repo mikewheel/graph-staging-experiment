@@ -50,7 +50,8 @@ def canon(field: str) -> str:
         canon("reportsTo")   REPORTS_TO
         canon("works-with")  WORKS_WITH
 
-    Nothing for a name with a letter outside ASCII, which no type can hold.
+    Nothing for a name with a character outside ASCII, or without a letter or
+    a digit.
     """
     if not field.isascii():
         return ""

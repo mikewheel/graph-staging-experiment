@@ -103,8 +103,14 @@ def failure(exc: BaseException) -> str:
 
 
 def renamed(was: str, now: str) -> str:
-    """The starts of two keys or paths, up to the end that they share. They are
-    the same for all that got another prefix, as in a folder that moved."""
+    """What two keys or paths do not share, the same for all that one change
+    gave another start, as in a folder that moved, or that lack a start or an
+    end, such as the suffix of a file."""
+    start, kept, end = now.partition(was)
+
+    if kept:
+        return f"{start}*{end}"
+
     shared = len(commonprefix((was[::-1], now[::-1])))
 
     return f"{was[:len(was) - shared]} {now[:len(now) - shared]}"
