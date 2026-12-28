@@ -12,7 +12,7 @@ Instructions for a coding agent that is asked to build or update a knowledge gra
 | Command | Does | Exit status |
 |---|---|---|
 | `gse plan` | Prints the changes between two commits for a review, and writes them to `plan.json`. Needs no database | 0, or 2 when the plan holds errors |
-| `gse load` | Brings the database to a commit from wherever it is | 0, 2 for a failure, 3 when a guard refuses |
+| `gse load` | Brings the database to a commit from wherever it is | 0, 2 for a failure, 3 when the commit needs `--allow-rewind` |
 | `gse check` | Compares the database with the commit that it is at | 0 when they are equal, 1 when they differ, 2 when they cannot be compared |
 | `gse show <key or path>` | Prints what became of one record, and with `<from>..<to>` after it what changed in the record between two commits | 0, or 2 when no record has the key or path |
 
@@ -157,14 +157,16 @@ printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 
 ### 2. Connect a database
 
-`gse` reads `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` from the environment, or from `.env` in the current folder. Write these three lines for a database that you were given. It holds the graph of one repository, and may hold nodes of other programs beside it.
+`gse` reads `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` from the environment, or from `.env` in the current folder. Write these three lines for a database that you were given, and `NEO4J_DATABASE` with its name when it is not the default one of the server. A database holds the graph of one repository, and may hold nodes of other programs beside it.
+
+A variable of the environment wins over the same one in `.env`. The line `target:` of `gse load` shows the server and the database that are used.
 
 This starts one with Docker:
 
 ```bash
-python3 -c "import secrets; print('LOCAL_NEO4J_URI=bolt://127.0.0.1:7687\nLOCAL_NEO4J_USER=neo4j\nLOCAL_NEO4J_PASSWORD=' + secrets.token_hex(12))" > .env
+python3 -c "import secrets; print('NEO4J_URI=bolt://127.0.0.1:7687\nNEO4J_USERNAME=neo4j\nNEO4J_PASSWORD=' + secrets.token_hex(12))" > .env
 chmod 600 .env
-PASSWORD=$(grep '^LOCAL_NEO4J_PASSWORD=' .env | cut -d= -f2)
+PASSWORD=$(grep '^NEO4J_PASSWORD=' .env | cut -d= -f2)
 docker run -d --name my-graph-neo4j \
   -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH=neo4j/$PASSWORD -v my-graph-neo4j:/data neo4j:5
@@ -175,6 +177,7 @@ done
 ```
 
 - The loop prints `1` once the database answers, after about ten seconds.
+- The container gets `NEO4J_AUTH` alone. Its image takes each `NEO4J_*` variable for a setting of the server, and does not start with those of `.env`.
 - `docker rm -f my-graph-neo4j` and `docker volume rm my-graph-neo4j` remove the database. The volume keeps the first password, so a new `.env` needs a new volume.
 - When port 7474 or 7687 is taken, run `docker rm my-graph-neo4j`, choose another host port, such as `-p 127.0.0.1:7688:7687`, and correct the address in `.env`.
 
@@ -225,7 +228,7 @@ wrote plan.json
 | Exit status | 0. With 2, the plan lists errors, each with its file and place |
 | `New names` | Only names that you meant. A misspelled field shows here as a property of few nodes |
 | `Unused` | Absent. See [Unused rules](#unused-rules) |
-| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one. See [Unclaimed files](#unclaimed-files) for the most common one |
+| `Warnings` | Absent, or meant: `REIDENTIFICATION` for another `id`, `PARENT_CHANGED` for a record in another folder. `SEVERAL_KINDS` means that a `matches` takes records of another kind too, and `BROKEN_PATH` names the path to write in place of a wrong one, or says that the record is gone. See [Unclaimed files](#unclaimed-files) for the most common one |
 | `pending` in the summary | 0, or the references that a later commit resolves |
 
 Correct the files, commit and plan again until this holds. One plan lists the mistakes of all records, once every module under `manifests/` loads.
@@ -303,7 +306,7 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 - A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same key and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
 
 Each example below stands for itself: its classes fit the files that it shows, and take the place of the class with the same name in `manifests/graph.py` or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
@@ -571,7 +574,7 @@ git commit -q -m "Describe the change"
 grep -v '^  [-+~] (' plan.txt
 ```
 
-`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes:
+`gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes, because `gse load` deletes all of it without asking, up to the whole graph:
 
 - `grep -e '^  - (' -e ' unset: ' plan.txt` prints the deleted nodes, relationships and labels, and the changes that remove a property.
 - `grep -E '"op": "(Add|Remove)Label' plan.json` prints each label that a node gets or loses.
@@ -586,11 +589,13 @@ Then load it:
 
 `gse load` plans again and applies. `gse apply plan.json` applies the plan that was reviewed, and refuses the file when somebody edited it. It runs no manifest, so it suits a machine that holds the password and is to run no code of the repository. [GitHub Actions](https://github.com/mikewheel/graph-staging-experiment/blob/main/docs/ci.md) has workflows that plan each pull request and load each merge.
 
+A plan runs in any direction, so also back to an older commit. `gse load` alone asks for `--allow-rewind` there.
+
 | Change in the commit | What to know |
 |---|---|
 | A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
-| A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
+| A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
 | A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
 
@@ -599,7 +604,7 @@ Then load it:
 Any client of Neo4j can read the graph. With the container of step 2:
 
 ```bash
-docker exec my-graph-neo4j cypher-shell -u neo4j -p "$(grep '^LOCAL_NEO4J_PASSWORD=' .env | cut -d= -f2)" \
+docker exec my-graph-neo4j cypher-shell -u neo4j -p "$(grep '^NEO4J_PASSWORD=' .env | cut -d= -f2)" \
   "MATCH (r:Refuge)-[m:MANAGED_BY]->(a:Agency) RETURN r.name, m.role, a.name"
 ```
 
@@ -644,13 +649,12 @@ No record has a field `regoin`. The field `region` of the data is then a propert
 
 ### Errors in a plan
 
-Each error names the file and the place, and most say what to write. Three need more than that:
+Each error names the file and the place, and most say what to write. Two need more than that:
 
 | Code | Do |
 |---|---|
 | `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key, add the record, or leave the reference out. When the key belongs to a record of another kind, `target` is wrong |
 | `UNREAD_FIELD` | An entry has a field that `props_from` does not name, or a `project` without `super().project(ctx, node)` passes over a field. Read it, or list it in `ignore_fields` |
-| `BLOCKED_DELETE` | A reference with `on_missing="defer"` still leads to a record that the commit deletes. Change the reference in the same commit, or first load a commit that sets `on_delete = "cascade"` in the manifest of that record |
 
 The reference lists [all codes](SPEC.md#11-error-and-warning-codes).
 
@@ -682,7 +686,7 @@ An `error:` message says what to do. Some of them leave a decision to you or the
 
 | Message or status | Decide |
 |---|---|
-| `gse load` ends with 3 | The load would empty the graph, delete more than 100 nodes and half of the graph, or go back to an older commit. When that is meant, pass the option that the message names |
+| `gse load` ends with 3 | The commit does not come after the one that the graph is at, or this clone lacks that one. In a clone that is behind, run `git pull` and load again. When the graph is meant to go back to the older commit, pass `--allow-rewind` |
 | `the plan deletes nodes that have relationships which it does not delete` | Another program linked to a node that goes. Delete those relationships, or pass `--foreign detach` to delete them with the node |
 | `gse load` waits without an end, or stops with `another program may hold a lock that it waits for` | The Cypher statement `SHOW TRANSACTIONS` lists what is open. Run the command again when the other program is done, or ask the operator to end it. `gse load --timeout 30` gives up in place of waiting |
 | `gse ledger` ends with 3 | A load did not end. `gse load` finishes it, and first waits a minute when the process of that load was killed |

@@ -20,7 +20,8 @@ from tests.support.database import resolve_settings  # noqa: E402
 def main() -> int:
     settings = resolve_settings()
     note = "  (host rewritten for Docker)" if settings.rewritten else ""
-    print(f"Connecting to {settings.uri} as {settings.user}{note}")
+    name = f"database {settings.database}" if settings.database else "the default database"
+    print(f"Connecting to {settings.uri}, {name}, as {settings.user}{note}")
 
     try:
         with GraphDatabase.driver(
@@ -30,11 +31,11 @@ def main() -> int:
         ) as driver:
             driver.verify_connectivity()
 
-            with driver.session() as session:
+            with driver.session(database=settings.database) as session:
                 ok = session.run("RETURN 1 AS ok").single()["ok"]
                 count = session.run("MATCH (n) RETURN count(n) AS c").single()["c"]
     except Exception as exc:  # noqa: BLE001 — we want the checklist on any failure
-        print(f"FAILED: {exc!r}\n")
+        print(f"FAILED: {type(exc).__name__}: {exc}\n")
         print("Checklist:")
         print("  - Is Neo4j actually running on your machine?")
         print("  - Do the values in .env match it? (see .env.example)")

@@ -37,7 +37,7 @@
 <path d="M36 308 L482 308" fill="none" stroke="#d0d7de" stroke-width="1" stroke-linejoin="round"/>
 <text x="50" y="328" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#bc4c00" text-anchor="start" xml:space="preserve">Base = folder(&quot;Thing&quot;, &quot;things/&quot;)</text>
 <text x="50" y="345" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">class Things(Base):</text>
-<text x="50" y="362" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">    on_delete = &quot;cascade&quot;</text>
+<text x="50" y="362" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">    flatten = (&quot;size&quot;,)</text>
 <use href="#i-circle-check-big" x="36" y="404" width="18" height="18" style="color:#1a7f37"/>
 <text x="62" y="417" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1a7f37" text-anchor="start" xml:space="preserve">Things stands for Base,</text>
 <text x="62" y="434" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#1a7f37" text-anchor="start" xml:space="preserve">so the name Base is left alone</text>

@@ -178,7 +178,6 @@ A commit with data files or manifests has exactly one class that extends `GraphR
 | `edges` | A list of `EdgeRule` | `()` |
 | `parent_edges` | A list of `ParentEdge` | `()` |
 | `parent_required` | `True`, or a method `(self, ctx)`, makes a record that lies in no other record an error | `False` |
-| `on_delete` | `"block"` or `"cascade"`, for a record that others still refer to when it is deleted | `"block"` |
 | `flatten` | Fields that hold a mapping whose values become properties. `("address",)` gives `address_street`, `{"address": "addr_"}` gives `addr_street`, and `{"address": ""}` gives `street`. It goes one level deep | `()` |
 | `ignore_fields` | Fields to leave out: `"notes"`, `"address.floor"`, or `"sources[].url"` for the field of each entry | `()` |
 | `project(self, ctx, node)` | What the record gives its node | Each field becomes a property |
@@ -310,10 +309,10 @@ A path that leads to no record is plain text and gives no error, since a record 
 
 | Path | Warning |
 |---|---|
-| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml` |
+| It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record agency-tamberly-lands is gone` |
 | No file has it, and it is that of another record with one slip in the name of the file or of a folder: a letter added, left out, changed or swapped | `no record has the path agencies/tamberley.yaml, so this field gives no relationship; agencies/tamberly.yaml is close` |
 
-The first stands in the plan that moves the record, and in none that starts after the move. To make every wrong path an error, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
+The first stands in the plan that moves or deletes the record, and in none that starts after it. To make every wrong path an error, set `identity = PathIdentity()` on the manifest of the target and write an `EdgeRule` for the field.
 
 A compile looks for a close path at the first 20 different names that the commit lacks, in the order of the records. All paths into one missing folder count as one name. A commit with more of them can hold a slip without this warning.
 
@@ -502,7 +501,7 @@ A compile goes on after a mistake, and lists those of all records in one run. A 
 
 ## 5. The step between two commits
 
-A plan compares any two commits, in either direction. It has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
+A plan compares any two commits and runs in any direction, so also back to an older commit. `gse apply` applies it there too, and `gse load` alone asks for `--allow-rewind`. A plan has no ops when either commit has an error, and `Errors of the from side` lists those of the first.
 
 | Change in the commit | Plan |
 |---|---|
@@ -517,14 +516,16 @@ A plan compares any two commits, in either direction. It has no ops when either 
 
 ### Deletes
 
-The manifests of the *first* commit decide about a node that the second one no longer has:
+A commit deletes a record, and another record still names it:
 
-| `on_delete` | When records that had a relationship with the node still refer to it |
+| The field that names it has | Result |
 |---|---|
-| `"block"` | A `BLOCKED_DELETE` error at each reference. Change the references in the same commit |
-| `"cascade"`, in every manifest that takes the record | The node is deleted |
+| A rule with `on_missing="fail"`, the default | A `DANGLING_REF` error. Change the reference in the same commit |
+| A rule with `on_missing="defer"` | The node is deleted, and the reference is [pending](#pending-references) |
+| No rule, and it holds the path of the record's data file | The node is deleted, with a [`BROKEN_PATH` warning](#path-references) in this one plan that says that the record is gone |
 
-This concerns references under `on_missing="defer"` and path references. A path at which a record still lies refers to the node of that record. Under `"fail"` a reference that is left over is a `DANGLING_REF` in either case.
+- A record that no manifest takes any more counts as deleted.
+- A reference to the old `id` of a record is one to a deleted record. A path still leads to the record that lies there.
 
 ### Changed keys
 
@@ -704,11 +705,12 @@ For a load in several transactions, the message says how many were stored.
 
 | Variable | Default |
 |---|---|
-| `LOCAL_NEO4J_URI` | `neo4j://127.0.0.1:7687` |
-| `LOCAL_NEO4J_USER` | `neo4j` |
-| `LOCAL_NEO4J_PASSWORD` | Empty |
+| `NEO4J_URI` | `neo4j://127.0.0.1:7687` |
+| `NEO4J_USERNAME` | `neo4j` |
+| `NEO4J_PASSWORD` | Empty |
+| `NEO4J_DATABASE` | The default database of the server |
 
-A variable that the environment lacks is read from `.env` in the current folder. The address holds a scheme, a host and a port and nothing else. Inside a container, a local host is replaced with `host.docker.internal`.
+A variable that the environment lacks is read from `.env` in the current folder. The option `--database` wins over `NEO4J_DATABASE`, and an empty name stands for the default database. The address holds a scheme, a host and a port and nothing else. Inside a container, a local host is replaced with `host.docker.internal`.
 
 ## 8. Loading, checking, repairing, clearing
 
@@ -735,15 +737,9 @@ the plan removes or replaces 2 thing(s) that the database holds:
   (refuge-quillbrook) label Popular: in the database alone
 ```
 
-Three guards refuse a load before it writes anything:
+A load deletes the nodes that its plan removes without asking, up to the whole graph. It is refused when such a node has relationships of other programs, unless [`foreign_relationships`](#relationships-of-other-programs-on-a-deleted-node) allows it. `gse plan <from> <to>` lists the deletes of a load between two commits beforehand, and `gse plan --from-graph <ref>` those of a load that plans from the graph.
 
-| Refused | Lifted by |
-|---|---|
-| A commit without nodes, over a graph that has some | `--allow-empty` |
-| A load that deletes more than 100 nodes and more than half of the graph | `--max-deletes N` |
-| A commit that does not come after the one that the graph is at, or any commit when the clone lacks that one | `--allow-rewind` |
-
-A load that did not end is finished whatever it deletes, because the graph lies between two commits. The nodes that the commit of that load lacks do not count as deletes, also those that somebody made by hand.
+A commit that does not come after the one that the graph is at is refused before anything is written, and so is any commit when the clone lacks that one. `--allow-rewind` loads it all the same. After a load that did not end, the commit that it leads to counts as the one that the graph is at.
 
 ### gse check
 
@@ -771,7 +767,7 @@ a rule takes its answer from the commit alone: `sorted(...)` gives a set one ord
 
 `gse plan --from-graph <ref>` compares the commit with what the database holds. Applying it removes all drift, labels and properties of other programs on staged nodes included. A staged node without a key and the copy of a relationship go too. No op can name these, so the plan lists them under `Strays`, and `gse apply` removes them first. `--foreign` covers the relationships of other programs on such a node as well. The plan is refused once a load has moved the graph.
 
-Such a plan knows the nodes of the graph and not the records behind them. It deletes a node under `on_delete = "block"` that the commit still refers to, and replaces a node whose key only the rules changed. It has no warning for another key, another parent or a path that led to a record before. `gse plan <from> <to>` makes these checks, and so does `gse load` when it can compile the commit that the graph is at.
+Such a plan knows the nodes of the graph and not the records behind them. It replaces a node whose key only the rules changed, and has no warning for another key, another parent or a path that led to a record before. `gse plan <from> <to>` makes these checks, and so does `gse load` when it can compile the commit that the graph is at.
 
 ### gse clear
 
@@ -799,10 +795,10 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | Option | For |
 |---|---|
 | `--repo <path>` | `plan`, `load`, `check`, `show`: the data repository, by default the current folder |
-| `--database <name>` | All but `show`: a database of the server other than its default one |
+| `--database <name>` | All but `show`: a database of the server, in place of that of [`NEO4J_DATABASE`](#settings) |
 | `--out <file>` | `plan`: another name for the plan file |
 | `--print-plan` | `plan`, `load`: every op, in place of the [short form](#the-printed-plan) |
-| `--allow-empty`, `--max-deletes N`, `--allow-rewind` | `load`: the guards |
+| `--allow-rewind` | `load`: a commit that does not come after the one that the graph is at |
 | `--foreign fail` or `detach`, `--transaction-rows N`, `--takeover-wait <seconds>` | `apply`, `load` |
 | `--timeout <seconds>` | `apply`, `load`, `clear`: [a time limit](#a-time-limit) for each transaction, by default the server's own |
 | `--no-cache` | `plan`, `load`, `check`, `show`: evaluate every record, without [the cache](#the-cache) |
@@ -814,7 +810,7 @@ A `<ref>` that is left out is `HEAD`. `python -m graphstage` is the same command
 | 0 | Success. For `check`, the graph equals its commit |
 | 1 | `check`: the graph differs, or `--fresh` found a difference |
 | 2 | A failure, a plan with errors, or a wrong argument |
-| 3 | `load`: a guard refused. `ledger`: a load has not ended |
+| 3 | `load`: the commit needs `--allow-rewind`. `ledger`: a load has not ended |
 | 130 | Ctrl-C. `apply`, `load` and `clear` stop between two statements and roll back the open transaction. A second Ctrl-C quits at once |
 
 Messages go to standard error, and plans and results to standard output.
@@ -871,9 +867,11 @@ from graphstage.load import check_graph, load
 compiler = Compiler("path/to/repository")
 print(render_plan(compiler.plan("HEAD~1", "HEAD")))
 
-with connect(resolve_settings()) as driver:
-    load(driver, compiler, "HEAD")
-    print(check_graph(driver, compiler).is_equal)
+settings = resolve_settings()
+
+with connect(settings) as driver:
+    load(driver, compiler, "HEAD", settings.database)
+    print(check_graph(driver, compiler, settings.database).is_equal)
 ```
 
 | Name | Does |
@@ -899,7 +897,6 @@ An error leaves the plan without ops, and a warning does not. `gse show <path>` 
 |---|---|---|---|
 | `BAD_REFERENCE` | Error | A value of an `EdgeRule` or a `node.refer` cannot be a key, a list of them is empty, or an entry lacks the field of `key_from` or `type_from` | Correct the value or the entry |
 | `BAD_VALUE` | Error | A value that no property, key, label or type can hold: no value, an empty or mixed list, a mapping, a date as a key | Correct it, or take a mapping with `flatten`, `ignore_fields`, `key_from` or `project`. The message has the line to write |
-| `BLOCKED_DELETE` | Error | A node goes while records still refer to it, under `on_delete = "block"` | Change the references in the same commit |
 | `BROKEN_PATH` | Warning | A field holds a path that led to a record before, or that is one slip away from that of a record | Write the path that the message names, or take the field out when the record is gone |
 | `DANGLING_REF` | Error | No node has the key, or the one that has it lacks the labels of `target` | Correct the key, add the record, or use `on_missing="defer"` |
 | `DUPLICATE_KEY` | Error | Several records have one key | Change all but one, and the references to them |

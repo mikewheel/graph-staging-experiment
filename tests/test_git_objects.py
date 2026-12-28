@@ -23,7 +23,6 @@ AGENCIES = """
 class Agencies(NodeManifest):
     label = "Agency"
     identity = FieldIdentity("id")
-    on_delete = "cascade"
 
     def matches(self, ctx):
         return ctx.path.startswith("agencies/")

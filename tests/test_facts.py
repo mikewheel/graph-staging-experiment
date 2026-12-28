@@ -1455,15 +1455,6 @@ def test_the_declared_names_that_applied_are_noted(tmp_path):
     ]
 
 
-def test_a_delete_is_blocked_unless_every_manifest_allows_it(tmp_path):
-    allows = '\n    on_delete = "cascade"\n'
-    places = REFUGES.replace("Refuges", "Places")
-
-    assert refuge(tmp_path, {}).on_delete == "block"
-    assert refuge(tmp_path, {}, REFUGES + allows).on_delete == "cascade"
-    assert refuge(tmp_path, {}, REFUGES + allows + places).on_delete == "block"
-
-
 def test_a_rule_can_read_the_bytes_of_the_files_of_its_record(tmp_path):
     lines = """
     def project(self, ctx, node):

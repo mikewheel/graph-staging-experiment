@@ -8,12 +8,14 @@ import sys
 
 import pytest
 
-from graphstage import settings
+from graphstage import __main__ as cli
+from graphstage import db, settings
 from graphstage.db import connect, resolve_settings
+from graphstage.staged import Cleared
 
 pytestmark = pytest.mark.compiler
 
-NAMES = ("LOCAL_NEO4J_URI", "LOCAL_NEO4J_USER", "LOCAL_NEO4J_PASSWORD")
+NAMES = ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "NEO4J_DATABASE")
 
 
 @pytest.fixture()
@@ -30,25 +32,102 @@ def environment(monkeypatch, tmp_path):
     return monkeypatch
 
 
+def values(found: settings.Neo4jSettings) -> tuple:
+    """The four settings, in the order of `NAMES`."""
+    return found.uri, found.user, found.password, found.database
+
+
+IN_THE_FILE = ("bolt://reserves.example:7700", "ranger", "otter", "refuges")
+IN_THE_ENVIRONMENT = ("bolt://tracks.example:7701", "warden", "heron", "tracks")
+
+
+def write_settings(folder) -> None:
+    (folder / ".env").write_text("".join(
+        f"{name}={value}\n"
+        for name, value in zip(NAMES, IN_THE_FILE)
+    ))
+
+
 def test_without_a_setting_the_database_is_the_local_one(environment):
     found = resolve_settings()
 
-    assert (found.uri, found.user, found.password) == ("neo4j://127.0.0.1:7687", "neo4j", "")
+    assert values(found) == ("neo4j://127.0.0.1:7687", "neo4j", "", None)
     assert found.rewritten is False
 
 
-def test_the_environment_wins_over_the_file(environment, tmp_path):
-    (tmp_path / ".env").write_text(
-        "LOCAL_NEO4J_URI=bolt://reserves.example:7700\nLOCAL_NEO4J_USER=ranger\nLOCAL_NEO4J_PASSWORD=otter\n"
-    )
-    environment.setenv("LOCAL_NEO4J_USER", "warden")
-    found = resolve_settings()
+def test_each_setting_is_read_from_the_file(environment, tmp_path):
+    write_settings(tmp_path)
 
-    assert (found.uri, found.user, found.password) == ("bolt://reserves.example:7700", "warden", "otter")
+    assert values(resolve_settings()) == IN_THE_FILE
+
+
+@pytest.mark.parametrize("place", range(len(NAMES)), ids=NAMES)
+def test_the_environment_wins_over_the_file(
+    environment,
+    tmp_path,
+    place,
+):
+    write_settings(tmp_path)
+    environment.setenv(NAMES[place], IN_THE_ENVIRONMENT[place])
+    expected = list(IN_THE_FILE)
+    expected[place] = IN_THE_ENVIRONMENT[place]
+
+    assert values(resolve_settings()) == tuple(expected)
+
+
+def test_an_empty_name_is_the_default_database_of_the_server(
+    environment,
+    tmp_path,
+):
+    (tmp_path / ".env").write_text("NEO4J_DATABASE=\n")
+
+    assert resolve_settings().database is None
+
+    write_settings(tmp_path)
+    environment.setenv("NEO4J_DATABASE", "")
+
+    assert resolve_settings().database is None
+
+
+@pytest.mark.parametrize(
+    "setting, option, database, shown",
+    [
+        (None, None, None, "the default database"),
+        ("", None, None, "the default database"),
+        ("refuges", None, "refuges", "database refuges"),
+        (None, "tracks", "tracks", "database tracks"),
+        ("refuges", "tracks", "tracks", "database tracks"),
+        ("refuges", "", None, "the default database"),
+    ],
+)
+def test_the_option_wins_over_the_setting_and_the_command_says_where_it_writes(
+    environment,
+    capsys,
+    setting,
+    option,
+    database,
+    shown,
+):
+    pytest.importorskip("neo4j")
+    cleared = []
+
+    def clear(driver, name, **options):
+        cleared.append(name)
+
+        return Cleared(0, 0)
+
+    environment.setattr(db, "clear_graph", clear)
+
+    if setting is not None:
+        environment.setenv("NEO4J_DATABASE", setting)
+
+    assert cli.main(["clear", *([] if option is None else ["--database", option])]) == 0
+    assert cleared == [database]
+    assert capsys.readouterr().err == f"target: neo4j://127.0.0.1:7687, {shown}, user neo4j\n"
 
 
 def test_a_file_can_be_named(environment, tmp_path):
-    (tmp_path / "reserves.env").write_text("LOCAL_NEO4J_URI=bolt://reserves.example\n")
+    (tmp_path / "reserves.env").write_text("NEO4J_URI=bolt://reserves.example\n")
 
     assert resolve_settings(tmp_path / "reserves.env").uri == "bolt://reserves.example:7687"
 
@@ -72,7 +151,7 @@ def test_the_address_is_given_as_scheme_host_and_port(
     written,
     uri,
 ):
-    environment.setenv("LOCAL_NEO4J_URI", written)
+    environment.setenv("NEO4J_URI", written)
 
     assert resolve_settings().uri == uri
 
@@ -101,9 +180,9 @@ def test_an_address_that_cannot_be_used_is_refused_without_being_shown(
     environment,
     address,
 ):
-    environment.setenv("LOCAL_NEO4J_URI", address)
+    environment.setenv("NEO4J_URI", address)
 
-    with pytest.raises(ValueError, match="LOCAL_NEO4J_URI must hold a scheme, a host and a port") as refused:
+    with pytest.raises(ValueError, match="NEO4J_URI must hold a scheme, a host and a port") as refused:
         resolve_settings()
 
     assert "s3cret" not in str(refused.value)
@@ -112,7 +191,7 @@ def test_an_address_that_cannot_be_used_is_refused_without_being_shown(
 
 
 def test_the_settings_print_without_the_password(environment):
-    environment.setenv("LOCAL_NEO4J_PASSWORD", "s3cret")
+    environment.setenv("NEO4J_PASSWORD", "s3cret")
 
     assert "s3cret" not in repr(resolve_settings())
 
@@ -123,19 +202,19 @@ def test_a_local_host_is_the_host_machine_inside_a_container(
     host,
 ):
     environment.setattr(settings, "in_container", lambda: True)
-    environment.setenv("LOCAL_NEO4J_URI", f"bolt://{host}:7700")
+    environment.setenv("NEO4J_URI", f"bolt://{host}:7700")
     found = resolve_settings()
 
     assert (found.uri, found.rewritten) == ("bolt://host.docker.internal:7700", True)
 
-    environment.setenv("LOCAL_NEO4J_URI", "bolt://reserves.example:7700")
+    environment.setenv("NEO4J_URI", "bolt://reserves.example:7700")
 
     assert resolve_settings().rewritten is False
 
 
 def test_a_driver_for_these_settings_connects_when_it_is_used(environment):
     exceptions = pytest.importorskip("neo4j.exceptions")
-    environment.setenv("LOCAL_NEO4J_URI", "bolt://127.0.0.1:1")
+    environment.setenv("NEO4J_URI", "bolt://127.0.0.1:1")
 
     with connect(resolve_settings()) as driver, pytest.raises(exceptions.ServiceUnavailable):
         driver.verify_connectivity()

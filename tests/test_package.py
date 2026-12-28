@@ -68,7 +68,7 @@ def test_a_caller_can_catch_every_exception_of_the_package_by_its_base():
         graphstage.DocumentError(((1, "yes reads as true"), (None, "no line"))),
         graphstage.RulesError((graphstage.CompileError("PARSE_ERROR", "a.yaml", "holds nothing"),)),
         graphstage.PlanUnappliable((graphstage.CompileError("PARSE_ERROR", "a.yaml", "holds nothing"),)),
-        graphstage.LoadRefused("deletes too much", "max_deletes", {"deleted": 7}),
+        graphstage.LoadRefused("does not come after 1a2b3c4", "allow_rewind", {"from": "1a2b3c4", "to": "5d6e7f8"}),
         graphstage.PlanFormatError("no plan"),
     ],
     ids=lambda error: type(error).__name__,

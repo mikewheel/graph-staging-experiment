@@ -17,11 +17,12 @@ Arguments after the recipe name go to pytest, as in `just test -k nesting -x`. O
 
 ### The database
 
-The database tests delete everything in the database that they reach, before and after each test. `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER` and `LOCAL_NEO4J_PASSWORD` name it, in the environment or in the repository's `.env`.
+The database tests delete everything in the database that they reach, before and after each test. `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` name it, in the environment or in the repository's `.env`. `cypher-shell` reads the same names, so look at what your shell sets before you run `pytest` outside the container.
 
 | Setting | Effect |
 |---|---|
-| `LOCAL_NEO4J_URI` is not set, or nothing answers there | The database tests are skipped |
+| `NEO4J_URI` is not set, or nothing answers there | The database tests are skipped |
+| `NEO4J_DATABASE` is set | They are skipped, because they use the default database of the server |
 | `GRAPHSTAGE_NEEDS_NEO4J=1` | They fail instead. The workflow sets it to notice a database that did not start |
 
 `just neo4j` starts an empty Neo4j that the dev container reaches at `neo4j://neo4j:7687`. It takes a release as its argument. Run `just neo4j-down` before a change of release, because an older one cannot open the data of a newer one:
@@ -130,7 +131,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_layout_tool.py` | `tools/check_layout.py`, and that the repository follows its rules |
 | `test_package.py` | The version, and the names that a dependent project imports |
 | `test_scripts.py` | `scripts/driver_loop.py` ends, and says whether the installed driver loops |
-| `test_compose_file.py` | The ports of `docker-compose.yml`, and the release of its Neo4j |
+| `test_compose_file.py` | The ports of `docker-compose.yml`, and the release and the variables of its Neo4j |
 
 ## The demo repository
 
@@ -155,7 +156,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | C4 | Point carol's `mentor` at `people/robert.yaml` | One relationship is deleted and one created |
 | D1 | Add `employees.py`, and frank and heidi with an `employee_no` | Two nodes with the labels `Person` and `Employee` |
 | D2 | Remove frank's `employee_no` | The property and the label `Employee` go |
-| E1 | Delete `teams/analytics.yaml`, under `on_delete = "cascade"` | The team and the relationship from alicia are deleted, and the reference is pending |
+| E1 | Delete `teams/analytics.yaml`, which alicia still names | The team and the relationship from alicia are deleted, and the reference is pending under `on_missing="defer"` |
 | E2 | Change alice's `team` to `mna` | One changed property and one new relationship |
 | F1 | Add `projects.py` and the folder `projects/atlas` | One node with the fields of `project.yaml` and `budget.yaml`. Dates without quotes are dates |
 | F2 | List the members of atlas, with a role and a start date | Two `HAS_MEMBER` with properties |
@@ -173,9 +174,9 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `b3-conflict` | B2 | Two manifests take grace and give different keys | Refused with `IDENTITY_CONFLICT` |
 | `b3-agree` | B2 | The two manifests give one key | One node with both labels, and a `SEVERAL_KINDS` warning |
 | `b4-duplicate-key` | B2 | Add ivan with the id of bob | Refused with `DUPLICATE_KEY` |
-| `e1-block` | D2 | Set `on_delete = "block"` for teams, then delete the analytics team | Nothing, then refused with `BLOCKED_DELETE` |
+| `e1-fail` | D2 | Take `on_missing="defer"` out of the rule for the team of a person, then delete the analytics team | Nothing, then refused with `DANGLING_REF` |
 
-The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branches the labels are `B3-CONFLICT`, `B3-AGREE`, `B4-DUP`, `E1-BLOCK-1` and `E1-BLOCK-2`.
+The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branches the labels are `B3-CONFLICT`, `B3-AGREE`, `B4-DUP`, `E1-FAIL-1` and `E1-FAIL-2`.
 
 ## Support modules
 

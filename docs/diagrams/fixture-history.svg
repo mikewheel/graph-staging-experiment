@@ -29,8 +29,8 @@
 <path d="M490 158 L490 216 L564 216" fill="none" stroke="#6e7781" stroke-width="1.8" stroke-linejoin="round"/>
 <circle cx="527" cy="216" r="6" fill="#ffffff" stroke="#6e7781" stroke-width="1.75"/>
 <circle cx="564" cy="216" r="6" fill="#ffffff" stroke="#6e7781" stroke-width="1.75"/>
-<text x="580" y="220" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#1f2328" text-anchor="start" xml:space="preserve">e1-block</text>
-<text x="648.4" y="220" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start" xml:space="preserve">the rules block the delete of a team: refused</text>
+<text x="580" y="220" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#1f2328" text-anchor="start" xml:space="preserve">e1-fail</text>
+<text x="641.1" y="220" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start" xml:space="preserve">a required team is deleted: refused</text>
 <path d="M268 158 L268 252 L305 252" fill="none" stroke="#6e7781" stroke-width="1.8" stroke-linejoin="round"/>
 <circle cx="305" cy="252" r="6" fill="#ffffff" stroke="#6e7781" stroke-width="1.75"/>
 <text x="321" y="256" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#1f2328" text-anchor="start" xml:space="preserve">b3-conflict</text>

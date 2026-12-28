@@ -77,7 +77,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 |---|---|
 | `load.py` | `load`, `check_graph` and `plan_from_graph`: which plan a database needs |
 | `db.py` | `apply_plan`: the transactions of one plan |
-| `settings.py` | The address of the database, and the connection |
+| `settings.py` | The server and the database, and the connection |
 | `ledger.py` | The node that records the commit of the graph, and the mark of a load that has not ended |
 | `constraints.py` | The two uniqueness constraints |
 | `statements.py` | From ops to Cypher, in batches |
@@ -156,7 +156,7 @@ A rule that reads a clock breaks the claim that `evaluate` is pure, and the cach
 `plan_between` in `step.py`:
 
 1. `diff` gives the ops between the two graphs.
-2. The checks look at what each commit alone cannot show: a node that is deleted while others refer to it, a path that leads to no record any more, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
+2. The checks look at what each commit alone cannot show: a path that leads to no record any more, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
 3. `Plan` sorts the ops into the phases of `order.py`: create nodes, set properties and labels, create relationships, delete relationships, delete nodes.
 
 A plan with an error holds no ops. For every other pair of commits the plan leads from one graph to the other:

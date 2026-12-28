@@ -15,8 +15,9 @@
 
 `python -m graphstage` runs the same command. The exit status is 0 for success
 and 2 for a failure, with one `error:` message on standard error. `gse check`
-gives 1 for a difference, a guard of `gse load` gives 3, and so does
-`gse ledger` when a load has not ended. Ctrl-C gives 130.
+gives 1 for a difference. `gse load` gives 3 for a commit that needs
+`--allow-rewind`, and `gse ledger` gives 3 when a load has not ended. Ctrl-C
+gives 130.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
@@ -228,9 +230,10 @@ def _on_interrupt(handler: Callable) -> Iterator[bool]:
 
 @contextmanager
 def _database(args: argparse.Namespace, *, writes: bool) -> Iterator[tuple]:
-    """The driver, and the function that says whether Ctrl-C has arrived. A
-    command that writes says first where to. What goes wrong with the
-    connection is raised as a _Failure that names the server."""
+    """The driver, the name of the database or None for the default one of the
+    server, and the function that says whether Ctrl-C has arrived. A command
+    that writes says first where to. What goes wrong with the connection is
+    raised as a _Failure that names the server."""
     try:
         import neo4j
     except ImportError as exc:
@@ -245,11 +248,14 @@ def _database(args: argparse.Namespace, *, writes: bool) -> Iterator[tuple]:
     except (OSError, ValueError) as exc:
         raise _Failure(
             "cannot read the database settings from the environment and ./.env "
-            f"(LOCAL_NEO4J_URI, LOCAL_NEO4J_USER, LOCAL_NEO4J_PASSWORD): {exc}"
+            f"(NEO4J_URI, NEO4J_USERNAME, NEO4J_PASSWORD, NEO4J_DATABASE): {exc}"
         ) from exc
 
+    if args.database is not None:
+        settings = replace(settings, database=args.database or None)
+
     if writes:
-        name = f"database {args.database}" if args.database else "the default database"
+        name = f"database {settings.database}" if settings.database else "the default database"
         _say(visible(f"target: {settings.uri}, {name}, user {settings.user}"), error=True)
 
     where = f"database at {settings.uri} (user {settings.user!r})"
@@ -257,11 +263,11 @@ def _database(args: argparse.Namespace, *, writes: bool) -> Iterator[tuple]:
     with connect(settings) as driver:
         try:
             with _held_interrupt() if writes else _quitting_interrupt() as stopped:
-                yield driver, stopped
+                yield driver, settings.database, stopped
         except neo4j.exceptions.AuthError as exc:
             raise _Failure(
-                f"{where}: the server refused the user or the password; correct LOCAL_NEO4J_USER and "
-                f"LOCAL_NEO4J_PASSWORD: {_one_line(exc.message or exc)}"
+                f"{where}: the server refused the user or the password; correct NEO4J_USERNAME and "
+                f"NEO4J_PASSWORD: {_one_line(exc.message or exc)}"
             ) from exc
         except neo4j.exceptions.IncompleteCommit as exc:
             raise _Failure(f"{where}: {_one_line(exc)}") from exc
@@ -273,7 +279,7 @@ def _database(args: argparse.Namespace, *, writes: bool) -> Iterator[tuple]:
                 raise
 
             is_away = is_unresolved or isinstance(exc, neo4j.exceptions.ServiceUnavailable)
-            advice = "; start the database, or correct LOCAL_NEO4J_URI" if is_away else ""
+            advice = "; start the database, or correct NEO4J_URI" if is_away else ""
 
             raise _Failure(f"{where}: {type(exc).__name__}: {_one_line(exc)}{advice}") from exc
 
@@ -300,10 +306,10 @@ def _plan(args: argparse.Namespace) -> int:
     if args.from_graph is not None:
         compiled = compiler.compile(args.from_graph)
 
-        with _database(args, writes=False) as (driver, _):
+        with _database(args, writes=False) as (driver, database, _):
             from .load import plan_from_graph
 
-            plan = plan_from_graph(driver, compiled, args.database)
+            plan = plan_from_graph(driver, compiled, database)
     else:
         plan = compiler.plan(args.from_ref, args.to_ref if args.init is None else args.init)
 
@@ -349,14 +355,14 @@ def _apply(args: argparse.Namespace) -> int:
     if plan.errors:
         raise PlanUnappliable(plan.errors, plan.warnings)
 
-    with _database(args, writes=True) as (driver, stopped), _telling_progress() as tell:
+    with _database(args, writes=True) as (driver, database, stopped), _telling_progress() as tell:
         from .db import apply_plan
 
-        _say_wait(driver, args)
+        _say_wait(driver, database, args.takeover_wait)
         applied = apply_plan(
             driver,
             plan,
-            args.database,
+            database,
             foreign=args.foreign,
             transaction_rows=args.transaction_rows,
             takeover_wait=args.takeover_wait,
@@ -370,17 +376,21 @@ def _apply(args: argparse.Namespace) -> int:
     return 0
 
 
-def _say_wait(driver, args: argparse.Namespace) -> None:
+def _say_wait(
+    driver,
+    database: str | None,
+    takeover_wait: float,
+) -> None:
     """Say how long the process of a load that has not ended is waited for."""
     from .db import read_ledger
 
-    ledger = read_ledger(driver, args.database)
+    ledger = read_ledger(driver, database)
     mark = ledger and ledger.loading
 
     if mark and mark.id:
         _say(
             f"{mark} has not ended; it is taken over once it has stored nothing for "
-            f"{args.takeover_wait:g} s (`--takeover-wait 0` waits for no other process)",
+            f"{takeover_wait:g} s (`--takeover-wait 0` waits for no other process)",
             error=True,
         )
 
@@ -407,17 +417,15 @@ def _load(args: argparse.Namespace) -> int:
                 error=True,
             )
 
-    with _database(args, writes=True) as (driver, stopped), _telling_progress() as tell:
+    with _database(args, writes=True) as (driver, database, stopped), _telling_progress() as tell:
         from .load import load
 
-        _say_wait(driver, args)
+        _say_wait(driver, database, args.takeover_wait)
         loaded = load(
             driver,
             compiler,
             args.ref,
-            args.database,
-            allow_empty=args.allow_empty,
-            max_deletes=args.max_deletes,
+            database,
             allow_rewind=args.allow_rewind,
             foreign=args.foreign,
             transaction_rows=args.transaction_rows,
@@ -493,11 +501,11 @@ def _check(args: argparse.Namespace) -> int:
     compiler = _compiler_of(args)
     wanted = None if args.ref is None else str(resolve_commit(compiler.repo, args.ref).id)
 
-    with _database(args, writes=False) as (driver, _):
+    with _database(args, writes=False) as (driver, database, _):
         from .db import read_ledger
         from .load import check_graph
 
-        ledger = read_ledger(driver, args.database)
+        ledger = read_ledger(driver, database)
 
         if wanted and ledger and ledger.applied_ref and ledger.applied_ref != wanted:
             raise _Failure(
@@ -505,7 +513,7 @@ def _check(args: argparse.Namespace) -> int:
                 f"`gse load {args.ref}`"
             )
 
-        checked = check_graph(driver, compiler, args.database, limit=args.limit)
+        checked = check_graph(driver, compiler, database, limit=args.limit)
 
     at = checked.commit[:7]
 
@@ -606,10 +614,10 @@ def _commits_of(ref: str) -> list[str]:
 
 
 def _ledger(args: argparse.Namespace) -> int:
-    with _database(args, writes=False) as (driver, _):
+    with _database(args, writes=False) as (driver, database, _):
         from .db import read_ledger
 
-        ledger = read_ledger(driver, args.database)
+        ledger = read_ledger(driver, database)
 
     if ledger is None:
         raise _Failure(NO_LEDGER)
@@ -625,10 +633,10 @@ def _ledger(args: argparse.Namespace) -> int:
 
 
 def _clear(args: argparse.Namespace) -> int:
-    with _database(args, writes=True) as (driver, stopped):
+    with _database(args, writes=True) as (driver, database, stopped):
         from .db import clear_graph
 
-        cleared = clear_graph(driver, args.database, timeout=args.timeout, stopped=stopped)
+        cleared = clear_graph(driver, database, timeout=args.timeout, stopped=stopped)
 
     _say(
         f"cleared: {cleared.nodes} node(s), and with them {cleared.foreign_relationships} relationship(s) "
@@ -723,15 +731,10 @@ def _parser() -> argparse.ArgumentParser:
 
     load = command(
         "load", _load, "bring the database to a commit",
-        "It plans from wherever the graph is, and finishes a load that did not end. The exit status is 3 when "
-        "one of the guards --allow-empty, --max-deletes and --allow-rewind refuses the load.",
+        "It plans from wherever the graph is, and finishes a load that did not end. The exit status is 3 for a "
+        "commit that does not come after the one that the graph is at, unless --allow-rewind is given.",
     )
     load.add_argument("ref", nargs="?", default="HEAD", help="the commit to load (HEAD)")
-    load.add_argument("--allow-empty", action="store_true", help="load a commit without nodes over a graph")
-    load.add_argument(
-        "--max-deletes", metavar="N", type=_number_from(0),
-        help="delete up to N nodes (100, or half of the nodes if that is more)",
-    )
     load.add_argument(
         "--allow-rewind", action="store_true",
         help="load a commit that does not come after the one that the graph is at",
@@ -798,7 +801,10 @@ def _parser() -> argparse.ArgumentParser:
         )
 
     for connecting in (plan, apply, load, check, ledger, clear):
-        connecting.add_argument("--database", metavar="name", help="a database of the server (its default one)")
+        connecting.add_argument(
+            "--database", metavar="name",
+            help="a database of the server (that of NEO4J_DATABASE, or else its default one)",
+        )
 
     return parser
 
@@ -810,6 +816,8 @@ What the command adds to a refusal that can pass by itself, such as a deadlock
 or a wait for a lock that ran out of time.
 """
 RUN_AGAIN = "; this can pass by itself, so run the same command again"
+
+DATABASE_NOT_FOUND = "Neo.ClientError.Database.DatabaseNotFound"
 
 # What the errors of a commit or of a plan mean for each command that cannot carry on.
 WITH_ERRORS = {
@@ -842,9 +850,12 @@ def _error_text(exc: Exception, args: argparse.Namespace) -> str:
         return f"error: {visible_block(text, '')}"
 
     if isinstance(exc, ApplyError):
-        again = RUN_AGAIN if exc.retryable else ""
+        advice = RUN_AGAIN if exc.retryable else ""
 
-        return f"error: {visible_block(text + again, '  ')}"
+        if exc.code == DATABASE_NOT_FOUND:
+            advice = "; correct NEO4J_DATABASE or `--database`"
+
+        return f"error: {visible_block(text + advice, '  ')}"
 
     return f"error: {visible(text)}"
 

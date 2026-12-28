@@ -410,7 +410,6 @@ class Tracks(NodeManifest):
     layout = any_of(File(), Folder("track.yaml"))
     parent_edges = [ParentEdge("HAS_TRACK", parent="refuges", start="parent")]
     parent_required = True
-    on_delete = "cascade"
     flatten = {"surface": ""}
     ignore_fields = ("notes", "sources[].url")
 
@@ -441,7 +440,7 @@ def test_the_rules_hold_what_the_manifests_declare(tmp_path):
 
     assert (agencies.dataset, agencies.qualname) == ("reserves/agencies", "reserves/agencies.Agencies")
     assert (agencies.file, agencies.folder, agencies.identity) == (True, None, None)
-    assert (agencies.on_delete, agencies.parent_required) == ("block", False)
+    assert agencies.parent_required is False
     assert not agencies.projects
     assert refuges.labels == {"Refuge"}
     assert refuges.identity == FieldIdentity("id")
@@ -461,7 +460,7 @@ def test_a_manifest_can_take_files_and_folders_and_set_every_attribute(
 
     assert tracks.labels == {"Place", "Track"}
     assert (tracks.file, tracks.folder) == (True, Folder("track.yaml"))
-    assert (tracks.parent_required, tracks.on_delete, tracks.projects) == (True, "cascade", True)
+    assert (tracks.parent_required, tracks.projects) == (True, True)
     assert dict(tracks.flatten) == {"surface": ""}
     assert tracks.ignore_fields == ("notes", "sources[].url")
 
@@ -664,7 +663,7 @@ def test_a_manifest_that_adds_a_label_says_to_which_records(tmp_path):
         ("edge = []", "edges"),
         ("parent_edge = []", "parent_edges"),
         ("parentRequired = True", "parent_required"),
-        ('ondelete = "cascade"', "on_delete"),
+        ('ignorefields = ("notes",)', "ignore_fields"),
         ("def match(self, ctx): return False", "matches"),
         ("def projcet(self, ctx, node): pass", "project"),
         ("def parent_require(self, ctx): return True", "parent_required"),
@@ -791,7 +790,7 @@ def test_a_base_class_without_a_label_is_told_about_abstract(tmp_path):
 
 def test_a_mistake_in_a_base_class_is_one_error(tmp_path):
     """Both manifests inherit it, and the author corrects it once."""
-    wrong = 'folder = None\n    on_delete = "keep"\n    lables = ("Record",)'
+    wrong = 'folder = None\n    parent_required = "yes"\n    lables = ("Record",)'
     errors = refusals(tmp_path, {"places.py": EXTENDS_RECORD.replace("folder = None", wrong)})
 
     assert [
@@ -799,7 +798,7 @@ def test_a_mistake_in_a_base_class_is_one_error(tmp_path):
         for error in errors
     ] == [
         "manifests/places.py: Record.lables is no attribute of a manifest",
-        'manifests/places.py: Record.on_delete must be "block" or "cascade"',
+        "manifests/places.py: Record.parent_required must be True",
     ]
 
 
@@ -819,12 +818,12 @@ def test_a_mistake_in_a_constructor_is_named_at_the_class_that_makes_it(
     own = '''label = "Region"
 
     def __init__(self):
-        self.on_delete = "keep"
+        self.parent_required = "yes"
 '''
-    text = EXTENDS_RECORD.replace("folder = None", 'on_delete = "cascade"')
+    text = EXTENDS_RECORD.replace("folder = None", "parent_required = True")
     (error,) = refusals(tmp_path, {"places.py": text.replace('label = "Region"', own)})
 
-    assert error.startswith('manifests/places.py: Regions.on_delete must be "block" or "cascade"')
+    assert error.startswith("manifests/places.py: Regions.parent_required must be True, False or a method (self, ctx)")
 
 
 # --- which nodes a rule takes ---------------------------------------------------
@@ -990,12 +989,12 @@ def test_a_wrong_target_is_reported_beside_other_problems(tmp_path):
 
 
 def test_a_manifest_reports_its_other_problems_beside_a_wrong_label(tmp_path):
-    errors = refusals(tmp_path, manifest('label = "Long Track"; on_delete = "keep"'))
+    errors = refusals(tmp_path, manifest('label = "Long Track"; parent_required = "yes"'))
 
     assert [
         error.partition(" must")[0]
         for error in errors
-    ] == ["manifests/tracks.py: Tracks.label", "manifests/tracks.py: Tracks.on_delete"]
+    ] == ["manifests/tracks.py: Tracks.label", "manifests/tracks.py: Tracks.parent_required"]
 
 
 @pytest.mark.parametrize(
