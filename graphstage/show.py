@@ -38,7 +38,7 @@ def find(compiled: Compiled, what: str) -> list[Source]:
 
 def _as_path(what: str) -> str:
     """A path as git writes it. A shell completes a folder with a slash."""
-    return what.removeprefix("./").rstrip("/")
+    return what.removeprefix("./").strip("/")
 
 
 def _paths(source: Source) -> set[str]:

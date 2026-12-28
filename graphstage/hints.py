@@ -217,16 +217,10 @@ class Hints:
         known: Iterable[str],
         found: dict[str, str | None],
     ) -> str | None:
-        """The first of the known names that `name` is close to, or None. Two
-        numbered ones, such as track-12 and track-13, are no misspelling of one
-        another. `found` holds the answers so far."""
+        """The first of the known names that `name` is close to, or None.
+        `found` holds the answers so far."""
         if name not in found and len(found) < _MOST_SEARCHES:
-            digits = re.sub(r"\D", "", name)
-            found[name] = near(name, sorted(
-                other
-                for other in known
-                if re.sub(r"\D", "", other) == digits
-            ))
+            found[name] = near(name, sorted(known))
 
         return found.get(name)
 

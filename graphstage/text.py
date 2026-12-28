@@ -162,15 +162,22 @@ def near(name: str, known: Iterable[str]) -> str | None:
 
     Close is one letter added, left out, changed or swapped with its
     neighbour, a final `s` or `es`, or a difference in letter case and
-    underscores alone."""
+    underscores alone. Two numbered names, such as track-12 and track-13, are
+    no misspelling of one another."""
+    digits = _digits_of(name)
+
     return next(
         (
             other
             for other in known
-            if other != name and _is_close(name, other)
+            if other != name and _digits_of(other) == digits and _is_close(name, other)
         ),
         None,
     )
+
+
+def _digits_of(name: str) -> str:
+    return re.sub(r"\D", "", name)
 
 
 def close_to(name: str, known: Iterable[str]) -> str:

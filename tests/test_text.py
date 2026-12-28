@@ -1,10 +1,10 @@
-"""How a message quotes a value."""
+"""How a message quotes a value, and which known name it calls close."""
 
 from datetime import date, datetime, time
 
 import pytest
 
-from graphstage.text import shown
+from graphstage.text import near, shown
 
 pytestmark = pytest.mark.compiler
 
@@ -46,3 +46,19 @@ def test_a_value_that_cannot_be_printed_is_quoted_by_its_type():
     assert shown(Lazy()) == "<Lazy object>"
     assert shown([Lazy()]) == "<list object>"
     assert shown(10**5000).startswith("<an integer of 16610 bits>")
+
+
+@pytest.mark.parametrize(
+    ("name", "known", "close"),
+    [
+        ("quilbrook", ["otterbank", "quillbrook"], "quillbrook"),
+        ("Open_Hours", ["openhours"], "openhours"),
+        ("track-12", ["track-13", "track-1", "track-2"], None),
+        ("trakc-12", ["track-13", "track-12"], "track-12"),
+        ("refuge-marsh/7", ["refuge-marsh/1", "refuge-marsh"], None),
+        ("track-12", ["track-12"], None),
+    ],
+)
+def test_a_name_is_close_to_one_with_the_same_digits(name, known, close):
+    """Two numbered records are no misspelling of one another."""
+    assert near(name, known) == close

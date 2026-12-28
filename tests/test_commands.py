@@ -847,6 +847,13 @@ def test_show_says_why_a_key_or_a_path_has_no_record(gse, data, what, reason):
     assert reason in gse("show", what, "--repo", data.path).error()
 
 
+def test_show_takes_a_path_that_starts_at_the_root_folder(gse, data):
+    of_the_folder = gse("show", "refuges/otterbank", "--repo", data.path)
+
+    assert of_the_folder.status == 0
+    assert gse("show", "/refuges/otterbank/", "--repo", data.path) == of_the_folder
+
+
 def test_show_names_the_record_whose_key_is_missing(gse, tmp_path):
     mini_repo(tmp_path / "data", FIRST | {"refuges/quillbrook/refuge.yaml": "name: Quillbrook\n"})
 
