@@ -1,6 +1,6 @@
 # Building a knowledge graph with graphstage
 
-Instructions for a coding agent that is asked to build or update a knowledge graph with graphstage. The [reference](SPEC.md) has every rule, option and error code. From a copy of this file, read it at https://github.com/mikewheel/graph-staging-experiment/blob/v0.3.0/SPEC.md. To work on graphstage itself, start from the [README](README.md).
+Instructions for a coding agent that is asked to build or update a knowledge graph with graphstage. The [reference](SPEC.md) has every rule, option and error code. From a copy of this file, read it at https://github.com/mikewheel/graph-staging-experiment/blob/v0.4.0/SPEC.md. To work on graphstage itself, start from the [README](README.md).
 
 ## What gets built
 
@@ -147,7 +147,7 @@ Needs git and Python 3.12 or newer.
 mkdir my-graph && cd my-graph
 git init -b main
 python3 -m venv .venv
-.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0"
+.venv/bin/pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0"
 printf '.env\n.venv/\nplan.json\nplan.txt\n' > .gitignore
 ```
 

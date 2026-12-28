@@ -61,7 +61,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0" PyYAML==6.0.5
+      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0" PyYAML==6.0.5
       - run: gse plan HEAD^1 HEAD 2>&1 | tee plan.txt
       - if: always()
         run: |
@@ -111,7 +111,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0" PyYAML==6.0.5
+      - run: pip install "graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0" PyYAML==6.0.5
       - run: |
           gse load HEAD $OPTIONS
           gse check
@@ -153,7 +153,7 @@ concurrency:
 env:
   NEO4J_URI: neo4j+s://graph.example.org:7687
   NEO4J_USERNAME: neo4j
-  GRAPHSTAGE: graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.3.0
+  GRAPHSTAGE: graphstage[apply] @ git+https://github.com/mikewheel/graph-staging-experiment.git@v0.4.0
 
 jobs:
   ledger:

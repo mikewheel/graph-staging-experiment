@@ -208,12 +208,34 @@ A label or a property that another program changes on a staged node is drift: `g
 
 ## Releases
 
-A release is a commit with the tag `v` plus its `__version__`, such as `v0.3.0`. The version goes up when a caller can observe a change, because `pip` keeps an installed build until the version changes.
+A release is a commit with the tag `v` plus its `__version__`, such as `v0.4.0`. The version goes up when a caller can observe a change, because `pip` keeps an installed build until the version changes.
 
 To make a release:
 
-1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md` and `AGENTS.md`, and add an entry below.
+1. Set `__version__` in `__init__.py` and the tag in the install lines of `README.md`, `AGENTS.md` and `docs/ci.md`, and add an entry below.
 2. Merge, then push the tag on the merge commit.
+
+### 0.4.0
+
+To bring a repository from 0.3.0:
+
+| 0.3.0 | 0.4.0 |
+|---|---|
+| `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER`, `LOCAL_NEO4J_PASSWORD` | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` |
+| `on_delete` in a manifest | Take the line out. What a deleted record leaves behind follows from [the rule that refers to it](../SPEC.md#deletes) |
+| A manifest of data files without an `identity`, whose keys were the paths | Add `identity = PathIdentity()` |
+| `gse load --max-deletes` and `--allow-empty`, and these arguments of `load` | Take them out |
+| A program that calls `connect(settings)` | Pass `settings.database` to `load`, `check_graph` and the others, so that `NEO4J_DATABASE` counts |
+| A database that 0.3.0 loaded | Run `gse check` with 0.3.0 first. The next `gse load` plans from the graph, which removes the drift that it lists |
+
+New:
+
+- A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key
+- `FieldIdentity("number", within_parent=True)`, for a field that is unique inside one record alone
+- `EdgeRule("contact.office.agency", "CONTACT")` for a reference in a mapping, and `flatten` at any depth
+- `position_as`, which gives each relationship its place in the list
+- A manifest that adds a label takes files and folders without a `layout`
+- `NEO4J_DATABASE`
 
 ### 0.3.0
 

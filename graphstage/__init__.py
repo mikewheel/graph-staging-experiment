@@ -70,7 +70,7 @@ from .ops import (
 from .plan import Plan, Side, read_plan, render_plan, write_plan
 from .reader import read_document
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "AddLabel", "ApplyError", "ApplyInterrupted", "Cache", "CompileError", "CompileWarning", "Compiled",
