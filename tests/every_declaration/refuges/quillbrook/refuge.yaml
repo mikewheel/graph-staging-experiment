@@ -7,7 +7,7 @@ gate_opens: 09:30
 hectares: 412.5
 visitors: 18000
 is_public: true
-colors: [green, blue]
+colors: [green, teal]
 region: regions/harbor.yaml
 near: [refuge-fernhollow, refuge-otterbank]
 supplier: agency-tamberly-lands
