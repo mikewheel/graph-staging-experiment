@@ -1,0 +1,458 @@
+"""Which records of two commits are the same.
+
+A record can move, get another key and be edited, and a folder that moves takes
+the records in it along. `Pairs` finds each record of one commit in the other
+one, so that the checks in `step.py` can tell one that moved from one that is
+gone.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict, deque
+from collections.abc import Iterable, Iterator, Mapping
+from functools import cached_property
+from itertools import product
+from typing import TYPE_CHECKING
+
+from .gitio import is_data_name
+from .model import Key
+from .sources import Source
+
+if TYPE_CHECKING:  # pragma: no cover
+    from .compiler import Compiled
+
+
+class Pairs:
+    """The records that the from side and the to side both have.
+
+    `old_keys` and `new_keys` hold the records of each side by key. `now` leads
+    from the path of a record of the from side to what it is on the to side,
+    and `was` from the path of one of the to side to what it was. A record that
+    moves to the place of another one can take over its node, as one does whose
+    path is its key. `now` then leads from both of them there, and `was` back
+    to the one that moved.
+
+    Two records are the same for the first of these reasons that holds:
+
+    1. They have the same key and the same files, at any path.
+    2. They are at the same place, with the same key or the same files.
+    3. The files of one that left its place lie at another one now.
+    4. They say the same apart from their keys.
+    5. They have the same key, or they are at the same place. A record that
+       shares one of these with each of two others is the one that it has more
+       in common with.
+
+    The third and the fourth reason go from the outside in, because a record
+    moves with the one around it."""
+
+    def __init__(self, old: Compiled, new: Compiled):
+        self.old = old
+        self.new = new
+        self.old_keys = by_key(old.sources)
+        self.new_keys = by_key(new.sources)
+        self.now: dict[str, Source] = {}
+        self.was: dict[str, Source] = {}
+
+        self._take_with_key_and_files()
+        self._take_in_place()
+
+        self._arrived = {  # what one that left its place can be
+            path: now
+            for path, now in new.sources.items()
+            if path not in self.was or content_of(self.was[path]) != content_of(now)
+        }
+
+        for level in _from_the_outside_in(old.sources):
+            for follow in (self._follow_files_of_its_kind, self._follow_files_of_its_own, self._follow_what_it_says):
+                left = self._left(level)
+
+                if left and self._arrived:
+                    follow(left)
+
+        self._take_what_has_the_most_in_common()
+
+    def _take(self, was: Source, now: Source) -> None:
+        self.now[was.path] = now
+        self.was[now.path] = was
+
+    def _follow(self, was: Source, now: Source) -> None:
+        """Take a record at another place, which no second one can be."""
+        self._take(was, now)
+        del self._arrived[now.path]
+
+    def _left(self, sources: Iterable[Source]) -> list[Source]:
+        return [
+            was
+            for was in sources
+            if was.path not in self.now
+        ]
+
+    # --- what stays the same --------------------------------------------------
+
+    def _take_with_key_and_files(self) -> None:
+        for now in self.new.sources.values():
+            was = self.old_keys.get(now.facts.key)
+
+            if was is not None and content_of(was) == content_of(now):
+                self._take(was, now)
+
+    def _take_in_place(self) -> None:
+        for was in self._left(self.old.sources.values()):
+            for now in self._at_the_place_of(was):
+                is_the_same = was.facts.key == now.facts.key or have_the_same_files(was, now)
+
+                if is_the_same and was.path not in self.now and now.path not in self.was:
+                    self._take(was, now)
+
+    def _at_the_place_of(self, was: Source) -> Iterator[Source]:
+        """The records of the to side with the main file or the path of one of
+        the from side. Another layout can give a file the path of its
+        folder."""
+        yield from filter(None, (self._by_main_file.get(was.main), self.new.sources.get(was.path)))
+
+    @cached_property
+    def _by_main_file(self) -> dict[str, Source]:
+        return {
+            now.main: now
+            for now in self.new.sources.values()
+        }
+
+    # --- what left its place --------------------------------------------------
+
+    def _follow_files_of_its_kind(self, left: list[Source]) -> None:
+        """Find records by their files among those of the same kind. Of several
+        with the same files, a record is one that lies in the same record as
+        before, and then the one with the longest end of the path in common, as
+        in a folder that has another name."""
+        sought = {
+            was.path: (kind_of(self.old, was), content_of(was))
+            for was in left
+        }
+        around = {
+            was.path: self._around(was)
+            for was in left
+        }
+        wanted = set(sought.values())
+        offered = {
+            path: (kind_of(self.new, now), content_of(now))
+            for path, now in self._arrived.items()
+        }
+        fitting = [
+            now
+            for path, now in self._arrived.items()
+            if offered[path] in wanted
+        ]
+        longest = max(
+            len(_names(was.path))
+            for was in left
+        )
+
+        for within, names in product((True, False), range(longest, -1, -1)):
+            if not fitting:
+                break
+
+            alike: dict[tuple, deque[Source]] = defaultdict(deque)
+
+            for now in fitting:
+                alike[offered[now.path], within and now.parent, _end_of(now.path, names)].append(now)
+
+            for was in left:
+                there = alike[sought[was.path], within and around[was.path], _end_of(was.path, names)]
+
+                if there:
+                    self._follow(was, there.popleft())
+
+            left = self._left(left)
+            fitting = [
+                now
+                for now in fitting
+                if now.path in self._arrived
+            ]
+
+    def _follow_files_of_its_own(self, left: list[Source]) -> None:
+        """Find records by their files among those of any kind, and then by
+        their main files alone, because a part can come or go with a move. Such
+        records can be alike by chance, as those that hold a number alone, so
+        no second record of either side has these files."""
+        for content in (content_of, _main_file):
+            there = {
+                content(now): now
+                for now in self._arrived.values()
+            }
+
+            for was in self._left(left):
+                now = there.get(content(was))
+
+                if now is not None and content(was) in self._of_one_record and have_the_same_files(was, now):
+                    self._follow(was, now)
+
+    @cached_property
+    def _of_one_record(self) -> set:
+        """The files, and the main files alone, that no two records of one side
+        have."""
+        found = set()
+
+        for content in (content_of, _main_file):
+            before, after = (
+                Counter(map(content, side.sources.values()))
+                for side in (self.old, self.new)
+            )
+            found |= {
+                each
+                for each in before.keys() | after.keys()
+                if max(before[each], after[each]) == 1
+            }
+
+        return found
+
+    def _around(self, was: Source) -> str | None:
+        """The path that the record around one of the from side has on the to
+        side, "" when it is gone, and None for a record that lies in no other
+        one. A record that is not found yet has its key or its path there."""
+        around = self.old.sources.get(was.parent)
+
+        if around is None:
+            return None
+
+        if around.path in self.now:
+            return self.now[around.path].path
+
+        for now in (self.new_keys.get(around.facts.key), self.new.sources.get(around.path)):
+            if now is not None and now.path not in self.was:
+                return now.path
+
+        return ""
+
+    def _follow_what_it_says(self, left: list[Source]) -> None:
+        """Find records that left their keys too, by what they say apart from
+        them. One that says no more than another record of its commit is not
+        recognised."""
+        gone = {
+            said: was
+            for was in left
+            if self._can_be_another(self.old, was, self.new_keys)
+            for said in _apart_from_the_key(self.old, was)
+        }
+
+        if not gone:
+            return
+
+        came = {
+            said: now
+            for path, now in self._arrived.items()
+            if path not in self.was and self._can_be_another(self.new, now, self.old_keys)
+            for said in _apart_from_the_key(self.new, now)
+        }
+        alike = gone.keys() & came.keys()
+
+        if alike:
+            for side in (self.old, self.new):
+                counts = Counter(
+                    said
+                    for source in side.sources.values()
+                    for said in _apart_from_the_key(side, source)
+                    if said in alike
+                )
+                alike = {
+                    said
+                    for said in alike
+                    if counts[said] == 1
+                }
+
+        for said, was in sorted(gone.items(), key=lambda item: len(item[0][0])):  # the fewest left out first
+            if said in alike and was.path not in self.now and came[said].path not in self.was:
+                self._follow(was, came[said])
+
+    @staticmethod
+    def _can_be_another(
+        compiled: Compiled,
+        source: Source,
+        keys: Mapping[Key, Source],
+    ) -> bool:
+        """Whether a record can have another key on the other side, which has
+        these. A key within that of the record around is a place that one
+        record leaves to another, as when all numbers move up."""
+        return source.facts.key not in keys or own_part(compiled, source) is not None
+
+    # --- what was edited too --------------------------------------------------
+
+    def _take_what_has_the_most_in_common(self) -> None:
+        pairs = []
+
+        for was in self._left(self.old.sources.values()):
+            others = {
+                now.path: now
+                for now in (*self._at_the_place_of(was), self.new_keys.get(was.facts.key))
+                if now is not None and now.path not in self.was
+            }
+            pairs += [
+                (self._in_common(was, now), was, now)
+                for now in others.values()
+            ]
+
+        for _, was, now in sorted(pairs, key=lambda pair: pair[0], reverse=True):
+            if was.path not in self.now and now.path not in self.was:
+                self._take(was, now)
+
+    def _in_common(
+        self,
+        was: Source,
+        now: Source,
+    ) -> tuple[int, bool, bool, bool]:
+        """How much two records have in common, with what counts the most first:
+        their properties and references, then a key of their own, and then the
+        place. A key within that of the record around counts less than the
+        place, as long as that one has its key."""
+        before, after = (
+            _said(source, _that_hold_the_key(side, source))
+            for side, source in ((self.old, was), (self.new, now))
+        )
+        around, around_now = (
+            side.sources[source.parent].facts.key if source.parent else None
+            for side, source in ((self.old, was), (self.new, now))
+        )
+
+        return (
+            len(before & after),
+            was.facts.key == now.facts.key and own_part(self.old, was) is None,
+            around == around_now,
+            was.main == now.main or was.path == now.path,
+        )
+
+
+# --- what one record is -------------------------------------------------------
+
+
+def by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
+    return {
+        source.facts.key: source
+        for source in sources.values()
+        if source.facts.key is not None
+    }
+
+
+def kind_of(compiled: Compiled, source: Source) -> frozenset[str]:
+    """The labels that the manifests with an identity declare for a record. One
+    that only adds a label makes no kind."""
+    return frozenset().union(*(
+        compiled.labels[name]
+        for name in source.facts.matched
+        if name in compiled.kinds
+    ))
+
+
+def own_part(compiled: Compiled, source: Source) -> str | None:
+    """What a key has after that of the record around and a slash, or None for
+    one that does not start with it."""
+    around, key = compiled.sources.get(source.parent), source.facts.key
+    start = around and f"{around.facts.key}/"
+
+    return key.removeprefix(start) if start and key and key.startswith(start) else None
+
+
+def content_of(source: Source) -> tuple:
+    """The files that a source reads. The main one goes without its name, so a
+    data file that became a folder with one file has the same content."""
+    main = source.marker or source.path.rpartition("/")[2]
+
+    return tuple(sorted(
+        ("" if name == main else name, blob)
+        for name, blob in source.files
+    ))
+
+
+def _main_file(source: Source) -> str:
+    return dict(content_of(source))[""]
+
+
+def have_the_same_files(was: Source, now: Source) -> bool:
+    """Whether two records have the same main file, and no file that both have
+    is another one. A part can have come or gone."""
+    before, after = dict(content_of(was)), dict(content_of(now))
+
+    return all(
+        before[name] == after[name]
+        for name in before.keys() & after.keys()
+    )
+
+
+def _apart_from_the_key(
+    compiled: Compiled,
+    source: Source,
+) -> Iterator[tuple[tuple[str, ...], frozenset, frozenset]]:
+    """What a record says apart from its key: its labels, and what `_said`
+    gives. Several properties can hold the key, so it comes without each of
+    these and without all of them, with the names that are left out. Nothing
+    comes for a record that says no more than its key."""
+    holders = _that_hold_the_key(compiled, source)
+
+    for left_out in dict.fromkeys([*zip(holders), holders]):
+        said = _said(source, left_out)
+
+        if said:
+            yield left_out, source.facts.labels, said
+
+
+def _that_hold_the_key(compiled: Compiled, source: Source) -> tuple[str, ...]:
+    """The properties of a record that hold its key or its own part of it."""
+    keys = {source.facts.key, own_part(compiled, source)} - {None}
+
+    return tuple(
+        name
+        for name, value in source.facts.props.items()
+        if str(value) in keys  # a key can come from a whole number
+    )
+
+
+def _said(source: Source, left_out: tuple[str, ...]) -> frozenset:
+    """The properties of a record without these, and its references without the
+    one to the record around it."""
+    facts = source.facts
+
+    return frozenset((
+        *(
+            (name, repr(value))  # 1, 1.0 and True are equal
+            for name, value in facts.props.items()
+            if name not in left_out
+        ),
+        *(
+            (statement.type, statement.other, statement.incoming)
+            for statement in facts.statements
+            if statement.giver != "ParentEdge"
+        ),
+        *(
+            (reference.type, reference.path)
+            for reference in facts.paths
+        ),
+    ))
+
+
+# --- paths --------------------------------------------------------------------
+
+
+def _from_the_outside_in(sources: Mapping[str, Source]) -> list[list[Source]]:
+    """The records that lie in no other one, those that lie in one of these,
+    and so on. A record comes after the one around it in the order of paths."""
+    levels: list[list[Source]] = []
+    level_of: dict[str | None, int] = {}
+
+    for path, source in sources.items():
+        level = level_of[path] = level_of.get(source.parent, -1) + 1
+
+        if level == len(levels):
+            levels.append([])
+
+        levels[level].append(source)
+
+    return levels
+
+
+def _names(path: str) -> list[str]:
+    """The names in a path, without the ending of a data file, which the folder
+    that takes its place does not have."""
+    return (path.rpartition(".")[0] if is_data_name(path) else path).split("/")
+
+
+def _end_of(path: str, names: int) -> tuple[str, ...]:
+    """The last names of a path."""
+    return tuple(_names(path)[-names:]) if names else ()

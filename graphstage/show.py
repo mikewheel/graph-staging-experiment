@@ -11,9 +11,10 @@ from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name, join
 from .mistakes import Mistake, entries
 from .model import Edge, Key
 from .ops import CompileError, CompileWarning, SetEdgeProps, SetProps, StateOp
+from .pairs import content_of
 from .plan import describe_entry
 from .sources import Source
-from .step import Step, content_of
+from .step import Step
 from .text import near, printable, visible
 from .values import Value, written, written_apart
 
@@ -318,12 +319,9 @@ def compare(
     The changes are the ops from one graph to the other, also where a plan has
     none because of an error."""
     step = Step(old[0], new[0])
-    came_from = {
-        now.path: old[0].sources[path]
-        for path, now in step.now.items()
-    }
-    before = _Side(*old, step.old_keys, {**old[0].sources, **came_from})
-    after = _Side(*new, step.new_keys, {**new[0].sources, **step.now})
+    pairs = step.pairs
+    before = _Side(*old, pairs.old_keys, {**old[0].sources, **pairs.was})
+    after = _Side(*new, pairs.new_keys, {**new[0].sources, **pairs.now})
     kinds = {
         mistake.kind
         for mistake in step.errors

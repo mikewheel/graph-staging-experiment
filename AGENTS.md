@@ -670,7 +670,7 @@ A plan runs in any direction, so also back to an older commit. `gse load` alone 
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references that hold the old key in the same commit. Those that hold the path stay right |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
-| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED` for each record whose files stay the same. One with a file that is edited in the same commit becomes another node. Keep the keys, or run `gse clear` and `gse load` |
+| A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED` for each record whose files stay the same. One with a file that is edited in the same commit becomes another node, and so does one with `within_parent` that lies in another record now. Keep the keys, or run `gse clear` and `gse load` |
 
 ## Querying the graph
 

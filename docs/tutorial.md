@@ -538,7 +538,7 @@ The last commit takes the name of a milestone as its key in place of the `id`. N
 $ gse load
 target: neo4j://neo4j:7687, the default database, user neo4j
 error: HEAD cannot be loaded; correct these errors and commit:
-  x REIDENTIFICATION_UNSUPPORTED projects/2026/atlas/milestones/beta.yaml: the manifests give this record the key Public beta in place of atlas-beta, and its files did not change. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again
+  x REIDENTIFICATION_UNSUPPORTED projects/2026/atlas/milestones/beta.yaml: the manifests give this record the key Public beta in place of atlas-beta, and none of its files was edited. A new key makes a new node, and whatever other programs added to the old one would be lost. Keep the key, or clear the graph with `gse clear` and load it again
       rule: milestones.Milestones
       2 places: projects/2026/atlas/milestones/beta.yaml, projects/2026/atlas/milestones/launch.yaml
 $ echo $?

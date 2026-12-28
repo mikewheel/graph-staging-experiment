@@ -66,6 +66,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 
 | Module | Holds |
 |---|---|
+| `pairs.py` | Which records of two commits are the same, also when they moved or have other keys |
 | `step.py` | The plan between two compiled commits, and the checks that compare them |
 | `order.py` | The five phases of a plan |
 | `plan.py` | `Plan`, its file and its printed form |
@@ -157,7 +158,7 @@ A rule that reads a clock breaks the claim that `evaluate` is pure, and the cach
 `plan_between` in `step.py`:
 
 1. `diff` gives the ops between the two graphs.
-2. The checks look at what each commit alone cannot show: where the record of a reference went, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
+2. The checks look at what each commit alone cannot show: where the record of a reference went, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type. `Pairs` in `pairs.py` says which record of one commit is which of the other.
 3. `Plan` sorts the ops into the phases of `order.py`: create nodes, set properties and labels, create relationships, delete relationships, delete nodes.
 
 A plan with an error holds no ops. For every other pair of commits the plan leads from one graph to the other:

@@ -26,7 +26,7 @@ from .cache import Cache, CacheFile, Entry
 from .context import Candidate, Parent, answer
 from .errors import RulesError, UnknownRefError
 from .facts import Facts, declared_names, signature, signature_after
-from .gitio import TreeView, repository_of
+from .gitio import TreeView, join, repository_of
 from .hints import Hints
 from .loader import load_rules
 from .mistakes import Mistake, entries
@@ -58,9 +58,10 @@ class Compiled:
     `graph` holds what the sources and the references without a mistake give.
     `sources` has every data file and folder that a manifest takes, also those
     with a mistake. `errors` lists all mistakes, which `mistakes` holds one by
-    one. `warnings` lists the data files that no manifest takes and the slips,
-    which `slips` holds one by one: the texts that look like a misspelled path,
-    and the records that several kinds take. `unused` names the rules that
+    one. `warnings` lists the data files that no manifest takes, whose paths
+    are in `unclaimed_files`, and the slips, which `slips` holds one by one:
+    the texts that look like a misspelled path, and the records that several
+    kinds take. `unused` names the rules that
     applied to nothing, without those for which an error can be the reason.
     `labels` holds those that each manifest declares, by its name in
     `Facts.matched`, and `kinds` the names of the manifests with an
@@ -78,6 +79,7 @@ class Compiled:
     mistakes: tuple[Mistake, ...]
     warnings: tuple[CompileWarning, ...]
     slips: tuple[Mistake, ...]
+    unclaimed_files: frozenset[str]
     unused: tuple[str, ...]
     labels: Mapping[str, frozenset[str]]
     kinds: frozenset[str]
@@ -239,6 +241,11 @@ def _put_together(
         mistakes=tuple(together.mistakes),
         warnings=(*unclaimed_warnings(found.unclaimed), *entries(CompileWarning, slips)),
         slips=slips,
+        unclaimed_files=frozenset(
+            join(folder, name)
+            for folder, hints in found.unclaimed.items()
+            for name in hints
+        ),
         unused=() if rules is None else _unused(rules, found, is_sound=not errors),
         labels=MappingProxyType({
             loaded.qualname: loaded.labels
