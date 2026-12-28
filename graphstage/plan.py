@@ -595,7 +595,7 @@ def _what_goes(op: StateOp) -> str | None:
         case DeleteEdge():
             return op.type
         case RemoveLabel(label=label):
-            return label
+            return f"label {label}"
         case SetProps(unset=unset) | SetEdgeProps(unset=unset) if unset:
             return f"unset {' and '.join(unset)}"
         case _:

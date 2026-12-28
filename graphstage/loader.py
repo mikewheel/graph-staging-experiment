@@ -352,7 +352,7 @@ def _run_modules(loading: _Loading) -> None:
             if line is not None:
                 loading.refuse(path, f"{MERGE_CONFLICT}, line {line}", f"{path}:{line}")
             elif waits_for is None:
-                loading.refuse(path, _failure(exc), raised_at(exc))
+                loading.refuse(path, _failure(exc, source), raised_at(exc))
             else:
                 cause[path] = cause.get(waits_for, waits_for)
 
@@ -369,7 +369,11 @@ def _run_modules(loading: _Loading) -> None:
         if len(loading.errors) > before:
             loading.incomplete.add(path)
         elif not classes and not path.endswith("/__init__.py"):
-            loading.refuse(path, "declares neither a NodeManifest nor the GraphRules of the graph")
+            loading.refuse(
+                path,
+                "declares neither a NodeManifest nor the GraphRules of the graph; put what it holds into a module "
+                "that declares one",
+            )
 
     _count_the_waiting(Counter(cause.values()), loading)
 
@@ -391,23 +395,30 @@ def _source(path: str, loading: _Loading) -> str | None:
     return None
 
 
-def _failure(exc: BaseException) -> str:
+def _failure(exc: BaseException, source: str) -> str:
     """The text for an exception that ended a module, with what to write for a
     name or an argument of graphstage. Python shortens the file name of a
     syntax error to what follows the last slash."""
     if isinstance(exc, SyntaxError) and path_of_code(exc.filename):
         return f"{type(exc).__name__}: {exc.msg}, line {exc.lineno}"
 
-    return failure(exc) + _advice_on_a_name(exc)
+    return failure(exc) + _advice_on_a_name(exc, source)
 
 
-def _advice_on_a_name(exc: BaseException) -> str:
+def _advice_on_a_name(exc: BaseException, source: str) -> str:
     """The end of a message about a name of graphstage that a module did not
-    import, or about an argument that a class of graphstage does not take."""
+    import, about a class that the module uses before its end, or about an
+    argument that a class of graphstage does not take."""
     import graphstage
 
     if isinstance(exc, NameError) and exc.name in graphstage.__all__:
         return f"; write `from graphstage import {exc.name}`"
+
+    if isinstance(exc, NameError) and exc.name and re.search(rf"^class {re.escape(exc.name)}\b", source, re.M):
+        return (
+            "; the definition of that class ends further down: name it by its label in a `target` or a `parent`, "
+            'such as Label("Refuge"), and put a base class first'
+        )
 
     if isinstance(exc, TypeError):
         called = re.match(r"(\w+)\.__init__\(\) (?:got an unexpected|takes|missing)", str(exc))

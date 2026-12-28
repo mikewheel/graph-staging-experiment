@@ -4,7 +4,7 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 
 ## Release 0.3.0
 
-1. **Publish the release** (the owner). The compiler, the loads, the commands and the guides are done. Finished when they are on `main`, the tag `v0.3.0` is published, and an installation from the tag in an empty environment prints `0.3.0` for `gse --version`.
+1. **Publish the release** (the owner). Everything in it is on `main`. The install lines of `README.md` and `AGENTS.md` name the tag `v0.3.0` and fail until it exists. Finished when the tag is published on the newest commit of `main`, and an installation from it in an empty environment prints `0.3.0` for `gse --version`.
 
 ## Speed on large graphs
 
@@ -117,7 +117,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## Loading into Neo4j
 
-1. **The driver release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused, when threads share a driver ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)). The issue is open and no release fixes it. Finished when a release closes it, `just driver-wait` passes with it in each `--form`, and these name that release: `graphstage/transactions.py`, `graphstage/constraints.py`, `graphstage/README.md`, `tests/test_constraints_neo4j.py`, `scripts/driver_wait.py` and `scripts/README.md`.
+1. **The driver release that fixes issue 1388** (Claude). Releases 6.4.0, 6.4.1 and 5.28.8 of the neo4j driver, and the withdrawn 5.28.7, can leave a thread waiting for good after a statement that the database refused, when threads share a driver ([issue 1388 of neo4j/neo4j-python-driver](https://github.com/neo4j/neo4j-python-driver/issues/1388)). The issue is open and no release fixes it. Finished when a release closes it, `just driver-wait` passes with it in each `--form`, and these name that release: `graphstage/transactions.py`, `graphstage/constraints.py`, `tests/test_constraints_neo4j.py`, `scripts/driver_wait.py` and `scripts/README.md`.
 2. **The driver's endless loop after a killed connection** (decide). A Neo4j that closes a connection just before it handles a `PULL` can answer that message with `IGNORED`, and releases 5.21.0 to 6.4.1 of the neo4j driver then loop without end in `Result.__iter__`. `just driver-loop` shows it every time, and [scripts/README.md](scripts/README.md#driver_looppy) has the steps and how often it happens. The driver's tracker has no report of it. Finished when the chosen option is carried out and, after a report, a release passes `just driver-loop` and `SPEC.md` and `scripts/` name it.
 
    Background:

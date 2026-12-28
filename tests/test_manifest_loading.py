@@ -2894,7 +2894,8 @@ def test_a_module_that_declares_nothing_is_refused_unless_it_is_an_init_file(
     )
 
     assert refusal(repo, head) == (
-        "manifests/tools.py: declares neither a NodeManifest nor the GraphRules of the graph"
+        "manifests/tools.py: declares neither a NodeManifest nor the GraphRules of the graph; put what it holds "
+        "into a module that declares one"
     )
 
 
@@ -2973,6 +2974,20 @@ def test_a_wrong_name_of_graphstage_comes_with_what_to_write(
     repo, _, head = graph_repo(tmp_path, {"manifests/things.py": source})
 
     assert refusal(repo, head).endswith(advice)
+
+
+@pytest.mark.parametrize("target", ["Things", "Later"])
+def test_a_class_that_is_not_there_yet_is_named_by_its_label(
+    tmp_path,
+    target,
+):
+    source = f"{PLAIN}    edges = [EdgeRule('near', 'NEAR', target={target})]\n\n\nclass Later(Things):\n    pass\n"
+    repo, _, head = graph_repo(tmp_path, {"manifests/things.py": f"from graphstage import EdgeRule\n{source}"})
+
+    assert refusal(repo, head).endswith(
+        f"name '{target}' is not defined; the definition of that class ends further down: name it by its label in "
+        'a `target` or a `parent`, such as Label("Refuge"), and put a base class first'
+    )
 
 
 def test_a_module_with_the_marks_of_an_unfinished_merge_names_them(tmp_path):

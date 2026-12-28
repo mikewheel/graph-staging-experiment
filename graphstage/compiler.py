@@ -194,36 +194,6 @@ class _Compiling:
         return None
 
 
-def _held(
-    kept: _Kept,
-    digest: str,
-    ask: Callable[[tuple[str, str]], object],
-) -> Facts | None:
-    """The facts under a signature and the answers of today, if there are
-    any."""
-    reply = digest
-
-    while isinstance(found := kept.get(reply), tuple):
-        question, kept = found
-        reply = ask(question)
-
-    return found
-
-
-def _hold(
-    kept: _Kept,
-    digest: str,
-    facts: Facts,
-) -> None:
-    reply = digest
-
-    for question, next_reply in facts.asked:
-        _, kept = kept.setdefault(reply, (question, {}))
-        reply = next_reply
-
-    kept[reply] = facts
-
-
 def _put_together(
     tree: TreeView,
     rules: Rules | None,
@@ -480,11 +450,12 @@ class _Together:
 
         if problem is not None:
             code, message = problem
+            advice = "; write the key in place of the path, and an EdgeRule for the field"
             said = (
-                f"{reference.type}, from the name of the field, {message}"
+                f"{reference.type}, from the name of the field, {message}{advice}"
                 if reference.type
-                else "the name of the field gives no relationship type, because it holds other letters than A to Z; "
-                "write the key in place of the path, and an EdgeRule for the field"
+                else "the name of the field gives no relationship type, because it holds other letters than A to Z"
+                f"{advice}"
             )
             self._refuse(code, source, reference, f"holds the path of {key}, and {said}")
 

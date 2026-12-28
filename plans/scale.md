@@ -111,7 +111,7 @@ C. The trial version equalled a compile from nothing in 326,376 random moves, af
 
 A failed move leaves the held graph as it was: the changes are made in a layer above it, and the layer is dropped.
 
-**A new process.** It has to get the held graph first. Built from the cache, that takes a compile. With the indexes in a file beside the cache, a process loads 540 bytes for each record, 103 MB with 157,530 records, and reads the properties that it needs from the cache. Size L, after the move.
+**A new process.** It has to get the held graph first. Built from the cache, that takes a compile. With the indexes in a file beside the cache, a process loads 540 bytes for each record, takes 103 MB of memory with 157,530 records, and reads the properties that it needs from the cache. Size L, after the move.
 
 **What it costs in the worst shapes.**
 

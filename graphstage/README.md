@@ -223,11 +223,12 @@ To make a release:
 New:
 
 - `gse load`, `gse check`, `gse show`, `gse ledger` and `gse clear`, and `gse plan` with `--init` and `--from-graph`
+- `gse show <key or path> <from>..<to>`, which prints what changed in one record and the rule behind each change
 - Folders as records, with a marker and further parts, and relationships between a record and those in folders below it
 - Properties on relationships, lists of references, and entries that name their own type
 - `project`, for rules that need code: computed properties, labels, relationships and errors
 - Dates, times and lists as property values, and mappings that are flattened to properties
-- Errors for a field that no rule reads, and warnings for a file that no manifest takes
+- Errors for a field that no rule reads, and warnings for a file that no manifest takes, a record that two kinds of manifest take, and a path that leads to no record any more
 - A list of the labels, types and property names that a plan brings into the graph
 - A digest in the plan file, so that an edited one is refused, and a short form of a large plan
 - A cache in the git directory, so that a command evaluates only the records that an earlier one has not seen

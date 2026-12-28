@@ -390,6 +390,7 @@ The fields of a `Part` join those of the marker. `into` puts the whole content o
 # refuges/quillbrook/tracks/heron-walk.yaml
 id: track-heron-walk
 guide: Ana Brook
+length_km: 3.1
 ```
 
 ```python
@@ -402,7 +403,7 @@ class GuidedTracks(NodeManifest):
 ```
 
 ```
-(track-heron-walk :Guided:Track {id: "track-heron-walk", guide: "Ana Brook"})
+(track-heron-walk :Guided:Track {id: "track-heron-walk", guide: "Ana Brook", length_km: 3.1})
 ```
 
 A record that several manifests take is one node with all their labels. `matches` returns `True` or `False`, and tests the path before it reads the fields. `layout` is that of the kind, because a manifest is asked about records of its own layout alone.
@@ -442,7 +443,7 @@ class Tracks(Record):
 
 ### Several modules
 
-One module can hold all the rules. When it gets long, split it into further `.py` files under `manifests/`. A module can import the standard library, installed packages and graphstage, and names a class of another module by its label: `target=Label("Region")`.
+One module can hold all the rules. When it gets long, split it into further `.py` files under `manifests/`, each with at least one manifest or the `GraphRules`. A module can import the standard library, installed packages and graphstage, and names a class of another module by its label: `target=Label("Region")`.
 
 A base class such as `Record` goes into a module that runs first and gives itself a second name:
 
@@ -573,8 +574,8 @@ grep -v '^  [-+~] (' plan.txt
 `gse ledger` prints the commit that the database is at. Read the plan as in step 4, and look at what it removes:
 
 - `grep -e '^  - (' -e ' unset: ' plan.txt` prints the deleted nodes, relationships and labels, and the changes that remove a property.
-- `grep '):' plan.txt` prints the labels that change.
-- The short form lists the first 50 removals and counts the others, as in `and 370 more: 250 HAS_TRACK, 120 Track`. `grep '"op": "Delete' plan.json` prints every deleted node and relationship.
+- `grep '^  [-+] (.*):' plan.txt` prints the labels that change.
+- The short form lists the first 50 removals and counts the others, as in `and 370 more: 250 HAS_TRACK, 120 Track`. For every removal and every label, run `gse plan` with `--print-plan`.
 
 Then load it:
 
@@ -587,7 +588,7 @@ Then load it:
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write |
+| A record that moves to another path | Stays the same node, because its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. Under `PathIdentity()` the record becomes a new node, and an old path under an `EdgeRule` is an error |
 | Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error |
 | An edited rule | Applies to every record of the commit |
@@ -667,7 +668,7 @@ A label or a property that somebody adds to, changes on or removes from a node o
 
 Read the plan before you apply it, and ask the operator when somebody else made the change, because it may be kept nowhere else.
 
-`gse load` removes drift as well when it plans from the graph: after a change of the rules, after a load that did not end, and when somebody deleted what the commit changes. It prints what it takes under `the plan removes or replaces`. Run `gse check` before the load to see that in time.
+`gse load` removes drift as well when it plans from the graph: when graphstage, Python or a package that a manifest imports has another version than at the last load, after a load that did not end, and when somebody deleted what the commit changes. It plans a commit that edits `manifests/` from the commit before, and leaves drift. It prints what it takes under `the plan removes or replaces`. Run `gse check` before the load to see that in time.
 
 `gse check` passes over a relationship that somebody adds, also one with a type of the graph. This finds them:
 
