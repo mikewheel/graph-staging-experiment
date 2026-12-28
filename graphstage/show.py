@@ -211,9 +211,9 @@ def _stated(compiled: Compiled, key: Key | None) -> dict[Edge, str]:
             for other in {each.other, *map(_key_of, records.named(each.other))}
         ]
         stated += [
-            ((own, each.type, records.by_file[each.path].facts.key), each, "")
+            ((own, each.type, other.facts.key), each, "")
             for each in source.facts.paths
-            if each.path in records.by_file
+            if (other := records.with_file(each.path)) is not None
         ]
 
         for edge, each, rule in stated:

@@ -13,9 +13,8 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import chain
@@ -27,7 +26,8 @@ from .cache import Cache, CacheFile, Entry
 from .context import Candidate, Parent, answer
 from .errors import RulesError, UnknownRefError
 from .facts import Facts, declared_names, signature, signature_after
-from .gitio import DATA_SUFFIXES, TreeView, is_data_name, join, repository_of
+from .gitio import TreeView, repository_of
+from .hints import Hints
 from .loader import load_rules
 from .mistakes import Mistake, entries
 from .model import Edge, Key, Snapshot
@@ -37,7 +37,7 @@ from .references import PathReference, Statement, type_problem
 from .rules import Gate, Rules
 from .sources import Found, Records, Source, find_sources, unclaimed_warnings
 from .step import plan_between
-from .text import GIVES_NOTHING, NO_RECORD, arrow, near, shown
+from .text import GIVES_NOTHING, NO_RECORD, arrow, shown
 from .twice import Evaluator
 from .values import Value, same_value
 
@@ -296,7 +296,7 @@ def mistakes_of(source: Source) -> list[Mistake]:
 
 _Stated = tuple[Source, Statement]
 _WORD = re.compile(rb"[^\s\"',\[\]{}]+")
-_MOST_SEARCHES = 20  # for a close key, and for a close path; each goes through all keys or a whole folder
+_APART = "its own type or its own record between the two"
 
 
 class _Together:
@@ -314,13 +314,13 @@ class _Together:
         self.rules = rules
         self.found = found
         self.mistakes: list[Mistake] = []
+        self.refused: set[tuple[str, str, str, str]] = set()  # what `_refuse` noted
         self.slips: list[Mistake] = []
         self.records = Records(found.sources)
         self.holders = self.records.by_key
         self.stated: dict[Edge, list[_Stated]] = {}
         self.waiting: dict[tuple[str, ...], list[_Stated]] = {}  # by edge, missing end, reason and gate
-        self.close_keys: dict[str, str | None] = {}  # what `_close_to` found
-        self.close_paths: dict[str, str | None] = {}
+        self.hints = Hints(tree, rules, self.records, self._fits)
 
         for source in found.sources.values():
             self._note_the_problems(source)
@@ -353,19 +353,72 @@ class _Together:
         self.mistakes += mistakes
 
     def _refuse_shared_keys(self) -> None:
+        """Note the keys that several sources have. The records in a folder
+        that is a copy of another one share theirs because the two folders
+        have one key, which is the mistake."""
         for key, sources in self.holders.items():
-            if len(sources) > 1:
+            around = [
+                self.found.sources.get(source.parent)
+                for source in sources
+            ]
+
+            if len(sources) > 1 and not self._share_the_key_around(key, around):
+                advice = self._how_to_part(key, sources, around)
                 self.mistakes += [
                     Mistake(
                         "DUPLICATE_KEY",
                         source.path,
                         "",
-                        f"{len(sources)} sources have the key {key}, and a key is that of one node; "
-                        "change all but one",
+                        f"{len(sources)} sources have the key {key}, and a key is that of one node; {advice}",
                         key=key,
                     )
                     for source in sources
                 ]
+
+    @staticmethod
+    def _share_the_key_around(key: Key, around: list[Source | None]) -> bool:
+        """Whether a key starts with that of the record around each of its
+        sources, and these are several records with one key."""
+        if None in around:
+            return False
+
+        paths = {
+            source.path
+            for source in around
+        }
+        keys = {
+            source.facts.key
+            for source in around
+        }
+
+        return len(paths) == len(around) and len(keys) == 1 and key.startswith(f"{keys.pop()}/")
+
+    @staticmethod
+    def _how_to_part(
+        key: Key,
+        sources: list[Source],
+        around: list[Source | None],
+    ) -> str:
+        """What to change when several sources have one key. The numbers of two
+        kinds in the folder of one record can both be right."""
+        start = around[0] and f"{around[0].facts.key}/"
+        folders = {
+            source.parent
+            for source in sources
+        }
+        kinds = {
+            source.facts.labels
+            for source in sources
+        }
+
+        if len(folders) > 1 or len(kinds) == 1 or not start or not key.startswith(start):
+            return "change all but one"
+
+        form = f"{min(sources[-1].facts.labels).lower()}-{key.removeprefix(start)}"
+
+        return (
+            f"all records in {around[0].path} share one range of keys, so give each kind a form of its own, such as {form}"
+        )
 
     # --- references -----------------------------------------------------------
 
@@ -374,7 +427,7 @@ class _Together:
             self._resolve_statement(source, statement)
 
         for reference in source.facts.paths:
-            other = self.records.by_file.get(reference.path)
+            other = self.records.with_file(reference.path)
 
             if other is None:
                 self._warn_about_a_slip(source, reference)
@@ -386,63 +439,20 @@ class _Together:
         source: Source,
         reference: PathReference,
     ) -> None:
-        """Warn when a path leads to nothing and is one slip away from the
-        file of another record. Any other path can be that of a file outside
-        the repository, such as exports/raw.json, and is plain text."""
-        close = self._close_path(reference.path)
-        other = self.records.by_file.get(close)
+        """Warn when a path leads to nothing and looks like a mistake. Any
+        other one is plain text."""
+        hint = self.hints.for_a_path(source, reference)
 
-        if other is not None and other is not source:
+        if hint is not None:
             self.slips.append(
                 Mistake(
                     "BROKEN_PATH",
                     source.path_of(reference.file),
                     reference.place,
-                    f"no record has the path {reference.path}, {GIVES_NOTHING}; {close} is close",
+                    f"no record has the path {reference.path}, {GIVES_NOTHING}; {hint}",
                     key=source.facts.key,
                 )
             )
-
-    def _close_path(self, path: str) -> str | None:
-        """A path in which the first name that the commit lacks is replaced by
-        a close one from the same folder. None when there is none, and for the
-        path of a file."""
-        folder, names = "", path.split("/")
-
-        while len(names) > 1 and self.tree.kind(join(folder, names[0])) == "folder":
-            folder = join(folder, names.pop(0))
-
-        absent = join(folder, names[0])
-
-        if self.tree.kind(absent) is not None:
-            return None
-
-        beside = (
-            join(folder, name)
-            for name in self.tree.folder(folder)
-        )
-        close = self._close_to(absent, beside, self.close_paths)
-
-        return close and "/".join([close, *names[1:]])
-
-    @staticmethod
-    def _close_to(
-        name: str,
-        known: Iterable[str],
-        found: dict[str, str | None],
-    ) -> str | None:
-        """The first of the known names that `name` is close to, or None. Two
-        numbered ones, such as track-12 and track-13, are no misspelling of one
-        another. `found` holds the answers so far."""
-        if name not in found and len(found) < _MOST_SEARCHES:
-            digits = re.sub(r"\D", "", name)
-            found[name] = near(name, sorted(
-                other
-                for other in known
-                if re.sub(r"\D", "", other) == digits
-            ))
-
-        return found.get(name)
 
     def _refer_by_path(
         self,
@@ -521,10 +531,10 @@ class _Together:
         ):
             return True
 
-        around, slash, own = text.rpartition("/")
+        around, _, own = text.rpartition("/")
 
         return (
-            slash != ""
+            "" not in (around, own)
             and self.rules.nests_keys
             and self._is_to_come(own)
             and (around in self.holders or self._is_to_come(around))
@@ -556,9 +566,8 @@ class _Together:
             return
 
         key = next(iter(keys), None)
-        fits = key is not None and self._passes(gate, self.holders[key])
 
-        if fits:
+        if key is not None and self._fits(gate, named[0]):
             edge = statement.edge(source.facts.key, key)
             self.stated.setdefault(edge, []).append((source, statement))
         elif statement.on_missing == "defer":
@@ -567,17 +576,22 @@ class _Together:
             reason = ("no_source", "") if key is None else ("gate", gate.text)
             self.waiting.setdefault((*edge, missing, *reason), []).append((source, statement))
         elif key is None:
-            message = f"{NO_RECORD} {text}{self._say_what_is_close(source, text)}"
+            hint = self.hints.for_a_reference(source, statement)
+            message = f"{NO_RECORD} {text}" + (f"; {hint}" if hint else "")
             self._refuse("DANGLING_REF", source, statement, message, statement.rule, lacks=text)
         else:
             labels = ", ".join(sorted(named[0].facts.labels))
             message = f"{text} is no {gate.text}; its labels are {labels}"
-            self._refuse("DANGLING_REF", source, statement, message, statement.rule)
+            self._refuse("DANGLING_REF", source, statement, message, statement.rule, group=f"{gate.text} {labels}")
 
-    def _passes(self, gate: Gate | None, holders: list[Source]) -> bool:
-        """Whether a gate takes the node of a key. A source with a mistake can
+    def _fits(self, gate: Gate | None, other: Source) -> bool:
+        """Whether a gate takes the node of a source. One with a mistake can
         lack the label that it is to have."""
-        return gate is None or not self._is_sound(holders) or gate.passes(holders[0].facts.labels)
+        return (
+            gate is None
+            or not self._is_sound(self.holders.get(other.facts.key, []))
+            or gate.passes(other.facts.labels)
+        )
 
     def _refuse_two_records(
         self,
@@ -600,34 +614,6 @@ class _Together:
             statement.rule,
         )
 
-    def _say_what_is_close(self, source: Source, text: str) -> str:
-        """The end of a message about a reference that leads to no record: the
-        path that it means, what lies there, or a path or a key that is close
-        to it."""
-        names = text.strip("/")
-        is_a_path = names != "" and ("/" in text or is_data_name(text))
-        spelled = [
-            posixpath.normpath(join(folder, names)) + suffix
-            for folder in ("", source.main.rpartition("/")[0])
-            for suffix in ("", *DATA_SUFFIXES)
-        ]
-        meant = next(filter(self.records.at, spelled), None)
-
-        if is_a_path and meant is not None:
-            return f"; write {meant}, the whole path from the root of the repository"
-
-        kind = self.tree.kind(text)
-
-        if kind is not None:
-            return f"; that {kind} is no record, because no manifest takes it"
-
-        close = is_a_path and self._close_path(text)
-
-        if not (close and self.records.at(close)):
-            close = self._close_to(text, self.holders, self.close_keys)
-
-        return f"; {close} is close" if close else ""
-
     def _refuse(
         self,
         code: str,
@@ -636,18 +622,27 @@ class _Together:
         message: str,
         rule: str | None = None,
         lacks: str | None = None,
+        group: str | None = None,
     ) -> None:
-        self.mistakes.append(
-            Mistake(
-                code,
-                source.path_of(stated.file),
-                stated.place,
-                message,
-                key=source.facts.key,
-                rule=rule,
-                lacks=lacks,
+        """Note a mistake at the place of a reference, once for all rules that
+        read it."""
+        file = source.path_of(stated.file)
+        noted = (code, file, stated.place, message)
+
+        if noted not in self.refused:
+            self.refused.add(noted)
+            self.mistakes.append(
+                Mistake(
+                    code,
+                    file,
+                    stated.place,
+                    message,
+                    key=source.facts.key,
+                    rule=rule,
+                    lacks=lacks,
+                    group=group,
+                )
             )
-        )
 
     # --- relationships --------------------------------------------------------
 
@@ -691,9 +686,14 @@ class _Together:
 
                 if first is not statement:
                     is_sound = False
+                    advice = (
+                        "write it once"
+                        if first.props == statement.props
+                        else f"write one entry, or give each {_APART}"
+                    )
                     message = (
                         f"gives the relationship that {first.place} gives, because {first.other} and "
-                        f"{statement.other} are one record; write it once"
+                        f"{statement.other} are one record; {advice}"
                     )
                     self._refuse("EDGE_CONFLICT", source, statement, message, statement.rule)
 
@@ -712,8 +712,7 @@ class _Together:
             if conflicts:
                 is_sound = False
                 message = (
-                    f"{arrow(*edge)} is stated twice; {', '.join(conflicts)}; write one value, or give each its "
-                    "own type or its own record between the two"
+                    f"{arrow(*edge)} is stated twice; {', '.join(conflicts)}; write one value, or give each {_APART}"
                 )
                 self._refuse("EDGE_CONFLICT", source, statement, message, statement.rule)
 

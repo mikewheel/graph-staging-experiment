@@ -402,9 +402,9 @@ class Step:
 
         for source in self.new.sources.values():
             for reference in source.facts.paths:
-                was = before.by_file.get(reference.path)
+                was = before.with_file(reference.path)
 
-                if was is None or reference.path in after.by_file or self._again(was) is source:
+                if was is None or after.with_file(reference.path) or self._again(was) is source:
                     continue
 
                 yield self._broken(source, reference, reference.path, was, GIVES_NOTHING)

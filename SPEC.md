@@ -411,11 +411,12 @@ managedBy: agencies/tamberly.yaml
 
 This applies to the top-level fields that no `EdgeRule` reads, in the default `project`. The name of the field consists of letters from A to Z, digits and signs between them. A key and the path of a folder are plain text there.
 
-A path that leads to no record is plain text too, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Two kinds look like a mistake and give a `BROKEN_PATH` warning:
+A path that leads to no record is plain text too, since a record can also hold the path of some other file, such as `source_file: exports/raw.json`. Three kinds look like a mistake and give a `BROKEN_PATH` warning:
 
 | Path | Warning |
 |---|---|
 | It led to a record in the commit that the plan starts from | `no record has the path agencies/tamberly.yaml any more, so this field gives no relationship; the record that had it is at agencies/tamberly-lands.yaml`. For a deleted record it ends with `the record that had it, agency-tamberly-lands, is gone` |
+| It leads to the file of another record from the folder of this one, or starts with `/` or `./` | `no record has the path ../../agencies/tamberly.yaml, so this field gives no relationship; write agencies/tamberly.yaml, the whole path from the root of the repository` |
 | No file has it, and it is that of another record with one slip in the name of the file or of a folder: a letter added, left out, changed or swapped | `no record has the path agencies/tamberley.yaml, so this field gives no relationship; agencies/tamberly.yaml is close` |
 
 The first stands in the plan that moves or deletes the record, and in none that starts after it. With an `EdgeRule` for the field, every wrong path is an error.

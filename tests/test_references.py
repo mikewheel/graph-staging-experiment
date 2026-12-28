@@ -3,6 +3,8 @@ from one commit to the next."""
 
 from __future__ import annotations
 
+from unicodedata import normalize
+
 import pytest
 
 from graphstage.compiler import Compiled
@@ -219,28 +221,32 @@ def test_the_advice_for_an_ambiguous_text_is_no_ambiguous_one(
 
 
 @pytest.mark.parametrize(
-    ("fields", "place", "first"),
+    ("fields", "advice"),
     [
-        (f"near: [person-ana, {ANA}]", "near[1]", "near[0]"),
-        (f"near: [{MARSH}, {MARSH}/refuge.yaml]", "near[1]", "near[0]"),
-        (f"managers: [{{who: {ANA}, role: warden}}, {{who: person-ana}}]", "managers[1]", "managers[0]"),
+        (f"near: [person-ana, {ANA}]", "write it once"),
+        (f"near: [{MARSH}, {MARSH}/refuge.yaml]", "write it once"),
+        (f"managers: [{{who: {ANA}, role: warden}}, {{who: person-ana, role: warden}}]", "write it once"),
+        (
+            f"managers: [{{who: {ANA}, role: warden}}, {{who: person-ana, role: guide}}]",
+            "write one entry, or give each its own type or its own record between the two",
+        ),
     ],
-    ids=["a key and a path", "a folder and its marker", "entries"],
+    ids=["a key and a path", "a folder and its marker", "entries", "entries that differ"],
 )
 def test_one_record_under_two_names_in_one_field_is_an_error(
     tmp_path,
     fields,
-    place,
-    first,
+    advice,
 ):
     """As two entries with one text are. Joined, they would be one
     relationship where the file states two."""
     found = compiled(tmp_path, with_note(fields))
     [error] = found.errors
+    field = fields.partition(":")[0]
 
-    assert (error.code, error.file, error.place) == ("EDGE_CONFLICT", NOTE, place)
-    assert f"gives the relationship that {first} gives, because " in error.detail
-    assert error.detail.endswith(" are one record; write it once")
+    assert (error.code, error.file, error.place) == ("EDGE_CONFLICT", NOTE, f"{field}[1]")
+    assert f"gives the relationship that {field}[0] gives, because " in error.detail
+    assert error.detail.endswith(f" are one record; {advice}")
     assert of_the_note(found) == {}
 
 
@@ -264,6 +270,14 @@ def test_two_fields_can_give_one_relationship(tmp_path):
         (f"{MARSH}/", f"write {MARSH}, the whole path from the root of the repository"),
         ("../marsh", f"write {MARSH}, the whole path from the root of the repository"),
         ("../marsh/refuge.yaml", f"write {MARSH}/refuge.yaml, the whole path from the root of the repository"),
+        ("marsh/refuge.yaml", f"write {MARSH}/refuge.yaml, the whole path from the root of the repository"),
+        ("../people/ana.yaml", f"write {ANA}, the whole path from the root of the repository"),
+        ("ana.yaml", f"write {ANA}, the whole path from the root of the repository"),
+        ("refuge.yaml", None),
+        ("ana", f"{ANA} is close"),
+        ("note", None),
+        ("../../people/anna.yaml", f"{ANA} is close"),
+        ("../marhs", f"{MARSH} is close"),
         ("people/anna.yaml", f"{ANA} is close"),
         ("people/ana.yml", f"{ANA} is close"),
         ("refuge/marsh", f"{MARSH} is close"),
@@ -290,6 +304,107 @@ def test_a_reference_that_leads_nowhere_says_what_to_write(
     assert error.detail == (
         f"near: no record has the key or the path {written}{'' if message is None else f'; {message}'}"
     )
+
+
+def test_a_short_name_that_a_target_excludes_is_not_proposed(tmp_path):
+    [error] = compiled(tmp_path, with_note("region: ana\nnear: harbor")).errors[1:]
+
+    assert error.detail == "region: no record has the key or the path ana"
+
+
+@pytest.mark.parametrize("written", ["drafts/moor.yaml", "drafts/", "regions/old/moor.yaml"])
+def test_a_reference_to_what_ignore_paths_covers_names_the_setting(
+    tmp_path,
+    written,
+):
+    rules = RULES + '''
+
+class Graph(GraphRules):
+    ignore_paths = ("drafts/**", "regions/old/*")
+'''
+    files = with_note(f"near: {written}") | {
+        "manifests/reserves.py": rules,
+        "drafts/moor.yaml": "id: refuge-moor\n",
+        "regions/old/moor.yaml": "name: Moor\n",
+    }
+    [error] = compiled(tmp_path, files).errors
+
+    assert error.detail.endswith(" is no record, because GraphRules.ignore_paths leaves it out")
+
+
+@pytest.mark.parametrize("reference", ["person-anna", "people/anna.yaml"])
+def test_a_reference_that_two_rules_read_is_one_mistake(tmp_path, reference):
+    rules = RULES.replace('EdgeRule("near", "NEAR"),', 'EdgeRule("near", "NEAR"), EdgeRule("near", "KNOWS"),')
+    files = with_note(f"near: {reference}") | {"manifests/reserves.py": rules}
+
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.count) == ("DANGLING_REF", 1)
+
+
+def test_a_target_that_excludes_the_records_of_a_field_is_one_mistake(
+    tmp_path,
+):
+    """The rule is wrong, and each record that has the field shows it."""
+    rules = RULES.replace('"IN_REGION", target=Label("Region")', '"IN_REGION", target=Label("Person")')
+    regions = {
+        f"regions/{name}.yaml": "name: North\n"
+        for name in ("moor", "north")
+    }
+    notes = {
+        f"refuges/{path.rpartition('/')[2][:-5]}/refuge.yaml": f"id: {path}-refuge\nregion: {path}\n"
+        for path in regions
+    }
+    [error] = compiled(tmp_path, RECORDS | regions | notes | {"manifests/reserves.py": rules}).errors
+
+    assert (error.code, error.count) == ("DANGLING_REF", 2)
+    assert error.detail == "region: regions/moor.yaml is no Person; its labels are Region"
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("field", ["near", "guide"], ids=["with a rule", "without a rule"])
+def test_a_path_with_an_accent_leads_to_the_file_in_either_form(
+    tmp_path,
+    field,
+    form,
+):
+    """Some systems write a letter and its accent as two characters into the
+    name of a file, and an editor writes one character into the record."""
+    path = normalize("NFC", "people/zoé.yaml")
+    files = with_note(f"{field}: {path}") | {normalize(form, path): "id: person-zoe\n"}
+    found = compiled(tmp_path, files)
+
+    assert not found.errors
+    assert list(of_the_note(found)) == [("refuge-note", field.upper(), "person-zoe")]
+
+
+@pytest.mark.parametrize(
+    "written",
+    ["./people/ana.yaml", "../../people/ana.yaml", "/people/ana.yaml"],
+)
+def test_a_relative_path_in_a_field_without_a_rule_is_a_warning(
+    tmp_path,
+    written,
+):
+    found = compiled(tmp_path, with_note(f"guide: {written}"))
+
+    assert not found.errors and of_the_note(found) == {}
+    assert listed(found.warnings) == [
+        f"BROKEN_PATH {NOTE}: guide: no record has the path {written}, so this field gives no relationship; "
+        f"write {ANA}, the whole path from the root of the repository"
+    ]
+
+
+@pytest.mark.parametrize("written", ["ana.yaml", "refuge.yaml", "../../exports/ana.yaml", "../../people/ana"])
+def test_a_path_that_leads_nowhere_in_a_field_without_a_rule_is_text(
+    tmp_path,
+    written,
+):
+    """It can name a file outside the repository. The second one is that of
+    the record itself."""
+    found = compiled(tmp_path, with_note(f"guide: {written}"))
+
+    assert not found.errors and not found.warnings and of_the_note(found) == {}
 
 
 @pytest.mark.parametrize(

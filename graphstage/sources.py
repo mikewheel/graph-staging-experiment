@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from unicodedata import is_normalized, normalize
 
 from .context import Candidate, Parent
 from .facts import Facts, files_of
@@ -74,7 +75,27 @@ class Records:
 
     def at(self, path: str) -> Source | None:
         """The source at a path."""
+        path = self._in_git(path)
+
         return self.by_path.get(path) or (self.by_file.get(path) if is_data_name(path) else None)
+
+    def with_file(self, path: str) -> Source | None:
+        """The source that reads the file at a path."""
+        return self.by_file.get(self._in_git(path))
+
+    def _in_git(self, path: str) -> str:
+        return path if path.isascii() else self._decomposed.get(path, path)
+
+    @cached_property
+    def _decomposed(self) -> dict[str, str]:
+        """The paths in which git holds a letter and its accent as two
+        characters, by the text with one character for both, which a reference
+        holds."""
+        return {
+            normalize("NFC", path): path
+            for path in (*self.by_path, *self.by_file)
+            if not is_normalized("NFC", path)
+        }
 
     def named(self, text: str) -> list[Source]:
         """The sources that a reference can mean. It names one record when they
@@ -463,6 +484,16 @@ class _Walk:
 
     def _takers(self, marker: str) -> str:
         return _classes(self.by_marker[marker])
+
+
+def is_ignored(rules: Rules, path: str) -> bool:
+    """Whether a pattern of `ignore_paths` covers a path, or all that lies in
+    it."""
+    return any(
+        _expression(pattern).fullmatch(form)
+        for pattern in rules.ignore_paths
+        for form in (path, f"{path}/")
+    )
 
 
 def _expression(pattern: str) -> re.Pattern:

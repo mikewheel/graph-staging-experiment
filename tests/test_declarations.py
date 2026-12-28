@@ -539,12 +539,61 @@ def test_a_reference_holds_the_whole_key_or_the_path(tmp_path, reference):
     assert ("refuge-fern/1", "CROSSES", "refuge-marsh/2") in compiled(tmp_path, files).graph.edges
 
 
-def test_a_reference_by_the_own_part_of_a_key_leads_to_nothing(tmp_path):
-    files = SIGNED | {f"{FERN}/tracks/otter.yaml": "number: 1\ncrosses: 2\n"}
+@pytest.mark.parametrize(
+    ("path", "field", "text", "whole"),
+    [
+        (f"{MARSH}/tracks/otter.yaml", "crosses", "2", "refuge-marsh/2"),
+        (f"{MARSH}/tracks/otter.yaml", "crosses", "2/1", "refuge-marsh/2/1"),
+        (f"{MARSH}/tracks/heron/signs/gate.yaml", "points_to", "2", "refuge-marsh/2"),
+        (f"{MARSH}/tracks/heron/signs/gate.yaml", "points_to", "1", "refuge-marsh/1"),
+        (f"{MARSH}/tracks/heron/track.yaml", "crosses", "1", "refuge-marsh/1"),
+        (f"{MARSH}/refuge.yaml", "crosses", "2", "refuge-marsh/2"),
+        (f"{MARSH}/tracks/otter.yaml", "crosses", "1", None),
+        (f"{FERN}/tracks/otter.yaml", "crosses", "2", None),
+    ],
+    ids=[
+        "beside it",
+        "in the one beside it",
+        "around it",
+        "with the number of its own",
+        "with one below it too",
+        "below it",
+        "its own",
+        "elsewhere",
+    ],
+)
+def test_a_reference_by_the_own_part_of_a_key_names_the_whole_one(
+    tmp_path,
+    path,
+    field,
+    text,
+    whole,
+):
+    """From the record around outwards, and then in the record itself."""
+    files = SIGNED | rules('edges = [EdgeRule("crosses", "CROSSES")]')
+    found = compiled(tmp_path, files | {path: f"{files[path]}{field}: {text}\n"})
+    hint = f"; write {whole}, the whole key" if whole else ""
 
-    assert listed(compiled(tmp_path, files).errors) == [
-        f"DANGLING_REF {FERN}/tracks/otter.yaml: crosses: no record has the key or the path 2"
-    ]
+    assert listed(found.errors) == [f"DANGLING_REF {path}: {field}: no record has the key or the path {text}{hint}"]
+
+
+@pytest.mark.parametrize("on_missing", ["fail", "defer"])
+@pytest.mark.parametrize("text", ["refuge-marsh/", "refuge-marsh/2/", "/2", f"{MARSH}/"])
+def test_a_reference_with_a_slash_at_an_end_is_told(
+    tmp_path,
+    text,
+    on_missing,
+):
+    """The last part of a key can be that of a record that has none yet, and
+    no part is empty."""
+    changed = {
+        name: content.replace('"CROSSES")', f'"CROSSES", on_missing="{on_missing}")')
+        for name, content in SIGNED.items()
+    }
+    found = compiled(tmp_path, changed | {f"{FERN}/tracks/otter.yaml": f"number: 1\ncrosses: {text}\n"})
+
+    assert [error.code for error in found.errors] == ["DANGLING_REF"] * (on_missing == "fail")
+    assert [edge.dst for edge in found.pending] == [text] * (on_missing == "defer")
 
 
 def test_two_records_of_one_folder_with_one_number_share_a_key(tmp_path):
@@ -553,6 +602,38 @@ def test_two_records_of_one_folder_with_one_number_share_a_key(tmp_path):
 
     assert (error.code, error.key) == ("DUPLICATE_KEY", "refuge-marsh/1")
     assert error.places == ((f"{MARSH}/tracks/otter.yaml", ""), (f"{MARSH}/tracks/reed.yaml", ""))
+    assert error.detail.endswith("; change all but one")
+
+
+def test_the_records_of_a_copied_folder_are_no_mistakes_of_their_own(tmp_path):
+    """Another key for one of the two folders gives each record in them its
+    own."""
+    copies = {
+        path.replace(MARSH, "refuges/copy"): content
+        for path, content in SIGNED.items()
+        if path.startswith(MARSH)
+    }
+    [error] = compiled(tmp_path, SIGNED | copies).errors
+    corrected = compiled(tmp_path, SIGNED | copies | {"refuges/copy/refuge.yaml": "id: refuge-copy\n"})
+
+    assert (error.code, error.key, error.count) == ("DUPLICATE_KEY", "refuge-marsh", 2)
+    assert not corrected.errors
+
+    twice = {"refuges/copy/tracks/reed.yaml": "number: 1\n"}
+    assert [
+        error.key
+        for error in compiled(tmp_path, SIGNED | copies | twice).errors
+    ] == ["refuge-marsh", "refuge-marsh/1"]
+
+
+def test_two_kinds_with_one_number_in_one_folder_share_a_key(tmp_path):
+    files = SIGNED | {f"{MARSH}/signs/gate.yaml": "number: 1\n"}
+    [error] = compiled(tmp_path, files).errors
+
+    assert listed([error]) == [
+        f"DUPLICATE_KEY {MARSH}/signs/gate.yaml: 2 sources have the key refuge-marsh/1, and a key is that of one node; "
+        f"all records in {MARSH} share one range of keys, so give each kind a form of its own, such as track-1"
+    ]
 
 
 @pytest.mark.parametrize(

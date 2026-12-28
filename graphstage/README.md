@@ -56,6 +56,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 | `fingerprint.py` | A digest of the rules, by which a load and the cache know that they changed |
 | `sources.py` | Walks the tree and finds the data files and folders that are records |
 | `facts.py` | `evaluate`: what one record gives the graph |
+| `hints.py` | What a reference that leads to no record may mean, for its message |
 | `twice.py` | Evaluates a record again, to find rules that give two answers |
 | `cache.py` | The facts of records in a file, from one process to the next |
 | `reader.py`, `document.py` | A data file as Python values, and the dict that notes which fields a rule read |
