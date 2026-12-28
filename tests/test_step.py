@@ -1320,16 +1320,40 @@ class Listed(NodeManifest):
 
     assert plan.ops == (AddLabel("agency-2", "Listed"),)
     assert listed(plan.warnings) == [
-        "MIXED_TYPES agencies/2.yaml: the property area of the Agency:Listed nodes has values of several "
-        "types: number on 2, text on 1"
+        "MIXED_TYPES agencies/2.yaml: the property area of the Agency nodes has values of several types: "
+        "number on 2, text on 1"
     ]
 
 
 def test_the_types_of_values_are_compared_within_nodes_of_one_kind(tmp_path):
-    """Nodes are of one kind when their manifests declare the same labels."""
+    """Nodes are of one kind when their manifests with an identity declare the
+    same labels."""
     after = with_areas("12", "14") | {NOTE: "area: marsh\n"}
 
     assert not planned(tmp_path, None, after).warnings
+
+
+@pytest.mark.parametrize("path", ["agencies/0.yaml", "agencies/1.yaml"])
+def test_a_manifest_that_adds_a_label_to_some_nodes_makes_no_kind_of_them(
+    tmp_path,
+    path,
+):
+    listed_too = f"""
+class Listed(NodeManifest):
+    label = "Listed"
+
+    def matches(self, ctx):
+        return ctx.path == "{path}"
+"""
+    files = with_areas("12", '"10 ha"')
+    files["manifests/agencies.py"] += listed_too
+
+    [warning] = planned(tmp_path, None, files).warnings
+
+    assert (warning.count, warning.detail) == (
+        2,
+        "the property area of the Agency nodes has values of several types: number on 1, text on 1",
+    )
 
 
 def test_a_plan_does_not_depend_on_what_a_compiler_saw_before(tmp_path):

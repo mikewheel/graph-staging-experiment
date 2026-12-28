@@ -802,7 +802,8 @@ def _mixed_on_nodes(
     new: Compiled,
     ops: Iterable[StateOp],
 ) -> Iterator[Mistake]:
-    """Nodes are of one kind when their manifests declare the same labels."""
+    """Nodes are of one kind when their manifests with an identity declare
+    the same labels. A manifest that only adds a label makes no kind."""
     changed = {
         op.key
         for op in ops
@@ -814,7 +815,11 @@ def _mixed_on_nodes(
 
     sources = _by_key(new.sources)
     kinds = {
-        key: frozenset().union(*map(new.labels.get, source.facts.matched))
+        key: frozenset().union(*(
+            new.labels[name]
+            for name in source.facts.matched
+            if name in new.kinds
+        ))
         for key, source in sources.items()
     }
     types = {

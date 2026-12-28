@@ -62,7 +62,8 @@ class Compiled:
     that look like a misspelled path of one that is taken, which `slips` holds
     one by one. `unused` names the rules that applied to nothing, without those
     for which an error can be the reason. `labels` holds those that each
-    manifest declares, by its name in `Facts.matched`."""
+    manifest declares, by its name in `Facts.matched`, and `kinds` the names of
+    the manifests with an identity."""
 
     commit: str | None  # None for a tree that no commit names
     tree: str
@@ -78,6 +79,7 @@ class Compiled:
     slips: tuple[Mistake, ...]
     unused: tuple[str, ...]
     labels: Mapping[str, frozenset[str]]
+    kinds: frozenset[str]
 
     @cached_property
     def records(self) -> Records:
@@ -234,6 +236,11 @@ def _put_together(
             loaded.qualname: loaded.labels
             for loaded in (rules.manifests if rules else ())
         }),
+        kinds=frozenset(
+            loaded.qualname
+            for loaded in (rules.manifests if rules else ())
+            if loaded.identity is not None
+        ),
     )
 
 
