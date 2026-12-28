@@ -23,6 +23,7 @@ def test_no_database_is_wiped_unless_one_is_named(monkeypatch, tmp_path):
     """The settings default to the local port 7687, so a server that happens
     to listen there would lose its data to `just test`."""
     connect = MagicMock()
+    monkeypatch.chdir(tmp_path)  # away from a `.env` that names one
     monkeypatch.setattr(database, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(database.settings, "connect", connect)
     monkeypatch.delenv("LOCAL_NEO4J_URI", raising=False)
