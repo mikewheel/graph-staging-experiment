@@ -288,6 +288,7 @@ FACTS = Facts(
         (("children", "."), ("a.txt", STRANGE)),
         (("path", ""), "refuges/quillbrook"),
         (("parent path", ""), None),
+        (("parent reads", f"notes/{STRANGE}"), False),
     ),
     used=frozenset({"a rule", "another rule"}),
     tested=(("name", '"Quillbrook"'),),

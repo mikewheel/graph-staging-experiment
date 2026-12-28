@@ -24,7 +24,7 @@ from types import MappingProxyType
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, is_nested, plain
-from .gitio import TreeView, is_data_name
+from .gitio import TreeView
 from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity, field_problem
 from .model import NodeRecord, frozen_props
 from .node import FieldRules, Findings, Nested, Node, Problem, how_to_take, quoted, take_the_fields
@@ -987,7 +987,7 @@ class _Evaluation:
 
     def _refers_to_the_parent(self) -> bool:
         """Whether a `node.refer` names the parent: its key, its folder, or a
-        data file in the folder."""
+        file in the folder that its rules read."""
         referred = self.findings.referred
 
         if not referred or self.parent.key in referred:
@@ -995,9 +995,10 @@ class _Evaluation:
 
         folder = self.reading.ask("parent path")
 
-        return any(
-            text == folder or (is_data_name(text) and text.rpartition("/")[0] == folder)
-            for text in referred
+        return folder in referred or any(
+            self.reading.ask("parent reads", text)
+            for text in sorted(referred)
+            if text.rpartition("/")[0] == folder
         )
 
     def _nest(

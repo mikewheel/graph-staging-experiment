@@ -377,6 +377,10 @@ class _Walk:
                 key,
                 tuple(sorted(source.facts.labels)),
                 is_sound=not source.facts.problems,
+                files=tuple(
+                    source.path_of(name)
+                    for name, _ in source.files
+                ),
             )
         )
 

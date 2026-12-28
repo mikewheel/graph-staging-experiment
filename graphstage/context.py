@@ -45,12 +45,13 @@ class Parent:
     """The node of the nearest folder around a source that is a record.
 
     `is_sound` is False for a record with a mistake, which can lack a label
-    that it is to have."""
+    that it is to have. `files` has the paths of those that its rules read."""
 
     path: str
     key: str
     labels: tuple[str, ...]  # sorted
     is_sound: bool = True
+    files: tuple[str, ...] = ()
 
 
 def answer(
@@ -60,8 +61,8 @@ def answer(
     tree: TreeView,
 ) -> object:
     """The answer to a question that a rule asked: `("exists", path)`,
-    `("children", path)`, `("path", "")` for the path of the source, or
-    `("parent path", "")`."""
+    `("children", path)`, `("path", "")` for the path of the source,
+    `("parent path", "")`, or `("parent reads", path)`."""
     asks, path = question
 
     if asks == "path":
@@ -69,6 +70,9 @@ def answer(
 
     if asks == "parent path":
         return parent and parent.path
+
+    if asks == "parent reads":
+        return parent is not None and path in parent.files
 
     return tree.kind(path) is not None if asks == "exists" else tree.children(path)
 
