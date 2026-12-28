@@ -20,6 +20,7 @@ from .rules import Gate, Rules
 from .sources import Records, Source, is_ignored
 from .text import near, renamed
 
+_WHOLE_KEY = "the whole key"
 _WHOLE_PATH = "the whole path from the root of the repository"
 _MOST_SEARCHES = 20  # for a close key, and for a close path; each goes through all keys or a whole folder
 
@@ -62,7 +63,7 @@ class Hints:
         meant = self._meant(source, reference.path, ["", source.main.rpartition("/")[0]])
 
         if meant is not None:
-            return Hint(f"write {meant}, {_WHOLE_PATH}", renamed(reference.path, meant))
+            return Hint(f"write {meant}, {_WHOLE_PATH}", _WHOLE_PATH)
 
         close = self._close_path(reference.path)
         other = close and self.records.with_file(close)
@@ -83,7 +84,7 @@ class Hints:
         whole_key = self._whole_key(source, statement)
 
         if whole_key is not None:
-            return Hint(f"write {whole_key}, the whole key", renamed(text, whole_key))
+            return Hint(f"write {whole_key}, {_WHOLE_KEY}", _WHOLE_KEY)
 
         folders = _folders_around(source.main)
         is_a_path = text.strip("/") != "" and ("/" in text or is_data_name(text))
@@ -103,7 +104,7 @@ class Hints:
             ending = None
 
         if is_a_path and (meant or ending):
-            return Hint(f"write {meant or ending}, {_WHOLE_PATH}", renamed(text, meant or ending))
+            return Hint(f"write {meant or ending}, {_WHOLE_PATH}", _WHOLE_PATH)
 
         spelled = [end, posixpath.normpath(join("".join(folders[:1]), text))] if is_a_path else []
         close = (

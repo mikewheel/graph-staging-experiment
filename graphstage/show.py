@@ -149,17 +149,17 @@ def _warnings_about(
 ) -> list[str]:
     """What is said about these sources: a file of theirs that no manifest
     takes, and those of the others that are about one of them."""
-    paths = {
-        printable(path)
+    folders = {
+        _folder_of(path)
         for source in sources
-        for path in _paths(source)
+        for path in _paths(source) & compiled.unclaimed_files
     }
 
     return [
         *(
             describe_entry(warning)
             for warning in compiled.unclaimed
-            if not paths.isdisjoint(dict(warning.places))
+            if warning.file in folders
         ),
         *map(describe_entry, entries(CompileWarning, _about(others, *sources))),
     ]
@@ -502,8 +502,10 @@ def absence(compiled: Compiled, tree: TreeView, what: str) -> str:
     if path.partition("/")[0] == MANIFESTS:
         return f"{visible(path)} holds rules, and no data"
 
-    for warning in compiled.warnings:
-        if _is_unclaimed(warning, path) or (kind == "folder" and path == warning.file):
+    with_the_warning = printable(path) if kind == "folder" else _folder_of(path)
+
+    for warning in compiled.unclaimed:
+        if warning.file == with_the_warning and (kind == "folder" or path in compiled.unclaimed_files):
             return f"{visible(path)} is not in the graph\n  {describe_entry(warning)}"
 
     if kind != "folder" and not is_data_name(path):
@@ -535,18 +537,9 @@ def absence(compiled: Compiled, tree: TreeView, what: str) -> str:
     return f"{visible(path)} is left out by GraphRules.ignore_paths"
 
 
-def _is_unclaimed(warning: CompileWarning, path: str) -> bool:
-    """Whether a file is one of those that the warning about a folder counts.
-    It names the first of them, in the order of their names."""
-    path = printable(path)
-    named = dict(warning.places)
-
-    return path in named or (
-        warning.count > len(named)
-        and is_data_name(path)
-        and path.rpartition("/")[0] == warning.file
-        and path > max(named)
-    )
+def _folder_of(path: str) -> str:
+    """The folder of a file, as an entry has it in `file`."""
+    return printable(path.rpartition("/")[0])
 
 
 def _keyless_around(compiled: Compiled, path: str) -> Source | None:

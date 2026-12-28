@@ -11,13 +11,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import date, time
-from os.path import commonprefix
 
 LONGEST = 80  # characters of a value in a message
 MERGE_CONFLICT = "a merge that git could not finish left its marks here; resolve the conflict and commit"
 NO_RECORD = "no record has the key or the path"  # what a reference holds follows
 GIVES_NOTHING = "so this field gives no relationship"  # after a path that leads to no record
 _ADDRESS = re.compile(r" at 0x[0-9A-Fa-f]+")
+_WORDS = re.compile(r"[^\W_]+|[\W_]+")  # and what stands between them
 
 
 def stable(text: str) -> str:
@@ -104,23 +104,33 @@ def failure(exc: BaseException) -> str:
 
 def renamed(was: str, now: str) -> str:
     """What two keys or paths do not share, the same for all that one change
-    gave another start, as in a folder that moved, or that lack a start or an
-    end, such as the suffix of a file."""
-    before, after = was.split("/"), now.split("/")
+    gave another start, as in a folder that moved, or that got or lost a start
+    or an end, such as the suffix of a file. They share whole words, so two
+    keys that lack the same letter are two mistakes."""
+    before, after = _WORDS.findall(was), _WORDS.findall(now)
 
-    while min(len(before), len(after)) > 1 and before[-1] == after[-1]:  # the records in the folder that changed
+    while before and after and before[-1] == after[-1]:
         before.pop()
         after.pop()
 
-    was, now = "/".join(before), "/".join(after)
-    start, kept, end = now.partition(was)
+    got, lost = _around(before, after), _around(after, before)
 
-    if kept:
-        return f"{start}*{end}"
+    if got is not None:
+        return got
 
-    shared = len(commonprefix((was[::-1], now[::-1])))
+    return f"{''.join(before)} {''.join(after)}" if lost is None else f"without {lost}"
 
-    return f"{was[:len(was) - shared]} {now[:len(now) - shared]}"
+
+def _around(words: list[str], text: list[str]) -> str | None:
+    """A text with a star in place of these words, or None when it does not
+    hold them one after the other."""
+    for start in range(len(text) - len(words) + 1):
+        end = start + len(words)
+
+        if text[start:end] == words:
+            return f"{''.join(text[:start])}*{''.join(text[end:])}"
+
+    return None
 
 
 def is_unicode(text: str) -> bool:

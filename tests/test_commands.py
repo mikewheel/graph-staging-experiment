@@ -904,6 +904,21 @@ def test_show_finds_a_file_that_the_warning_about_its_folder_counts_and_does_not
     )
 
 
+def test_show_tells_an_ignored_file_from_the_unclaimed_ones_beside_it(
+    gse,
+    tmp_path,
+    monkeypatch,
+):
+    """The warning about the folder names the first file and counts the rest."""
+    monkeypatch.setattr("graphstage.sources.MOST_PLACES", 1)
+    rules = edited(SECOND, "manifests/reserves.py", ('("lookups/**",)', '("lookups/**", "notes/c.yaml")'))
+    mini_repo(tmp_path / "data", rules | {"notes/c.yaml": "x: 1\n"})
+
+    assert gse("show", "notes/c.yaml", "--repo", "data").error() == (
+        "notes/c.yaml is left out by GraphRules.ignore_paths"
+    )
+
+
 def test_show_prints_the_error_of_a_file_whose_name_is_no_unicode(
     gse,
     tmp_path,
@@ -1086,6 +1101,20 @@ def test_show_says_that_no_manifest_takes_the_file_of_a_record_any_more(shown):
 
     assert shown("agency-tamberly-lands", SECOND, rules).startswith(f"{head}  deleted: in B, {reason}")
     assert shown("agency-tamberly-lands", rules, SECOND).startswith(f"{head}  new: in A, {reason}")
+
+
+def test_show_names_a_file_that_the_layout_of_a_record_has_lost(
+    shown,
+    monkeypatch,
+):
+    """The warning about the folder of the record names its first file alone."""
+    monkeypatch.setattr("graphstage.sources.MOST_PLACES", 1)
+    before = FIRST | {"refuges/quillbrook/atlas.yaml": "sheet: 12\n"}
+    after = edited(before, "manifests/reserves.py", ('Part("contact.yaml", optional=True), ', ""))
+
+    assert "  warnings:\n    ! UNCLAIMED_FILE refuges/quillbrook: 2 data files are not loaded" in shown(
+        "refuge-quillbrook", before, after
+    )
 
 
 def test_show_prints_both_nodes_of_a_record_with_an_edited_id(shown):
