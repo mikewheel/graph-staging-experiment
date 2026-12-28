@@ -6,14 +6,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from .compiler import Compiled, mistakes_of
+from .compiler import Compiled
 from .gitio import DATA_SUFFIXES, MANIFESTS, TreeView, is_data_name, join
-from .mistakes import entries
+from .mistakes import Mistake, entries
 from .model import Edge, Key
-from .ops import CompileError, CompileWarning, SetEdgeProps, SetProps, StateOp, diff
+from .ops import CompileError, CompileWarning, SetEdgeProps, SetProps, StateOp
 from .plan import describe_entry
 from .sources import Source
-from .step import Step, content_of, plan_between
+from .step import Step, content_of
 from .text import near, printable, visible
 from .values import Value, written, written_apart
 
@@ -84,12 +84,8 @@ def describe(compiled: Compiled, source: Source) -> str:
             text
             for text, _ in given["waiting for a node"].values()
         ]),
-        *_section("warnings", map(describe_entry, _those_of(compiled.warnings, source))),
-        *_section("errors", map(
-            describe_entry,
-            # An entry holds the first places of a mistake alone.
-            _those_of(compiled.errors, source) or entries(CompileError, mistakes_of(source)),
-        )),
+        *_section("warnings", _warnings_about(compiled, compiled.slips, source)),
+        *_section("errors", map(describe_entry, entries(CompileError, _about(compiled.mistakes, source)))),
     ])
 
 
@@ -120,14 +116,15 @@ def _aligned(rows: Iterable[tuple[str, str]]) -> list[str]:
     ]
 
 
-def _those_of(
-    found: Iterable[CompileError | CompileWarning],
+def _about(
+    mistakes: Iterable[Mistake],
     *sources: Source,
-) -> list[CompileError | CompileWarning]:
-    """The errors or the warnings at a file of these sources, or about the
-    node of one."""
+) -> list[Mistake]:
+    """The mistakes at a file of these sources, or about the node of one. The
+    entry of a commit or a plan would have the message of another record, when
+    several have the mistake."""
     paths = {
-        printable(path)
+        path
         for source in sources
         for path in _paths(source)
     }
@@ -138,9 +135,32 @@ def _those_of(
     }
 
     return [
-        entry
-        for entry in found
-        if entry.key in keys or not paths.isdisjoint(dict(entry.places))
+        mistake
+        for mistake in mistakes
+        if mistake.key in keys or mistake.path in paths
+    ]
+
+
+def _warnings_about(
+    compiled: Compiled,
+    others: Iterable[Mistake],
+    *sources: Source,
+) -> list[str]:
+    """What is said about these sources: a file of theirs that no manifest
+    takes, and those of the others that are about one of them."""
+    paths = {
+        printable(path)
+        for source in sources
+        for path in _paths(source)
+    }
+
+    return [
+        *(
+            describe_entry(warning)
+            for warning in compiled.unclaimed
+            if not paths.isdisjoint(dict(warning.places))
+        ),
+        *map(describe_entry, entries(CompileWarning, _about(others, *sources))),
     ]
 
 
@@ -295,8 +315,8 @@ def compare(
     """What changed from one commit to another in each record that has this key
     or path in one of them, and where each change comes from.
 
-    The changes are the ops of the plan between the two. A plan with errors
-    has none, so what differs between the two graphs is shown then."""
+    The changes are the ops from one graph to the other, also where a plan has
+    none because of an error."""
     step = Step(old[0], new[0])
     came_from = {
         now.path: old[0].sources[path]
@@ -304,8 +324,10 @@ def compare(
     }
     before = _Side(*old, step.old_keys, {**old[0].sources, **came_from})
     after = _Side(*new, step.new_keys, {**new[0].sources, **step.now})
-    plan = plan_between(old[0], new[0])
-    ops = diff(old[0].graph, new[0].graph) if plan.errors else plan.ops
+    kinds = {
+        mistake.kind
+        for mistake in step.errors
+    }
     found: dict[str, tuple[Source | None, Source | None]] = {}
     texts = []
 
@@ -319,17 +341,17 @@ def compare(
         sources = [*filter(None, (was, now))]
         errors = [
             f"in {(before if error.side == 'from' else after).name}: {describe_entry(error)}"
-            for error in _those_of(plan.errors, *sources)
+            for error in entries(CompileError, _about(step.errors, *sources))
         ]
-        others = len(plan.errors) - len(errors)
+        others = len(kinds) - len(errors)
 
         if others:
             errors.append(f"{others} more, which `gse plan` lists; a relationship with a record in error can be missing")
 
         texts.append("\n".join([
             f"{visible(key)}, {before.name} -> {after.name}",
-            *_compared(before, after, key, was, now, ops),
-            *_section("warnings", map(describe_entry, _those_of(plan.warnings, *sources))),
+            *_compared(before, after, key, was, now, step.ops),
+            *_section("warnings", _warnings_about(new[0], step.warnings, *sources)),
             *_section("errors", errors),
         ]))
 
