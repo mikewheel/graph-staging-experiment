@@ -1,0 +1,29 @@
+id: refuge-quillbrook
+name: Quillbrook Preserve
+opened: 1987-05-02
+surveyed: 2026-11-02T09:00:00+02:00
+counted: 2026-11-02T09:00:00
+gate_opens: 09:30
+hectares: 412.5
+visitors: 18000
+is_public: true
+colors: [green, teal]
+region: regions/harbor.yaml
+near: [refuge-fernhollow, refuge-otterbank]
+supplier: agency-tamberly-lands
+warden: people/ana.json
+managers:
+  - agency: agency-tamberly-lands
+    role: owner
+    since: 2019
+  - agency: agencies/marsh.yaml
+    role: warden
+links:
+  - type: BORDERS
+    to: refuges/fernhollow
+    part: 0.5
+address:
+  village: Otterbank
+  gate: {code: 17}
+  floor: 2
+notes: ask about the gate

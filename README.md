@@ -174,6 +174,7 @@ The [tutorial](docs/tutorial.md) goes on from here.
 | Build the docs site | `just docs` |
 | Draw the diagrams again | `just diagrams` |
 | Write the expected plans of the tests again | `just goldens` |
+| Check an upgrade from the last release | `just check-upgrade` |
 | Open the notebook, or run it and keep its output | `just notebook`, `just nb-exec` |
 | Debug a file in VS Code | `just debug <file>`, then the launch configuration "Attach to Docker (port 5678)" |
 

@@ -41,6 +41,10 @@ goldens:
 check-neo4j:
     {{ run }} python scripts/check_neo4j.py
 
+# Check that this code goes on with the repositories and the graphs of the last release
+check-upgrade *args:
+    {{ run }} python tools/check_upgrade.py "$@"
+
 # Show whether the neo4j driver leaves a thread waiting after a refused statement
 driver-wait *args:
     {{ run }} python scripts/driver_wait.py "$@"

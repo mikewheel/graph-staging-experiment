@@ -1,0 +1,9 @@
+number: 1
+name: Otter Loop
+length_km: 2.4
+surface: {material: gravel, width_m: 2}
+forks:
+  - number: 2
+    at_km: 0.8
+  - number: 3
+    at_km: 1.9

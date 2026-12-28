@@ -4,7 +4,7 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 
 ## Release 0.4.0
 
-1. **The tag `v0.4.0`** (Claude, once the owner agrees). The code, the guides and the version are on `main`, and the install lines name a tag that does not exist yet. Finished when the tag is on the merge commit, and an installation from it in an empty environment prints `0.4.0` for `gse --version`.
+1. **The tag `v0.4.0`** (Claude). The code, the guides and the version are on `main`, and the install lines name a tag that does not exist yet. Finished when the tag is on the merge commit, an installation from it in an empty environment prints `0.4.0` for `gse --version`, and the job `upgrade` starts from it.
 
 ## Release 1.0.0
 
@@ -33,13 +33,12 @@ From 1.0.0 on, a repository that works with one release works with each later 1.
 
    Recommended: option 2, because the reference lists these names already, and a plan file is made again in seconds.
 4. **The names** (Claude). A name cannot change after 1.0.0, and two say something else than the guides. The guides say *record*, where the class `Source`, `Compiled.sources`, the reason `no_source` in a plan file and messages such as `Agencies takes no source` say *source*. `key_from` names a field that can hold a path as well as a key. Finished when the code, the messages and the plan file say *record*, `key_from` is renamed or kept on purpose, and `SPEC.md` has one word for each thing.
-5. **A test of an upgrade** (Claude). Every test loads a graph and goes on with the same code. Finished when a CI job loads the demo repository with the last release, goes on with the code of the branch, and `gse check` finds the graph equal.
 
 ## Speed on large graphs
 
 With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed record when an earlier command has filled the cache: a new process reads what every record gave, and each of the two commits is listed and resolved whole. The table in [Scale](plans/scale.md#what-the-move-gives) says what the first item gives.
 
-1. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It takes a week or more, and serves a service that keeps running first: 0.003 s in place of 1.4 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
+1. **The move** (Claude). A process that holds the graph of one commit reaches the next one through the files that changed, in `graphstage/compiler.py`, `sources.py` and `step.py`. It serves a service that keeps running first: 0.003 s in place of 1.4 s. The steps are in [The move](plans/scale.md#the-move). Finished when every step of the random histories in `tests/test_invariant.py` gives the same graph, errors and warnings as a compile from nothing.
 
 ## Manifest modules that share code
 
@@ -55,11 +54,12 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 ## Amazon Neptune
 
 1. **A probe on a cluster** (the owner, then Claude). graphstage is to run on Neptune, the graph database of AWS, and nothing has run there. By its documentation it has no uniqueness constraint, stores no lists, does not confirm a stored commit in the way that graphstage checks, and speaks an older protocol than the current driver. A script sends each statement of graphstage to a cluster and reports what is accepted. The owner starts a cluster, or allows Claude to start one, after Claude has named the AWS account, the size of the cluster, its price for an hour and how long it is needed. Claude deletes what it created as soon as the probe has run, and shows that nothing is left. Finished when the table in [Amazon Neptune](plans/operations.md#amazon-neptune) says what a run showed in place of what the documentation says.
-2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. A week or more, and two databases to test from then on. Finished when the load tests pass against both servers.
+2. **Support for Neptune** (Claude). Needs the probe. A second set of statements, with lists stored as text, which a query cannot search with `IN`. graphstage reads back whether a commit was stored. Requests are signed with AWS credentials in place of a password. From then on there are two databases to test. Finished when the load tests pass against both servers.
 
 ## Done recently
 
-- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
+- 2026-12-28: Each pull request tests an upgrade. The last release loads every commit of its demo repository and, from 0.4.0 on, a repository with every declaration. `gse check` of the branch finds each graph equal, and `gse load` of the branch goes on from one of them. From 0.3.0 to 0.4.0 both hold.
+- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, the plans of 0.3.0 and 0.4.0 side by side for 610 random repositories, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
 - 2026-12-28: A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key.
 - 2026-12-28: `FieldIdentity("number", within_parent=True)`, `position_as`, an `EdgeRule` for a field in a mapping, and `flatten` at any depth. [Further declarations](plans/data-model.md#further-declarations) has the kinds of data that keep their present answer.
 - 2026-12-28: A manifest that adds a label needs no `layout`, and is asked about files and folders alike.
