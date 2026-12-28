@@ -59,6 +59,7 @@ def test_a_first_load_writes_the_graph_and_the_ledger(new_db):
         "compile_version": 1,
         "release": read_ledger(new_db).release,
         "loads": 1,
+        "move": read_ledger(new_db).props["move"],
     }
     assert (applied.from_ref, applied.to_ref) == (None, commit_id("first"))
     assert (applied.transactions, applied.loads, applied.resumed) == (1, 1, False)

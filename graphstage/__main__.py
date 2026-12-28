@@ -349,7 +349,7 @@ def _apply(args: argparse.Namespace) -> int:
     if plan.errors:
         raise PlanUnappliable(plan.errors, plan.warnings)
 
-    with _database(args, writes=True) as (driver, stopped):
+    with _database(args, writes=True) as (driver, stopped), _telling_progress() as tell:
         from .db import apply_plan
 
         _say_wait(driver, args)
@@ -362,11 +362,10 @@ def _apply(args: argparse.Namespace) -> int:
             takeover_wait=args.takeover_wait,
             timeout=args.timeout,
             stopped=stopped,
-            progress=_say_progress,
+            progress=tell,
         )
 
     _say(f"applied: the graph is at {applied.to_ref[:7]}")
-    _say_detached(applied.detached)
 
     return 0
 
@@ -400,7 +399,15 @@ def _load(args: argparse.Namespace) -> int:
 
         _say(render_plan(plan, short=not args.print_plan))
 
-    with _database(args, writes=True) as (driver, stopped):
+    def say_unanswered(plan: Plan) -> None:
+        if (plan.deleted or plan.strays) and (args.foreign or plan.foreign_relationships) == "detach":
+            _say(
+                "the connection was lost during a commit; relationships of other programs that went with "
+                "the nodes of that transaction, if there were any, are not listed",
+                error=True,
+            )
+
+    with _database(args, writes=True) as (driver, stopped), _telling_progress() as tell:
         from .load import load
 
         _say_wait(driver, args)
@@ -418,21 +425,14 @@ def _load(args: argparse.Namespace) -> int:
             timeout=args.timeout,
             stopped=stopped,
             planned=say_plan,
-            progress=_say_progress,
+            progress=tell,
+            unanswered=say_unanswered,
         )
 
     if loaded.plan:
         _say(f"loaded: the graph is at {loaded.commit[:7]}")
     else:
         _say(f"nothing to load: the graph is at {loaded.commit[:7]} already (an edit is loaded once it is committed)")
-
-    if loaded.applied:
-        _say_detached(loaded.applied.detached)
-    elif loaded.plan and loaded.plan.deleted and (args.foreign or loaded.plan.foreign_relationships) == "detach":
-        _say(
-            "the connection was lost during the commit, so nothing says which relationships of other programs "
-            "went with the deleted nodes"
-        )
 
     return 0
 
@@ -450,6 +450,24 @@ def _first(lines: Sequence[str], limit: int) -> str:
     ])
 
 
+@contextmanager
+def _telling_progress() -> Iterator[Callable]:
+    """The function that tells how far a load has come. When standard output
+    fails, the load goes on, and the failure is raised once it has ended."""
+    failures = []
+
+    def tell(progress) -> None:
+        try:
+            _say_progress(progress)
+        except _Failure as exc:
+            failures.append(exc)
+
+    yield tell
+
+    if failures:
+        raise failures[0]
+
+
 def _say_progress(progress) -> None:
     if progress.transactions > 1:
         _say(
@@ -457,6 +475,8 @@ def _say_progress(progress) -> None:
             f"{progress.transaction} of {progress.transactions}",
             error=True,
         )
+
+    _say_detached(progress.detached)
 
 
 def _say_detached(relationships: Sequence) -> None:

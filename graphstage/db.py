@@ -81,6 +81,7 @@ class Progress:
     transactions: int
     rows: int
     rows_total: int
+    detached: tuple[ForeignRelationship, ...] = ()  # that went with the nodes that it deleted
 
 
 @dataclass(frozen=True)
@@ -170,15 +171,17 @@ def apply_plan(
     try:
         return load.run()
     except IncompleteCommit as exc:
+        deletes = detach and (plan.deleted or plan.strays)
+        gone = ", and relationships of other programs may have gone with the nodes" if deletes else ""
         add_to_message(
             exc,
             "apply the same plan again, or run `gse load`; if the plan is refused with the ledger at "
-            f"{plan.target.commit[:7]}, it was applied",
+            f"{plan.target.commit[:7]}, it was applied{gone}",
         )
 
         raise
     except (ApplyError, ApplyInterrupted, DriverError) as exc:
-        add_to_message(exc, load.standing())
+        add_to_message(exc, load.standing(exc))
 
         raise
 
@@ -263,14 +266,30 @@ class _Load:
 
         return as_read.get("applied_ref") or as_read.get("loading_from")
 
-    def standing(self) -> str:
-        """Where an error leaves the database, and what to do."""
+    def standing(self, exc: Exception) -> str:
+        """Where an error leaves the database, and what to do. An ApplyError
+        without a code is that of `send`: the database lacks what the plan
+        changes, so the same plan does not get past it."""
+        is_lacking = isinstance(exc, ApplyError) and exc.code is None and not isinstance(exc, ForeignRelationships)
+
         if self.mark is None:
-            return "the graph and the ledger are unchanged"
+            check = (
+                "`gse check` lists the differences, and `gse plan --from-graph` plans from the graph as it is; "
+                if is_lacking
+                else ""
+            )
+
+            return f"{check}the graph and the ledger are unchanged"
+
+        way_on = (
+            "finish it with `gse load`, or with a plan of `gse plan --from-graph`, which start from the graph as it is"
+            if is_lacking
+            else "apply the same plan again, or run `gse load`, to finish it"
+        )
 
         return (
-            f"this call stored {self.stored} of {len(self.parts)} transactions, and {self.mark} has "
-            "not ended; apply the same plan again, or run `gse load`, to finish it"
+            f"this run of the plan stored {self.stored} of {len(self.parts)} transactions, and {self.mark} has "
+            f"not ended; {way_on}"
         )
 
     def run(self) -> Applied:
@@ -346,7 +365,8 @@ class _Load:
         self.mark = self.own_mark(step) if step < len(self.parts) else None
 
         if self.progress is not None:
-            self.progress(Progress(step, len(self.parts), self.rows[step - 1], self.rows[-1]))
+            rows, rows_total = self.rows[step - 1], self.rows[-1]
+            self.progress(Progress(step, len(self.parts), rows, rows_total, tuple(detached)))
 
         return detached
 
@@ -531,7 +551,7 @@ class _Load:
             )
 
         with refusals("the move of the ledger"):
-            tx.run(ledgers.CHANGE, {"changes": changes}).consume()
+            tx.run(ledgers.CHANGE, {"changes": {**changes, "move": uuid.uuid4().hex}}).consume()
 
     def give_back(self) -> None:
         """Take the id of this call off the load mark, so that the next call
@@ -600,8 +620,7 @@ class _Load:
             if batch.exact and matched != len(batch.rows):
                 raise ApplyError(
                     f"{self.name(batch)} matched {matched} in place of {len(batch.rows)} in the "
-                    "database, so the graph is not the one that the plan starts from; `gse check` "
-                    "lists the differences, and `gse plan --from-graph` plans from the graph as it is"
+                    "database, so the graph is not the one that the plan starts from"
                 )
 
             self.refused_batch = None
