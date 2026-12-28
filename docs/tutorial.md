@@ -108,7 +108,7 @@ wrote plan.json
 
 - `matches` takes every file under `people/`, and `identity` says that its key is in the field `id`.
 - Each field of the file is a property of the node.
-- The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it.
+- The field `team` holds the key of a team, and the `EdgeRule` makes a relationship of it. The path `teams/analytics.yaml` would lead to the same node.
 - `New names` lists what the graph did not have before. A misspelled label or field shows there.
 
 `plan.json` holds the same plan, for `gse apply plan.json`, which refuses the file once somebody has edited it. The same two commits always give the same file.
@@ -157,6 +157,8 @@ Summary: 0 op(s), 0 pending, 0 new name(s), 0 warning(s), 0 error(s)
 
 wrote plan.json
 ```
+
+A file that refers to him by his key, `bob`, stays as it is. In a field with a rule, the old path would be an error that names the new one.
 
 B2 changes the `id` of alice to `alicia`, which makes another node:
 

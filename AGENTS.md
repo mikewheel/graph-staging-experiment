@@ -278,35 +278,59 @@ Add the remaining records, by hand or with a program as in [Many files](#many-fi
 |---|---|
 | Kinds | A class with a label, and a folder of records, for each kind of thing that has a name or facts of its own |
 | Form of a record | One data file. A folder with a marker file when the record has several files, or when other records belong to it |
-| Key | The field `id`. All kinds share one set of keys, so start with the kind: `agency-tamberly-lands`. Take the rest from a stable identifier of the source, so that a record that is written again keeps its key. `FieldIdentity("name")` takes the key from another field |
-| Relationship | A field that holds the key of the other record. It stands in the record whose source names the other one |
+| Key | The field `id`, or the path of the file. All kinds share one set of keys, so start an `id` with the kind: `agency-tamberly-lands`. Take the rest from a stable identifier of the source, so that a record that is written again keeps its key. `FieldIdentity("name")` takes the key from another field |
+| Relationship | A field that refers to the other record. It stands in the record whose source names the other one |
 | Names | `Refuge` for a label, `HAS_TRACK` for a relationship type, `length_km` for a field |
+
+### Keys and references
+
+`identity` says what a node is known by:
+
+| | `FieldIdentity("id")` | `PathIdentity()` |
+|---|---|---|
+| Key | The field `id`, which is unique in the whole graph | The path of the file or the folder. No record needs an `id` |
+| The record moves | The same node | Another node |
+| The `id` is edited | Another node | |
+
+A reference is the key of the other record or its path, whatever the `identity`:
+
+| | `region: region-harbor` | `region: regions/harbor.yaml` |
+|---|---|---|
+| Leads to | The record with this key, wherever it lies | The record that lies there |
+| That record moves | Still leads to it | An error, which names the new path |
+| Its `id` is edited | An error, which names the new key | Still leads to it |
+
+- When in doubt, take `FieldIdentity("id")`. What other programs add to a node then stays with it when the file moves.
+- The path of a record that is a folder is that of the folder, such as `refuges/fernhollow`.
+- Write the references of one field in one form, so that a search finds all of them.
 
 ### From the data to a declaration
 
 | The data has | Declaration | Result |
 |---|---|---|
-| A key: `region: region-harbor` | `EdgeRule("region", "IN_REGION")` | `(refuge-quillbrook)-[IN_REGION]->(region-harbor)` |
-| Several keys: `near: [refuge-fernhollow, refuge-otterbank]` | `EdgeRule("near", "NEAR")` | A relationship for each |
-| Entries with a key and facts, such as a role | `key_from="agency", props_from=("role", "since")` | A relationship for each, with properties |
+| A reference: `region: region-harbor` or `region: regions/harbor.yaml` | `EdgeRule("region", "IN_REGION")` | `(refuge-quillbrook)-[IN_REGION]->(region-harbor)` |
+| Several references: `near: [refuge-fernhollow, refuge-otterbank]` | `EdgeRule("near", "NEAR")` | A relationship for each |
+| The same, in an order that counts | `position_as="position"` | Relationships with `position: 1`, `position: 2` |
+| Entries with a reference and facts, such as a role | `key_from="agency", props_from=("role", "since")` | A relationship for each, with properties |
 | Entries that also differ in the type | `type_from="type"` | Relationships of several types |
-| A key that belongs to one of several kinds | `target=any_of(Agencies, Label("Person"))` | A relationship with the node that has the key |
-| A key of a record that a later commit adds | `on_missing="defer"` | A pending reference until then |
-| The key of the node at which the relationship starts: `supplier: agency-tamberly-lands` | `EdgeRule("supplier", "SUPPLIES", incoming=True)` | `(agency-tamberly-lands)-[SUPPLIES]->(refuge-quillbrook)` |
-| The path of the file of another record: `guide: people/ana.yaml` | An `EdgeRule`, and `identity = PathIdentity()` in the class of the other record | A relationship, and an error when no record lies at the path |
+| A reference in a group of values: `contact: {agency: agency-tamberly-lands}` | `EdgeRule("contact.agency", "CONTACT")` | `(refuge-quillbrook)-[CONTACT]->(agency-tamberly-lands)` |
+| A reference to a record of one of several kinds | `target=any_of(Agencies, Label("Person"))` | A relationship with that record |
+| A reference to a record that a later commit adds | `on_missing="defer"` | A pending reference until then |
+| A reference to the node at which the relationship starts: `supplier: agency-tamberly-lands` | `EdgeRule("supplier", "SUPPLIES", incoming=True)` | `(agency-tamberly-lands)-[SUPPLIES]->(refuge-quillbrook)` |
 | A record in the folder of another one | `ParentEdge("HAS_TRACK", parent=Refuges, start="parent")` | `(refuge-quillbrook)-[HAS_TRACK]->(track-otter-loop)` |
 | The same, with a relationship that starts at the inner record | `ParentEdge("LIES_IN", parent=Refuges, start="child")` | `(track-otter-loop)-[LIES_IN]->(refuge-quillbrook)` |
 | Records of a kind that always lie in the folder of another one | `parent_required = True` | An error for one that lies elsewhere |
+| Records that are numbered inside another one: `number: 2` | `identity = FieldIdentity("number", within_parent=True)` | The key `refuge-quillbrook/2` |
 | A record in several files | `Folder("refuge.yaml", Part("contact.yaml", optional=True))` | One node with the fields of all |
 | Records of a kind of which some are a file and some a folder | `layout = any_of(File(), Folder("refuge.yaml"))` | One node for each |
-| A group of values: `address: {village: Otterbank}` | `flatten = ("address",)` | The property `address_village`. A group inside the group needs [`project`](#what-no-declaration-covers) |
+| A group of values: `address: {village: Otterbank, gate: {code: 17}}` | `flatten = ("address",)` | The properties `address_village` and `address_gate_code` |
 | A field that the graph does not need | `ignore_fields = ("notes",)` | No property |
-| Some records of a kind that need one more label | A manifest with a label and no identity | A node with both labels |
+| Some records that need one more label | [A manifest with a label alone](#a-second-label) | A node with both labels |
 
-- A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same key and the same type are an error.
+- A relationship that other things refer to, or that two records have more than once, is a record of its own between the two. Two entries of a list with the same reference and the same type are an error.
 - Leave out a field whose value is missing, and a reference to something that the source lacks. Name the references in your report.
 
-A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. Under the rule of the table a wrong path is an error, so write that rule for a relationship that has to be there.
+A field that holds the path of a data file gives a relationship without a rule, such as `GUIDE` for the field `guide`. When the record moves away or is deleted, the relationship goes with a `BROKEN_PATH` warning in that one plan. With an `EdgeRule` a wrong path is an error, so write one for a relationship that has to be there.
 
 Each example below stands for itself: its classes fit the files that it shows, and take the place of the class with the same name in `manifests/graph.py` or stand beside the others. `File`, `Label`, `Part`, `PathIdentity` and `any_of` come from `graphstage` too, so add them to its import line.
 
@@ -342,9 +366,51 @@ class Refuges(Record):
 (refuge-fernhollow)-[SUPPLIED_BY {share: 0.5}]->(agency-tamberly-lands)
 ```
 
-- A field with a key or a list of keys is also a property, which keeps the order of the list. A list of entries gives relationships alone.
+- A field with a reference or a list of references is also a property, which holds the text as it is written. A list of entries gives relationships alone.
 - `target` makes a reference to a node of another kind an error. A class that is defined further down, or in another module, is named by its label.
 - With `type_from`, a misspelled type becomes a new type. A tuple of all types in `relationship_types` of the `GraphRules` class makes any other one an error. It includes `PARENT_OF`, the type for a record in the folder of another one when no `ParentEdge` fits.
+
+### Numbered records, and a list in order
+
+```yaml
+# refuges/quillbrook/gates/north.yaml
+number: 1
+```
+
+```yaml
+# refuges/quillbrook/gates/south.yaml
+number: 2
+```
+
+```yaml
+# walks/harbour-round.yaml
+id: walk-harbour-round
+passes: [refuge-quillbrook/2, refuge-quillbrook/1]
+```
+
+```python
+class Gates(Record):
+    label = "Gate"
+    folder = "gates"
+    identity = FieldIdentity("number", within_parent=True)
+    parent_edges = [ParentEdge("GATE_OF", parent=Label("Refuge"), start="child")]
+
+
+class Walks(Record):
+    label = "Walk"
+    folder = "walks"
+    edges = [EdgeRule("passes", "PASSES", target=Gates, position_as="position")]
+```
+
+```
+(refuge-quillbrook/1)-[GATE_OF]->(refuge-quillbrook)
+(refuge-quillbrook/2)-[GATE_OF]->(refuge-quillbrook)
+(walk-harbour-round)-[PASSES {position: 1}]->(refuge-quillbrook/2)
+(walk-harbour-round)-[PASSES {position: 2}]->(refuge-quillbrook/1)
+```
+
+- The key of a gate is that of its refuge, a slash and the number. A reference holds this whole key or the path of the gate.
+- A gate that moves to another refuge is another node, and so are all gates of a refuge whose `id` is edited. When the folder of the refuge is renamed, they stay the same.
 
 ### A folder with several files
 
@@ -354,6 +420,8 @@ id: refuge-otterbank
 address:
   street: 4 Pennywhistle Lane
   village: Otterbank
+  gate:
+    code: 17
 notes: ask about the gate
 ```
 
@@ -382,7 +450,7 @@ class Refuges(Record):
 ```
 
 ```
-(refuge-otterbank :Refuge {id: "refuge-otterbank", address_street: "4 Pennywhistle Lane", address_village: "Otterbank", phone: "5550134", sources: ["https://example.org/otterbank", "https://example.org/otterbank/history"]})
+(refuge-otterbank :Refuge {id: "refuge-otterbank", address_street: "4 Pennywhistle Lane", address_village: "Otterbank", address_gate_code: 17, phone: "5550134", sources: ["https://example.org/otterbank", "https://example.org/otterbank/history"]})
 ```
 
 The fields of a `Part` join those of the marker. `into` puts the whole content of the file into one field, which a file with a list needs.
@@ -397,19 +465,20 @@ length_km: 3.1
 ```
 
 ```python
-class GuidedTracks(NodeManifest):
+class Guided(NodeManifest):
     label = "Guided"
-    layout = Tracks.layout
 
     def matches(self, ctx):
-        return PurePosixPath(ctx.path).parent.name == "tracks" and "guide" in ctx.data()
+        return "guide" in ctx.data()
 ```
 
 ```
 (track-heron-walk :Guided:Track {id: "track-heron-walk", guide: "Ana Brook", length_km: 3.1})
 ```
 
-A record that several manifests take is one node with all their labels. `matches` returns `True` or `False`, and tests the path before it reads the fields. `layout` is that of the kind, because a manifest is asked about records of its own layout alone.
+A record that several manifests take is one node with all their labels. A manifest with neither an `identity` nor a `layout` is asked about each record that another one takes, a file as well as a folder. It can have rules and a `project` too, which add to the node.
+
+`matches` returns `True` or `False`. In a manifest with an `identity` it tests the path before it reads the fields, as in `"/tracks/" in ctx.path and "surface" in ctx.data()`, so that a damaged file of another kind does not concern it.
 
 ### What no declaration covers
 
@@ -441,7 +510,7 @@ class Tracks(Record):
 (track-marsh-path :Seasonal:Track {id: "track-marsh-path", length_km: 8, seasonal: true, length_miles: 5.0})
 ```
 
-- `super().project(ctx, node)` gives the fields as before. `node.refer("CALLS_AT", key, props={"position": 1})` gives a relationship, and `node.problem("...")` reports a mistake in the record.
+- `super().project(ctx, node)` gives the fields as before. `node.refer("NEAR", key, props={"km": 1.2})` gives a relationship, and `node.problem("...")` reports a mistake in the record.
 - A rule gives the same answer for the same commit on every machine and every day. It uses no clock, network, random number or file of its own, and keeps nothing between two calls. Put a set in order before you use it: `sorted(names)`. A rule that gives two answers is the error `TWO_ANSWERS`, or a line of `gse check --fresh`.
 
 ### Several modules
@@ -593,8 +662,8 @@ A plan runs in any direction, so also back to an older commit. `gse load` alone 
 
 | Change in the commit | What to know |
 |---|---|
-| A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A field of another record that holds the old path gives no relationship any more, and a `BROKEN_PATH` warning names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
-| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references to the old key in the same commit |
+| A record that moves to another path | Stays the same node when its key is a field. In the folder of another record it gets that one as its parent. A reference that holds the old path is an error, or in a field without a rule a `BROKEN_PATH` warning, and either names the new path to write. With `PathIdentity()` the path is the key, and the next row applies in place of this one |
+| Another `id` | Deletes the node and creates a new one, with a `REIDENTIFICATION` warning, also when the file moves and is otherwise the same. Change the references that hold the old key in the same commit. Those that hold the path stay right |
 | A deleted record | Change or delete the references to it in the same commit. One that is left over is an error, or a pending reference under `on_missing="defer"`. In a field without a rule it is a `BROKEN_PATH` warning |
 | An edited rule | Applies to every record of the commit |
 | A rule that gives existing records other keys | Refused with `REIDENTIFICATION_UNSUPPORTED`. Keep the keys, or run `gse clear` and `gse load` |
@@ -653,7 +722,7 @@ Each error names the file and the place, and most say what to write. Two need mo
 
 | Code | Do |
 |---|---|
-| `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key, add the record, or leave the reference out. When the key belongs to a record of another kind, `target` is wrong |
+| `DANGLING_REF` | Look for the missing record among the unclaimed files. Otherwise correct the key or the path, add the record, or leave the reference out. When the reference leads to a record of another kind, `target` is wrong |
 | `UNREAD_FIELD` | An entry has a field that `props_from` does not name, or a `project` without `super().project(ctx, node)` passes over a field. Read it, or list it in `ignore_fields` |
 
 The reference lists [all codes](SPEC.md#11-error-and-warning-codes).

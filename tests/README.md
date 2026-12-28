@@ -85,8 +85,10 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `test_manifest_loading.py` | How the loader finds and runs the modules under `manifests/` |
 | `test_sources.py` | Which files and folders are records, what lies around each, and data files that no manifest takes |
 | `test_facts.py` | One record: the manifests that take it, its key, its relationships and its problems |
-| `test_projection.py` | From the fields of a record to properties and labels: the default, `flatten`, `ignore_fields` and `project` |
-| `test_compiler.py` | A commit as a whole: keys, references and relationships between records, and what a compiler keeps between two compiles |
+| `test_projection.py` | From the fields of a record to properties and labels: the default, `ignore_fields`, `project`, and what each advises for a value that nothing takes |
+| `test_declarations.py` | `flatten` at any depth, the field of a rule inside a mapping, `position_as`, and keys within that of the parent |
+| `test_compiler.py` | A commit as a whole: keys and relationships between records, and what a compiler keeps between two compiles |
+| `test_references.py` | References by key and by path, in one commit and when the other record moves, gets another key or goes |
 | `test_cache.py` | What a compiler finds that another one has left, and what becomes of a damaged, locked or full file |
 | `test_twice.py` | Rules that give two answers, within one compile and in a new process |
 | `test_git_objects.py` | What a repository can hold beside plain files: links, submodules, names that are not UTF-8, missing objects, and refs that lead to no commit |

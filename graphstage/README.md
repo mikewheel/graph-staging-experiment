@@ -59,7 +59,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 | `twice.py` | Evaluates a record again, to find rules that give two answers |
 | `cache.py` | The facts of records in a file, from one process to the next |
 | `reader.py`, `document.py` | A data file as Python values, and the dict that notes which fields a rule read |
-| `context.py`, `node.py`, `references.py` | `ctx` and `node` of a rule, and references to other nodes |
+| `context.py`, `node.py`, `references.py` | `ctx` and `node` of a rule, and references to other records |
 
 ### From two graphs to a plan
 
@@ -116,8 +116,8 @@ class Refuges(NodeManifest):
 |---|---|---|
 | 1. Load the rules | `load_rules` | Runs `manifests/**/*.py` as the commit holds them |
 | 2. Find the records | `find_sources` | Walks from the root down. A data file is a candidate, and so is a folder with a marker. The files that no manifest takes are collected for a warning |
-| 3. Evaluate each one | `evaluate` | Asks each manifest for its kind whether it takes the candidate, and runs the rules of those that do. The result is `Facts`: key, labels, properties, references, problems |
-| 4. Bring them together | `_Together` | Gives each key one node and each reference its target, and joins the statements of one relationship |
+| 3. Evaluate each one | `evaluate` | Asks the manifests with such a layout whether they take the candidate, then those without a layout, and runs the rules of those that do. The result is `Facts`: key, labels, properties, references, problems |
+| 4. Bring them together | `_Together` | Gives each key one node, finds the record of each reference by key or by path, and joins the statements of one relationship |
 
 A folder with a marker is one record, and records in folders below it are related to it:
 
@@ -156,7 +156,7 @@ A rule that reads a clock breaks the claim that `evaluate` is pure, and the cach
 `plan_between` in `step.py`:
 
 1. `diff` gives the ops between the two graphs.
-2. The checks look at what each commit alone cannot show: a path that leads to no record any more, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
+2. The checks look at what each commit alone cannot show: where the record of a reference went, a key that changed, another parent, a value of another type than on other nodes of its kind, or on other relationships of its type.
 3. `Plan` sorts the ops into the phases of `order.py`: create nodes, set properties and labels, create relationships, delete relationships, delete nodes.
 
 A plan with an error holds no ops. For every other pair of commits the plan leads from one graph to the other:
