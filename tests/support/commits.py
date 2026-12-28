@@ -101,7 +101,6 @@ class Refuges(NodeManifest):
     {refuge_labels}
     identity = FieldIdentity("id")
     layout = Folder("refuge.yaml", Part("contact.yaml", optional=True), Ignored("history.yaml"))
-    on_delete = "{refuge_policy}"
     edges = [
         EdgeRule("region", "{region_type}", target=Label("Region")),
         EdgeRule("near", "NEAR", target=Label("Refuge"), on_missing="defer"),
@@ -115,7 +114,6 @@ class Refuges(NodeManifest):
 class Seasonal(NodeManifest):
     label = "Seasonal"
     layout = Folder("refuge.yaml")
-    on_delete = "{refuge_policy}"
 
     def matches(self, ctx):
         return "season" in ctx.data() and {seasonal}
@@ -125,7 +123,6 @@ class Tracks(NodeManifest):
     label = "Track"
     identity = FieldIdentity("{track_key}")
     layout = any_of(File(), Folder("track.yaml"))
-    on_delete = "{track_policy}"
     parent_edges = {track_parents}
     edges = [
         EdgeRule("warden", "PATROLS", target=any_of("reserves", Label("Refuge")), on_missing="defer", incoming=True),
@@ -139,7 +136,6 @@ class Tracks(NodeManifest):
 class Regions(NodeManifest):
     label = "Region"
     identity = FieldIdentity("id")
-    on_delete = "cascade"
 
     def matches(self, ctx):
         return ctx.data().get("kind") == "region"
@@ -152,7 +148,6 @@ from graphstage import FieldIdentity, NodeManifest
 class Agencies(NodeManifest):
     label = "Agency"
     identity = FieldIdentity("id")
-    on_delete = "{agency_policy}"
 
     def matches(self, ctx):
         return "agencies/" in ctx.path
@@ -162,7 +157,6 @@ class Notes(NodeManifest):
     """Its records have their path as their key."""
 
     label = "Note"
-    on_delete = "{note_policy}"
 
     def matches(self, ctx):
         return ctx.path.rpartition("/")[2].startswith("note-")
@@ -188,18 +182,14 @@ SWITCHES: dict[str, tuple[str, ...]] = {
         '"ignore"',
     ),
     "refuge_labels": ('label = "Refuge"', 'labels = ("Place", "Refuge")'),
-    "refuge_policy": ("cascade", "block"),
     "region_type": ("IN_REGION", "WITHIN"),
     "seasonal": ("True", "False"),
     "track_key": ("id", "id", "code"),
-    "track_policy": ("cascade", "block"),
     "track_parents": (
         '[ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]',
         "[]",
         '[ParentEdge("HAS_TRACK", start="parent", props=lambda ctx, parent: {"of": parent.key})]',
     ),
-    "agency_policy": ("cascade", "block"),
-    "note_policy": ("cascade", "block"),
     "project": ("", PROJECT),
 }
 
@@ -354,6 +344,8 @@ class World:
             fields |= {"code": f"code-{self.number}", "surface": "gravel"}
         elif kind == "region":
             fields["kind"] = "region"
+        elif kind == "refuge" and self.rng.random() < 0.6:
+            fields["region"] = self.key_of(self.some("region"))
 
         record = Record(kind, name, "", fields, is_a_folder=kind == "refuge" or self.rng.random() < 0.5)
         record.is_a_folder &= kind in MARKERS
@@ -448,6 +440,9 @@ class World:
             for entry in record.fields.get("managers", ()):
                 entry["role"] = self.rng.choice(["owner", "warden", "ranger"])
 
+            for entry in record.fields.get("links", ()):
+                entry["miles"] = self.rng.randrange(9)
+
     def drop_a_reference(self) -> None:
         name = self.rng.choice(["guide", "region", "near", "managers", "links", "crosses", "warden"])
         self.some().fields.pop(name, None)
@@ -457,12 +452,13 @@ class World:
         self.switches[name] = self.rng.choice(SWITCHES[name])
 
     def change_the_key_field(self) -> None:
-        """Take the keys of the tracks from another field. The references to
+        """Take the keys of the tracks from the other field. The references to
         them follow in most cases."""
-        old, new = self.switches["track_key"], self.rng.choice(SWITCHES["track_key"])
+        old = self.switches["track_key"]
+        new = "code" if old == "id" else "id"
         self.switches["track_key"] = new
 
-        if old == new or self.rng.random() < 0.3:
+        if self.rng.random() < 0.3:
             return
 
         keys = [

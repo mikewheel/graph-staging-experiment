@@ -282,7 +282,6 @@ FACTS = Facts(
         Statement("MANAGED_BY", "agency-tamberly", True, "fail", PUBLIC, VALUES, "", "managers[0]", "another rule", True),
     ),
     paths=(PathReference("GUIDE", "guides/otters.yaml", "refuge.yaml", "guide"),),
-    on_delete="cascade",
     problems=(),
     asked=(
         (("exists", "notes.txt"), True),

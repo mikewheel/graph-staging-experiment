@@ -87,11 +87,11 @@ def test_every_build_gives_the_same_commit_ids(fixture_repo):
     }
 
     assert heads == {
-        "main": "1dde8ce31b91bf875c7770d89150fc94b65113c0",
-        "b3-agree": "2549b0791aac68ca5c6699bfdfde09819c0d8692",
-        "b3-conflict": "d6437da56e0e450712d1125ae440a887835bd9a1",
-        "b4-duplicate-key": "140f3dbec9d8c0ecc8c47120408df1719cb26871",
-        "e1-block": "67deb47ce23ca1f84ebfdc705c5ff0a5e3036e8b",
+        "main": "eaeea90f34be6bca88819f3c7a853d074f744a7f",
+        "b3-agree": "7e2a6b1bbfcd51efedb6b4b3de9c465f60555ad1",
+        "b3-conflict": "ddb15f55de5d19ba7be93fa7def8669be04b2b0d",
+        "b4-duplicate-key": "33360bb808319e41eb62df8f9b54ad3cb559403a",
+        "e1-fail": "94cf918486568c86aa8a3a3e5ae1ebdc5afb9156",
     }
 
 
@@ -257,7 +257,7 @@ def test_a_label_goes_when_its_manifest_no_longer_takes_the_record(plan_is):
 # --- E: deletes ---------------------------------------------------------------
 
 
-def test_a_cascading_delete_takes_the_relationships_along(plan_is):
+def test_a_deleted_record_leaves_a_deferred_reference_pending(plan_is):
     plan_is(
         "E1",
         DeleteEdge("alicia", "MEMBER_OF", "analytics"),
@@ -274,16 +274,12 @@ def test_a_changed_reference_ends_the_waiting(plan_is):
     )
 
 
-def test_the_policy_for_deletes_changes_no_graph(plan_is):
-    plan_is("E1-BLOCK-1")
+def test_a_rule_that_requires_its_records_changes_no_graph(plan_is):
+    plan_is("E1-FAIL-1")
 
 
-def test_a_blocked_delete_is_an_error_at_the_reference(plan_is):
-    plan_is(
-        "E1-BLOCK-2",
-        pending=[("alicia", "MEMBER_OF", "analytics")],
-        errors=[("BLOCKED_DELETE", "people/alice.yaml")],
-    )
+def test_a_required_record_that_is_deleted_is_an_error(plan_is):
+    plan_is("E1-FAIL-2", errors=[("DANGLING_REF", "people/alice.yaml")])
 
 
 # --- F: records that are folders ----------------------------------------------

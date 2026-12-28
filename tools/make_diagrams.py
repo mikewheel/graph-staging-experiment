@@ -845,7 +845,7 @@ def compile_steps() -> Diagram:
             498,
             "shield-check",
             "checks",
-            ("step.py: blocked deletes,", "changed keys, mixed types"),
+            ("step.py: broken paths,", "changed keys, mixed types"),
             INK,
         ),
         (694, "list-ordered", "order", ("order.py: nodes before", "relationships"), INK),
@@ -1075,7 +1075,7 @@ def fixture_history() -> Diagram:
     d.line([(at["A0"], line_y), (at["G2"], line_y)])
 
     branches = (
-        ("D2", 216, 2, "e1-block", "the rules block the delete of a team: refused"),
+        ("D2", 216, 2, "e1-fail", "a required team is deleted: refused"),
         ("B2", 252, 1, "b3-conflict", "two manifests give one record two keys: refused"),
         ("B2", 284, 1, "b3-agree", "the two manifests give one key"),
         ("B2", 316, 1, "b4-duplicate-key", "two records have one key: refused"),
@@ -1590,7 +1590,7 @@ def shared_code_stands_for() -> Diagram:
             [
                 ('Base = folder("Thing", "things/")', EDGE_ORANGE),
                 "class Things(Base):",
-                '    on_delete = "cascade"',
+                '    flatten = ("size",)',
             ],
             "circle-check-big",
             GREEN,
@@ -1983,7 +1983,7 @@ TWO_MANIFESTS = [
 ONE_MANIFEST = [
     ('Base = folder("Thing", "things/")', EDGE_ORANGE),
     "class Things(Base):",
-    '    on_delete = "cascade"',
+    '    flatten = ("size",)',
 ]
 
 
@@ -2236,8 +2236,8 @@ def shared_code_class_option_5() -> Diagram:
     d.node(640, 312, "one.yaml", ":Thing")
     d.icon("triangle-alert", 746, 280, size=18, color=EDGE_ORANGE)
     d.small(772, 293, "two manifests: Things,", color=EDGE_ORANGE, anchor="start")
-    d.small(772, 309, "and Base, whose on_delete", color=EDGE_ORANGE, anchor="start")
-    d.small(772, 325, "is the default, block", color=EDGE_ORANGE, anchor="start")
+    d.small(772, 309, "and Base, whose settings", color=EDGE_ORANGE, anchor="start")
+    d.small(772, 325, "apply as well", color=EDGE_ORANGE, anchor="start")
     _option_notes(
         d,
         5,
@@ -2251,8 +2251,8 @@ def shared_code_class_option_5() -> Diagram:
             ),
             (
                 "triangle-alert",
-                "The second module declares two manifests, and deletes that its cascade means to "
-                "allow are refused",
+                "The second module declares two manifests. If Things replaced a setting of "
+                "Base, both would apply",
                 EDGE_ORANGE,
             ),
         ],

@@ -254,7 +254,7 @@ def read_entry(data: bytes) -> Entry:
     if len(content) == 2:
         return tuple(content)
 
-    matched, key, labels, props, origins, statements, paths, on_delete, _, asked, used, tested = content
+    matched, key, labels, props, origins, statements, paths, _, asked, used, tested = content
 
     return Facts(
         matched=tuple(matched),
@@ -270,7 +270,6 @@ def read_entry(data: bytes) -> Entry:
             PathReference(*each)
             for each in paths
         ),
-        on_delete=on_delete,
         problems=(),
         asked=tuple(
             (tuple(question), tuple(reply) if isinstance(reply, list) else reply)

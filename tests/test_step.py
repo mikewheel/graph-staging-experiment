@@ -7,7 +7,6 @@ from datetime import date
 
 import pytest
 
-from graphstage import mistakes
 from graphstage.compiler import Compiler
 from graphstage.ops import (
     AddLabel,
@@ -43,7 +42,6 @@ AGENCIES = """
 class Agencies(NodeManifest):
     label = "Agency"
     identity = FieldIdentity("id")
-    on_delete = "block"
 
     def matches(self, ctx):
         return ctx.path.startswith("agencies/")
@@ -55,7 +53,6 @@ class Notes(NodeManifest):
     def matches(self, ctx):
         return ctx.path.startswith("notes/")
 """
-BY_CASCADE = AGENCIES.replace('"block"', '"cascade"')
 BY_CODE = AGENCIES.replace('FieldIdentity("id")', 'FieldIdentity("code")')
 
 QUILLBROOK = "refuges/quillbrook/refuge.yaml"
@@ -78,6 +75,13 @@ def codes(plan) -> list[tuple[str, str]]:
     return [
         (entry.code, entry.subject)
         for entry in (*plan.errors, *plan.warnings)
+    ]
+
+
+def waiting(plan) -> list[tuple[str, str, str]]:
+    return [
+        (edge.src, edge.type, edge.dst)
+        for edge in plan.pending
     ]
 
 
@@ -177,55 +181,65 @@ def test_a_record_that_breaks_is_no_record_that_goes(tmp_path):
     assert codes(planned(tmp_path, RESERVES, RESERVES | {TAMBERLY: "id: [\n"})) == [("PARSE_ERROR", TAMBERLY)]
 
 
-# --- deletes that a reference holds back --------------------------------------
+# --- records that go while others name them -----------------------------------
 
 
-def test_a_node_that_a_record_still_refers_to_is_not_deleted(tmp_path):
-    plan = planned(tmp_path, RESERVES, without(RESERVES, TAMBERLY))
+def test_a_deleted_record_that_a_rule_under_fail_names_is_an_error(tmp_path):
+    before = RESERVES | {"manifests/refuges.py": REFUGES.replace(', on_missing="defer"', "")}
+    plan = planned(tmp_path, before, without(before, TAMBERLY))
 
-    [error] = plan.errors
-    assert listed([error]) == [
-        f"BLOCKED_DELETE {QUILLBROOK}: manager: still refers to agency-tamberly. The node goes, because "
-        f"{TAMBERLY} is no record any more, and its manifest says on_delete = \"block\" in the commit that "
-        'the plan starts from. Change the reference in the same commit, or set on_delete = "cascade" in one that '
-        "is loaded before it"
-    ]
-    assert (error.key, error.places) == ("agency-tamberly", ((QUILLBROOK, "manager"),))
+    assert codes(plan) == [("DANGLING_REF", QUILLBROOK)]
     assert not plan.ops
-    assert [edge.dst for edge in plan.pending] == ["agency-tamberly"]
 
 
 @pytest.mark.parametrize(
-    "change",
+    "after",
     [
-        {QUILLBROOK: "id: refuge-quillbrook\nmanager: agency-tamberly\nname: Quillbrook\n"},
-        {QUILLBROOK: "id: refuge-quillbrook-marsh\nmanager: agency-tamberly\n"},
-        {"manifests/notes.py": NOTES + "\n# Notes of the wardens.\n"},
-        {"manifests/refuges.py": REFUGES.replace("MANAGED_BY", "RUN_BY")},
-        {"manifests/agencies.py": BY_CASCADE},
-        {"manifests/agencies.py": AGENCIES.replace("class Agencies", "class Offices")},
-        {
-            "manifests/agencies.py": AGENCIES.replace('"Agency"', '"Office"'),
-            "manifests/refuges.py": REFUGES.replace('"Agency"', '"Office"'),
-        },
+        without(RESERVES, TAMBERLY),
+        RESERVES | {"manifests/agencies.py": AGENCIES.replace('("agencies/")', '("agencies/fern")')},
     ],
-    ids=[
-        "an edit",
-        "another key",
-        "other rules",
-        "another type",
-        "another policy",
-        "another name for the manifest",
-        "another label",
-    ],
+    ids=["a deleted file", "a file that no manifest takes any more"],
 )
-def test_no_other_change_of_the_commit_lifts_the_block(tmp_path, change):
-    plan = planned(tmp_path, RESERVES, without(RESERVES, TAMBERLY) | change)
+def test_a_deleted_record_that_a_rule_under_defer_names_leaves_a_pending_reference(
+    tmp_path,
+    after,
+):
+    plan = planned(tmp_path, RESERVES, after)
 
-    assert [
-        (error.code, error.key)
-        for error in plan.errors
-    ] == [("BLOCKED_DELETE", "agency-tamberly")]
+    assert not plan.errors
+    assert plan.ops == (
+        DeleteEdge("refuge-quillbrook", "MANAGED_BY", "agency-tamberly"),
+        DeleteNode("agency-tamberly", {"Agency"}),
+    )
+    assert waiting(plan) == [("refuge-quillbrook", "MANAGED_BY", "agency-tamberly")]
+
+
+def test_a_relationship_that_started_at_the_deleted_record_waits_too(tmp_path):
+    rules = REFUGES.replace('on_missing="defer"', 'on_missing="defer", incoming=True')
+    before = RESERVES | {"manifests/refuges.py": rules}
+    plan = planned(tmp_path, before, without(before, TAMBERLY))
+
+    assert not plan.errors
+    assert waiting(plan) == [("agency-tamberly", "MANAGED_BY", "refuge-quillbrook")]
+
+
+@pytest.mark.parametrize("note", [NOTE, "notes/marsh.yaml"], ids=["at its path", "at another path"])
+def test_a_deleted_record_that_a_field_without_a_rule_names_is_a_warning(
+    tmp_path,
+    note,
+):
+    """The note has its path as its key, so a move gives it another one."""
+    text = f"agency: {TAMBERLY}\n"
+    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: text}
+    plan = planned(tmp_path, before, without(before, TAMBERLY, NOTE) | {note: text})
+
+    assert not plan.errors
+    assert "agency-tamberly" in plan.deleted
+    assert DeleteEdge(NOTE, "AGENCY", "agency-tamberly") in plan.ops
+    assert listed(plan.warnings)[0] == (
+        f"BROKEN_PATH {note}: agency: no record has the path {TAMBERLY} any more, so this field gives no "
+        "relationship; the record agency-tamberly is gone"
+    )
 
 
 @pytest.mark.parametrize("tamberly", [{}, {TAMBERLY: "id: agency-lands\n"}], ids=["deleted", "another key"])
@@ -244,115 +258,7 @@ def test_a_node_is_deleted_with_the_records_that_refer_to_it(tmp_path):
     assert plan.deleted == ("agency-tamberly", "refuge-quillbrook", "track-otter-loop")
 
 
-def test_a_node_that_allows_its_delete_leaves_a_pending_reference(tmp_path):
-    before = RESERVES | {"manifests/agencies.py": BY_CASCADE}
-    plan = planned(tmp_path, before, without(before, TAMBERLY))
-
-    assert not plan.errors
-    assert plan.ops == (
-        DeleteEdge("refuge-quillbrook", "MANAGED_BY", "agency-tamberly"),
-        DeleteNode("agency-tamberly", {"Agency"}),
-    )
-    assert [edge.dst for edge in plan.pending] == ["agency-tamberly"]
-
-
-def test_a_node_that_its_manifest_gives_up_is_held_too(tmp_path):
-    """The policy is that of the rules which staged the node."""
-    rules = AGENCIES.replace('startswith("agencies/")', 'startswith("offices/")')
-    plan = planned(tmp_path, RESERVES, RESERVES | {"manifests/agencies.py": rules})
-
-    assert ("BLOCKED_DELETE", QUILLBROOK) in codes(plan)
-
-
-@pytest.mark.parametrize(
-    "after",
-    [
-        without(RESERVES, TAMBERLY),
-        RESERVES | {"manifests/agencies.py": AGENCIES.replace('startswith("agencies/")', 'startswith("offices/")')},
-    ],
-    ids=["a deleted file", "a file that no manifest takes any more"],
-)
-def test_a_policy_that_comes_with_the_delete_holds_no_node(tmp_path, after):
-    """The commit that sets on_delete = "block" can delete what the rules
-    before it allowed to go."""
-    plan = planned(tmp_path, RESERVES | {"manifests/agencies.py": BY_CASCADE}, after)
-
-    assert not plan.errors
-    assert "agency-tamberly" in plan.deleted
-
-
-def test_one_manifest_of_several_can_hold_a_node(tmp_path):
-    listed_too = BY_CASCADE + """
-class Listed(NodeManifest):
-    label = "Listed"
-    on_delete = "block"
-
-    def matches(self, ctx):
-        return ctx.path == "agencies/tamberly.yaml"
-"""
-    before = RESERVES | {"manifests/agencies.py": listed_too}
-
-    assert codes(planned(tmp_path, before, without(before, TAMBERLY)))[0] == ("BLOCKED_DELETE", QUILLBROOK)
-
-
-@pytest.mark.parametrize(
-    ("new", "pending"),
-    [
-        ({QUILLBROOK: "id: refuge-quillbrook\nmanager: agency-tamberly\n"}, ["agency-tamberly"]),
-        ({FERNHOLLOW: "id: refuge-fernhollow\nmanager: agency-tamberly\n"}, ["agency-tamberly"]),
-        ({NOTE: f"agency: {TAMBERLY}\n"}, []),
-    ],
-    ids=["of a record that was there", "of a new record", "by path"],
-)
-def test_a_reference_that_is_new_does_not_hold_a_node(tmp_path, new, pending):
-    """The database had no relationship that the delete would take away."""
-    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n"}
-    plan = planned(tmp_path, before, without(before, TAMBERLY) | new)
-
-    assert not plan.errors
-    assert plan.deleted == ("agency-tamberly",)
-    assert [edge.dst for edge in plan.pending] == pending
-
-
-def test_the_references_to_one_node_are_one_error(tmp_path):
-    before = RESERVES | {
-        FERNHOLLOW: "id: refuge-fernhollow\nmanager: agency-tamberly\n",
-        NOTE: f"agency: {TAMBERLY}\n",
-    }
-    [error] = planned(tmp_path, before, without(before, TAMBERLY)).errors
-
-    assert error.count == 3
-    assert error.places == (
-        (NOTE, "agency"),
-        (FERNHOLLOW, "manager"),
-        (QUILLBROOK, "manager"),
-    )
-
-
-@pytest.mark.parametrize("reference", [f"source: {TAMBERLY}", "within: agency-tamberly"], ids=["by path", "by key"])
-def test_a_record_does_not_hold_its_own_node(tmp_path, reference):
-    within = '    edges = [EdgeRule("within", "WITHIN", on_missing="defer")]\n    on_delete'
-    before = RESERVES | {
-        "manifests/agencies.py": AGENCIES.replace("    on_delete", within),
-        QUILLBROOK: "id: refuge-quillbrook\n",
-        TAMBERLY: f"id: agency-tamberly\n{reference}\n",
-    }
-    plan = planned(tmp_path, before, before | {TAMBERLY: f"id: agency-lands\n{reference}\n"})
-
-    assert not plan.errors
-    assert plan.deleted == ("agency-tamberly",)
-
-
-def test_a_reference_to_the_node_that_a_relationship_starts_at_holds_it(
-    tmp_path,
-):
-    rules = REFUGES.replace('on_missing="defer"', 'on_missing="defer", incoming=True')
-    before = RESERVES | {"manifests/refuges.py": rules}
-
-    assert codes(planned(tmp_path, before, without(before, TAMBERLY))) == [("BLOCKED_DELETE", QUILLBROOK)]
-
-
-def test_a_record_does_not_hold_the_folder_that_it_lies_in(tmp_path):
+def test_the_records_in_the_folder_of_a_deleted_record_stay(tmp_path):
     before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n"}
     plan = planned(tmp_path, before, without(before, QUILLBROOK))
 
@@ -361,88 +267,25 @@ def test_a_record_does_not_hold_the_folder_that_it_lies_in(tmp_path):
     assert codes(plan) == [("PARENT_CHANGED", "refuges/quillbrook/tracks/otter")]
 
 
-@pytest.mark.parametrize("note", [NOTE, "notes/marsh.yaml"], ids=["at its path", "at another path"])
-def test_a_reference_by_path_holds_a_node_that_is_deleted(tmp_path, note):
-    """The record that refers has its path as its key, so a move gives it
-    another one."""
-    text = f"agency: {TAMBERLY}\n"
-    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: text}
-    plan = planned(tmp_path, before, without(before, TAMBERLY, NOTE) | {note: text})
-
-    assert [
-        (error.code, error.subject, error.key)
-        for error in plan.errors
-    ] == [
-        ("BLOCKED_DELETE", note, "agency-tamberly")
-    ]
-
+# --- records that take the place of others ------------------------------------
 
 REKEYED = {TAMBERLY: "id: agency-lands\ncode: a-1\nname: Tamberly Lands\n"}
 
 
-def test_a_node_whose_record_has_another_key_is_held_too(tmp_path):
-    """The error names the key that the record has now, and the warning about
-    it stays in the list."""
+def test_a_reference_to_the_old_key_of_a_record_waits(tmp_path):
     plan = planned(tmp_path, RESERVES, RESERVES | REKEYED)
 
-    [error] = plan.errors
-    assert error.code == "BLOCKED_DELETE"
-    assert f"The node goes, because {TAMBERLY} has the key agency-lands now" in error.detail
-    assert [entry.code for entry in plan.warnings] == ["REIDENTIFICATION"]
+    assert codes(plan) == [("REIDENTIFICATION", TAMBERLY)]
+    assert (plan.deleted, plan.created) == (("agency-tamberly",), ("agency-lands",))
+    assert waiting(plan) == [("refuge-quillbrook", "MANAGED_BY", "agency-tamberly")]
 
 
 def test_a_reference_by_path_follows_a_record_that_has_another_key(tmp_path):
-    """The record still lies at the path, so nothing refers to the node that
-    goes."""
     before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: f"agency: {TAMBERLY}\n"}
     plan = planned(tmp_path, before, before | REKEYED)
 
     assert codes(plan) == [("REIDENTIFICATION", TAMBERLY)]
     assert plan.deleted == ("agency-tamberly",)
-    assert CreateEdge(NOTE, "AGENCY", "agency-lands", {}) in plan.ops
-
-
-@pytest.mark.parametrize(
-    ("change", "reason"),
-    [
-        (
-            {"agencies/fern.yaml": None, TAMBERLY: RESERVES["agencies/fern.yaml"]},
-            f"{TAMBERLY} has the key agency-fern now",
-        ),
-        (
-            {NOTE: None, "notes/marsh.yaml": "text: Dry\n"},
-            f"{NOTE} moved to notes/marsh.yaml and has the key notes/marsh.yaml now",
-        ),
-    ],
-    ids=["the file of another record", "another path"],
-)
-def test_an_error_says_what_became_of_the_record_whose_node_goes(
-    tmp_path,
-    change,
-    reason,
-):
-    before = RESERVES | {
-        QUILLBROOK: f"id: refuge-quillbrook\nmanager: agency-tamberly\nguide: {NOTE}\n",
-        NOTE: "text: Dry\n",
-    }
-    after = {
-        path: text
-        for path, text in (before | change).items()
-        if text is not None
-    }
-    [error] = planned(tmp_path, before, after).errors
-
-    assert error.code == "BLOCKED_DELETE"
-    assert f"The node goes, because {reason}, and its manifest says" in error.detail
-
-
-def test_a_reference_by_path_follows_the_new_key_when_the_policy_allows_it(
-    tmp_path,
-):
-    before = without(RESERVES, "refuges/") | {"manifests/agencies.py": BY_CASCADE, NOTE: f"agency: {TAMBERLY}\n"}
-    plan = planned(tmp_path, before, before | REKEYED)
-
-    assert not plan.errors
     assert [
         op
         for op in plan.ops
@@ -451,6 +294,84 @@ def test_a_reference_by_path_follows_the_new_key_when_the_policy_allows_it(
         CreateEdge(NOTE, "AGENCY", "agency-lands", {}),
         DeleteEdge(NOTE, "AGENCY", "agency-tamberly"),
     ]
+
+
+def test_a_record_that_moves_to_the_path_of_a_deleted_one_gets_its_references_by_path_alone(
+    tmp_path,
+):
+    before = RESERVES | {NOTE: f"agency: {TAMBERLY}\n"}
+    plan = planned(tmp_path, before, without(before, "agencies/") | {TAMBERLY: RESERVES["agencies/fern.yaml"]})
+
+    assert not plan.errors and not plan.warnings
+    assert plan.ops == (
+        CreateEdge(NOTE, "AGENCY", "agency-fern", {}),
+        DeleteEdge(NOTE, "AGENCY", "agency-tamberly"),
+        DeleteEdge("refuge-quillbrook", "MANAGED_BY", "agency-tamberly"),
+        DeleteNode("agency-tamberly", {"Agency"}),
+    )
+    assert waiting(plan) == [("refuge-quillbrook", "MANAGED_BY", "agency-tamberly")]
+
+
+@pytest.mark.parametrize(
+    ("after", "waits"),
+    [
+        (
+            {
+                QUILLBROOK: "id: refuge-fernhollow\nmanager: agency-tamberly\n",
+                FERNHOLLOW: "id: refuge-quillbrook\n",
+            },
+            "refuge-fernhollow",
+        ),
+        (
+            {
+                QUILLBROOK: "id: refuge-fernhollow\n",
+                FERNHOLLOW: "id: refuge-quillbrook\nmanager: agency-tamberly\nname: Fernhollow\n",
+            },
+            "refuge-quillbrook",
+        ),
+        ({QUILLBROOK: "id: refuge-fernhollow\nmanager: agency-tamberly\n"}, "refuge-fernhollow"),
+        (
+            {
+                QUILLBROOK: "id: refuge-marsh\nmanager: agency-tamberly\n",
+                FERNHOLLOW: "id: refuge-quillbrook\n",
+            },
+            "refuge-marsh",
+        ),
+    ],
+    ids=[
+        "exchanged keys",
+        "exchanged keys and references",
+        "the key of a record that goes",
+        "a key that another record takes",
+    ],
+)
+def test_a_reference_waits_with_the_key_that_its_record_has_now(
+    tmp_path,
+    after,
+    waits,
+):
+    """The relationship of before was one of the node refuge-quillbrook."""
+    before = RESERVES | {FERNHOLLOW: "id: refuge-fernhollow\n"}
+    plan = planned(tmp_path, before, without(before, TAMBERLY, FERNHOLLOW) | after)
+
+    assert not plan.errors
+    assert "agency-tamberly" in plan.deleted
+    assert DeleteEdge("refuge-quillbrook", "MANAGED_BY", "agency-tamberly") in plan.ops
+    assert waiting(plan) == [(waits, "MANAGED_BY", "agency-tamberly")]
+
+
+def test_a_path_to_a_deleted_record_is_a_warning_in_a_record_that_moves_over_another_one(
+    tmp_path,
+):
+    """The path is the key here, so the moved record takes a node that the
+    graph has already."""
+    marsh = "notes/marsh.yaml"
+    text = f"agency: {TAMBERLY}\n"
+    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: text, marsh: "text: Dry\n"}
+    plan = planned(tmp_path, before, without(before, TAMBERLY, NOTE) | {marsh: text})
+
+    assert codes(plan) == [("BROKEN_PATH", marsh), ("REIDENTIFICATION", marsh)]
+    assert plan.deleted == ("agency-tamberly", NOTE)
 
 
 # --- paths that led to a record -----------------------------------------------
@@ -478,31 +399,14 @@ def test_a_path_whose_record_moved_away_is_a_warning_with_the_new_path(
     assert DeleteEdge(NOTE, "AGENCY", "agency-tamberly") in plan.ops
 
 
-def test_a_path_whose_record_is_gone_is_a_warning_where_the_policy_allows_the_delete(
+def test_a_path_whose_record_moved_and_has_its_path_as_its_key_is_a_warning_too(
     tmp_path,
 ):
-    """Under `"block"` the same place has a BLOCKED_DELETE, and no warning
-    beside it."""
-    after = without(BY_PATH, TAMBERLY)
-    blocked = planned(tmp_path, BY_PATH, after)
-    allowed = planned(tmp_path, BY_PATH | {"manifests/agencies.py": BY_CASCADE}, after)
+    before = RESERVES | {QUILLBROOK: f"id: refuge-quillbrook\nguide: {NOTE}\n", NOTE: "text: Dry\n"}
+    plan = planned(tmp_path, before, without(before, NOTE) | {"notes/marsh.yaml": "text: Dry\n"})
 
-    assert codes(blocked) == [("BLOCKED_DELETE", NOTE)]
-    assert codes(allowed) == [("BROKEN_PATH", NOTE)]
-    assert allowed.warnings[0].detail.endswith("the record agency-tamberly is gone")
-
-
-def test_a_path_in_error_has_no_warning_beside_it_however_many_records_hold_it(
-    tmp_path,
-    monkeypatch,
-):
-    """An entry holds the first places alone."""
-    monkeypatch.setattr(mistakes, "MOST_PLACES", 1)
-    before = BY_PATH | {"notes/ferns.yaml": BY_PATH[NOTE]}
-    plan = planned(tmp_path, before, without(before, TAMBERLY))
-
-    assert codes(plan) == [("BLOCKED_DELETE", "notes/ferns.yaml")]
-    assert plan.errors[0].count == 2
+    assert codes(plan) == [("BROKEN_PATH", QUILLBROOK), ("REIDENTIFICATION", "notes/marsh.yaml")]
+    assert plan.warnings[0].detail.endswith("the record that had it is at notes/marsh.yaml")
 
 
 def test_the_path_of_a_part_that_is_gone_leads_to_the_record_that_had_it(
@@ -574,67 +478,17 @@ def test_where_a_record_moved_says_more_than_a_path_that_is_close(tmp_path):
     assert warning.detail.endswith("the record that had it is at agencies/lands.yaml")
 
 
-@pytest.mark.parametrize(
-    ("after", "holder"),
-    [
-        (
-            {
-                QUILLBROOK: "id: refuge-fernhollow\nmanager: agency-tamberly\n",
-                FERNHOLLOW: "id: refuge-quillbrook\n",
-            },
-            QUILLBROOK,
-        ),
-        (
-            {
-                QUILLBROOK: "id: refuge-fernhollow\n",
-                FERNHOLLOW: "id: refuge-quillbrook\nmanager: agency-tamberly\nname: Fernhollow\n",
-            },
-            FERNHOLLOW,
-        ),
-        ({QUILLBROOK: "id: refuge-fernhollow\nmanager: agency-tamberly\n"}, QUILLBROOK),
-        (
-            {
-                QUILLBROOK: "id: refuge-marsh\nmanager: agency-tamberly\n",
-                FERNHOLLOW: "id: refuge-quillbrook\n",
-            },
-            QUILLBROOK,
-        ),
-    ],
-    ids=[
-        "exchanged keys",
-        "exchanged keys and references",
-        "the key of a record that goes",
-        "a key that another record takes",
-    ],
-)
-def test_a_record_and_the_node_that_it_had_hold_another_node(
-    tmp_path,
-    after,
-    holder,
-):
-    """The relationship of before was one of the node refuge-quillbrook, and
-    the reference stood in the file of that time."""
-    before = RESERVES | {FERNHOLLOW: "id: refuge-fernhollow\n"}
-    plan = planned(tmp_path, before, without(before, TAMBERLY, FERNHOLLOW) | after)
+def test_a_path_that_is_close_is_named_beside_a_record_that_is_gone(tmp_path):
+    """A file that got another name and another key in one commit looks like
+    that."""
+    close = {"agencies/tamberley.yaml": "id: agency-other\ncode: a-3\n"}
+    plan = planned(tmp_path, BY_PATH, without(BY_PATH, TAMBERLY) | close)
 
-    assert [
-        (error.code, error.subject)
-        for error in plan.errors
-    ] == [("BLOCKED_DELETE", holder)]
-
-
-def test_a_record_that_moves_over_another_one_still_holds_a_node(tmp_path):
-    """The path is the key here, so the moved record takes a node that the
-    graph has already."""
-    marsh = "notes/marsh.yaml"
-    text = f"agency: {TAMBERLY}\n"
-    before = RESERVES | {QUILLBROOK: "id: refuge-quillbrook\n", NOTE: text, marsh: "text: Dry\n"}
-    plan = planned(tmp_path, before, without(before, TAMBERLY, NOTE) | {marsh: text})
-
-    assert [
-        (error.code, error.subject)
-        for error in plan.errors
-    ] == [("BLOCKED_DELETE", marsh)]
+    assert codes(plan) == [("BROKEN_PATH", NOTE)] * 2
+    assert {
+        warning.detail.rpartition("; ")[2]
+        for warning in plan.warnings
+    } == {"agencies/tamberley.yaml is close", "the record agency-tamberly is gone"}
 
 
 # --- records with another key -------------------------------------------------
@@ -1162,7 +1016,7 @@ def test_a_record_whose_folder_becomes_that_of_another_record_is_a_warning(
     path of the folder is the same and its record is another one."""
     after = without(TWO_REFUGES, "refuges/fernhollow/") | {QUILLBROOK: TWO_REFUGES[FERNHOLLOW]}
 
-    assert listed(planned(tmp_path, TWO_REFUGES | {"manifests/agencies.py": BY_CASCADE}, after).warnings) == [
+    assert listed(planned(tmp_path, TWO_REFUGES, after).warnings) == [
         "PARENT_CHANGED refuges/quillbrook/tracks/otter: was under refuge-quillbrook and is under "
         "refuge-fernhollow"
     ]

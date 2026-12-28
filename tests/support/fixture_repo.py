@@ -91,7 +91,6 @@ COMMITS = [
                 class Teams(NodeManifest):
                     label = "Team"
                     identity = FieldIdentity("id")
-                    on_delete = "cascade"
 
                     def matches(self, ctx):
                         return ctx.path.startswith("teams/")
@@ -480,16 +479,16 @@ COMMITS = [
         },
     ),
     DemoCommit(
-        "E1-BLOCK-1",
-        "refuse the delete of a team that others refer to",
-        branch="e1-block",
+        "E1-FAIL-1",
+        "require the team of a person to have a file",
+        branch="e1-fail",
         after="D2",
-        edits={"manifests/teams.py": ('on_delete = "cascade"', 'on_delete = "block"')},
+        edits={"manifests/people.py": ('target="teams", on_missing="defer"', 'target="teams"')},
     ),
     DemoCommit(
-        "E1-BLOCK-2",
+        "E1-FAIL-2",
         "delete the analytics team",
-        branch="e1-block",
+        branch="e1-fail",
         deletes=("teams/analytics.yaml",),
     ),
 ]

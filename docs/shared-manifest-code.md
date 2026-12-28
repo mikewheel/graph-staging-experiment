@@ -397,10 +397,10 @@ Base = folder("Thing", "things/")
 
 
 class Things(Base):
-    on_delete = "cascade"
+    flatten = ("size",)
 ```
 
-`Things` extends `Base` with one more setting, and keeps its label and its files. With `on_delete = "cascade"`, a plan may delete the node of a deleted file that other files still refer to, which the default, `"block"`, refuses.
+`Things` extends `Base` with one more setting, and keeps its label and its files. With `flatten = ("size",)`, a field such as `size: {height: 3}` becomes the property `size_height`, where the default gives an error, because no property holds a mapping.
 
 The same shape can hold a mistake. This author means two manifests:
 
@@ -462,7 +462,7 @@ Any other name for such a class is a `MANIFEST_LOAD_ERROR`:
 | `manifests/things.py`, after `from shared_rules import folder` | Result |
 |---|---|
 | `class Things(folder("Thing", "things/")): pass` | The manifest `things.Things` |
-| `Base = folder("Thing", "things/")`, and a `class Things(Base)` that sets `on_delete` | The manifest `things.Things`, which stands for `Base` |
+| `Base = folder("Thing", "things/")`, and a `class Things(Base)` that sets `flatten` | The manifest `things.Things`, which stands for `Base` |
 | `Things = folder("Thing", "things/")` alone | The error |
 | `Things = folder("Thing", "things/")`, and a `class Special(Things)` with its own `label`, `layout` or `matches` | The error |
 
@@ -761,7 +761,7 @@ The loader drops the exception for a subclass in the same module. A name stays l
 - **Gives**:
   - The shortest rule: a `class` statement is the one way to declare another module's class.
   - Every form of the mistake is an error, the one that option 2 still loads included.
-- **Costs**: it refuses modules that load to the right graph, such as `Base = folder("Thing", "things/")` with a `class Things(Base)` that sets `on_delete`. Their authors write the call inside the `class` statement, or add `del Base`.
+- **Costs**: it refuses modules that load to the right graph, such as `Base = folder("Thing", "things/")` with a `class Things(Base)` that sets `flatten`. Their authors write the call inside the `class` statement, or add `del Base`.
 - **Size**: S.
 
 #### Option 4: report it as a compile warning
@@ -789,7 +789,7 @@ The module loads, and for each name that option 2 refuses, the loader passes the
   - The author of step 9 gets the graph they expect, and the line means the same wherever `folder` is defined.
   - The loader has one error fewer.
 - **Costs**:
-  - `Base = folder(...)` with a `class Things(Base)` becomes two manifests. A record can be deleted while others refer to it only when every manifest that takes it says `on_delete = "cascade"`, so the default `"block"` of the base refuses deletes that the subclass means to allow.
+  - `Base = folder(...)` with a `class Things(Base)` becomes two manifests that take the same files. The settings of both apply, so a subclass cannot replace one of its base: with `flatten = ("size",)` in the base and `flatten = {"size": ""}` in the subclass, a node gets both `size_height` and `height`.
   - The loader has to tell a class that `folder` builds while `things.py` runs from one that `shared.py` built for itself, such as `Parts`, which `things.py` can import by name. A `folder` that caches its classes and returns one class to two modules gives that class two owners.
 - **Size**: M.
 

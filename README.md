@@ -158,8 +158,8 @@ In that shell, `python -m graphstage` is the `gse` command:
 
 ```bash
 cd fixtures/people-and-teams
-python -m graphstage plan d76ec17 02fd1f5
-python -m graphstage load e93aab4
+python -m graphstage plan 8bf7629 80d6760
+python -m graphstage load d40eddd
 ```
 
 The [tutorial](docs/tutorial.md) goes on from here.

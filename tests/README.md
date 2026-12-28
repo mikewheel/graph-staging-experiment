@@ -156,7 +156,7 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | C4 | Point carol's `mentor` at `people/robert.yaml` | One relationship is deleted and one created |
 | D1 | Add `employees.py`, and frank and heidi with an `employee_no` | Two nodes with the labels `Person` and `Employee` |
 | D2 | Remove frank's `employee_no` | The property and the label `Employee` go |
-| E1 | Delete `teams/analytics.yaml`, under `on_delete = "cascade"` | The team and the relationship from alicia are deleted, and the reference is pending |
+| E1 | Delete `teams/analytics.yaml`, which alicia still names | The team and the relationship from alicia are deleted, and the reference is pending under `on_missing="defer"` |
 | E2 | Change alice's `team` to `mna` | One changed property and one new relationship |
 | F1 | Add `projects.py` and the folder `projects/atlas` | One node with the fields of `project.yaml` and `budget.yaml`. Dates without quotes are dates |
 | F2 | List the members of atlas, with a role and a start date | Two `HAS_MEMBER` with properties |
@@ -174,9 +174,9 @@ The database tests are the modules whose name ends in `_neo4j`, and parts of `te
 | `b3-conflict` | B2 | Two manifests take grace and give different keys | Refused with `IDENTITY_CONFLICT` |
 | `b3-agree` | B2 | The two manifests give one key | One node with both labels, and a `SEVERAL_KINDS` warning |
 | `b4-duplicate-key` | B2 | Add ivan with the id of bob | Refused with `DUPLICATE_KEY` |
-| `e1-block` | D2 | Set `on_delete = "block"` for teams, then delete the analytics team | Nothing, then refused with `BLOCKED_DELETE` |
+| `e1-fail` | D2 | Take `on_missing="defer"` out of the rule for the team of a person, then delete the analytics team | Nothing, then refused with `DANGLING_REF` |
 
-The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branches the labels are `B3-CONFLICT`, `B3-AGREE`, `B4-DUP`, `E1-BLOCK-1` and `E1-BLOCK-2`.
+The tests name a commit by its label: `fixture_repo.commits["F3"]`. On the branches the labels are `B3-CONFLICT`, `B3-AGREE`, `B4-DUP`, `E1-FAIL-1` and `E1-FAIL-2`.
 
 ## Support modules
 

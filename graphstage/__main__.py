@@ -828,10 +828,6 @@ WITH_ERRORS = {
         "`gse load {to_ref}` and `gse plan --from-graph {to_ref}` start from the graph that the database holds"
     ),
     "load": "{ref} cannot be loaded; correct these errors and commit",
-    "rewind": (
-        "{ref} deletes nodes that it still refers to; change the references and commit, or load it as it is "
-        "with `gse plan --from-graph {ref}` and `gse apply plan.json`"
-    ),
     "check": "the commit that the graph is at does not compile, so there is nothing to compare it with",
     "show": "the manifests of {ref} do not load; correct them and commit",
 }
@@ -843,13 +839,7 @@ def _error_text(exc: Exception, args: argparse.Namespace) -> str:
     ApplyError keeps the line breaks of the database's answer, each starting
     an indented line, which cannot pass for a line of the command's own."""
     if isinstance(exc, (PlanUnappliable, RulesError)):
-        codes = {
-            error.code
-            for error in exc.errors
-        }
-        is_a_step_back = args.command == "load" and args.allow_rewind and codes == {"BLOCKED_DELETE"}
-        what = WITH_ERRORS["rewind" if is_a_step_back else args.command].format_map(vars(args))
-
+        what = WITH_ERRORS[args.command].format_map(vars(args))
         found = exc.errors if isinstance(exc, RulesError) else (*exc.errors, *exc.warnings)
 
         return f"error: {visible(what)}:\n{_entries(found)}"

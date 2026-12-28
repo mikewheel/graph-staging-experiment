@@ -22,7 +22,7 @@
 <text x="64" y="249" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start" xml:space="preserve">The author means one manifest</text>
 <text x="36" y="272" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#bc4c00" text-anchor="start" xml:space="preserve">Base = folder(&quot;Thing&quot;, &quot;things/&quot;)</text>
 <text x="36" y="289" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">class Things(Base):</text>
-<text x="36" y="306" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">    on_delete = &quot;cascade&quot;</text>
+<text x="36" y="306" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" text-anchor="start" xml:space="preserve">    flatten = (&quot;size&quot;,)</text>
 <use href="#i-cog" x="438" y="238" width="44" height="44" style="color:#1f2328"/>
 <text x="460" y="302" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle" xml:space="preserve">the loader</text>
 <text x="460" y="320" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="middle" xml:space="preserve">Base names a class that</text>

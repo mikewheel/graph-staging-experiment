@@ -171,7 +171,7 @@ class Things(NodeManifest):
         ('    edges = [("near", "NEAR", "things")]', "Things.edges must be"),
         ("    @property\n    def edges(self):\n        return iter([RULE])", "Things.edges must be"),
         ("    @property\n    def edges(self):\n        return 1 / 0", "Things.edges raised ZeroDivisionError"),
-        ('    def __init__(self):\n        self.on_delete = "blocked"', "Things.on_delete must be"),
+        ('    def __init__(self):\n        self.parent_required = "yes"', "Things.parent_required must be"),
         ('    def __init__(self):\n        self.label = "_StagingMeta"', "Things.label must be"),
         ('    def __init__(self):\n        self.identity = "id"', "Things.identity must be"),
         ('    edges = [EdgeRule(field=["near"], type="NEAR", target="things")]', 'field must be the name of a field'),
@@ -196,7 +196,7 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
         "    edges = (RULE,)\n\n"
         "    def __init__(self):\n"
         '        self.identity = FieldIdentity("id")\n'
-        '        self.on_delete = "cascade"'
+        "        self.parent_required = True"
     )
     repo, _, head = graph_repo(
         tmp_path,
@@ -207,7 +207,7 @@ def test_declarations_made_in_init_or_as_a_tuple_are_used(tmp_path):
     (things,) = manifests_of(repo, head)
 
     assert things.edges == (EdgeRule("near", "NEAR", "things"),)
-    assert (things.identity, things.on_delete) == (FieldIdentity("id"), "cascade")
+    assert (things.identity, things.parent_required) == (FieldIdentity("id"), True)
 
 
 def test_a_manifest_in_a_subfolder_is_a_target_under_its_path(tmp_path):
@@ -239,7 +239,7 @@ class Things(NodeManifest):
     label = once("Thing")
     identity = once(FieldIdentity("id"))
     edges = once([EdgeRule(field="near", type="NEAR", target="things")])
-    on_delete = once("cascade")
+    parent_required = once(True)
 
     def matches(self, ctx):
         return ctx.path.startswith("things/")
@@ -259,7 +259,7 @@ def test_a_declaration_is_read_once(tmp_path):
 
     assert things.labels == {"Thing"}
     assert things.edges == (EdgeRule("near", "NEAR", "things"),)
-    assert (things.identity, things.on_delete) == (FieldIdentity("id"), "cascade")
+    assert (things.identity, things.parent_required) == (FieldIdentity("id"), True)
 
 
 SLUG = '''\
@@ -997,7 +997,7 @@ class {name}(Folder):
 
 
 for kind in sorted(Folder.__subclasses__(), key=lambda cls: cls.__name__):
-    kind.on_delete = "cascade"
+    kind.ignore_fields = ("notes",)
 '''
 
 
@@ -1249,14 +1249,14 @@ Base = folder("Thing", "things/")
 
 
 class Things(Base):
-    on_delete = "cascade"
+    ignore_fields = ("notes",)
 '''
 SUBCLASSES_IN_A_LOOP = '''\
 from shared_rules import folder
 
 for base in (folder("Thing", "things/"), folder("Tool", "tools/")):
     class Made(base):
-        on_delete = "cascade"
+        ignore_fields = ("notes",)
 
     globals()[base.label + "s"] = Made
 
@@ -2772,7 +2772,7 @@ class Things(NodeManifest):
     [
         ("    label = object()", "got <object object>"),
         ('    label = "Thing"\n    edges = (rule for rule in [RULE])', "got <generator object Things.<genexpr>>"),
-        ('    label = "Thing"\n    on_delete = [object()] * 40', "got [<object object>, <object object>, <obj"),
+        ('    label = "Thing"\n    parent_required = [object()] * 40', "got [<object object>, <object object>, <obj"),
     ],
     ids=["an object", "a generator", "a long list"],
 )
@@ -2993,7 +2993,7 @@ def test_a_class_that_is_not_there_yet_is_named_by_its_label(
 def test_a_module_with_the_marks_of_an_unfinished_merge_names_them(tmp_path):
     source = PLAIN.replace(
         "    label =",
-        "<<<<<<< HEAD\n    on_delete = 'block'\n=======\n    on_delete = 'cascade'\n>>>>>>> cascade\n    label =",
+        "<<<<<<< HEAD\n    parent_required = True\n=======\n    parent_required = False\n>>>>>>> loose\n    label =",
     )
     error = load_error(tmp_path, source)
     line = source.split("\n").index("<<<<<<< HEAD") + 1
@@ -3012,7 +3012,7 @@ def test_every_module_reports_its_problems_in_one_run(tmp_path):
         tmp_path,
         {
             "manifests/a_syntax.py": "class Things(NodeManifest)\n",
-            "manifests/b_two.py": DECLARES.format(body='    on_delete = "keep"\n    edges = RULE'),
+            "manifests/b_two.py": DECLARES.format(body='    parent_required = "yes"\n    edges = RULE'),
             "manifests/c_raises.py": "SIZE = 3\n\nSIZE / 0\n",
             "manifests/things.py": PLAIN,
         },
@@ -3032,7 +3032,7 @@ def test_every_module_reports_its_problems_in_one_run(tmp_path):
             "Things.edges is one EdgeRule; write a list, as in [EdgeRule(...)]",
             "b_two.Things",
         ),
-        ("manifests/b_two.py", 'Things.on_delete must be "block" or "cascade"', "b_two.Things"),
+        ("manifests/b_two.py", "Things.parent_required must be True, False or a method (self, ctx)", "b_two.Things"),
         (
             "manifests/c_raises.py",
             "ZeroDivisionError: division by zero",

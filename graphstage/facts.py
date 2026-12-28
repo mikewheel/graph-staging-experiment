@@ -67,7 +67,6 @@ class Facts:
     origins: Mapping[str, str]
     statements: tuple[Statement, ...]
     paths: tuple[PathReference, ...]
-    on_delete: str
     problems: tuple[Problem, ...]
     asked: tuple[tuple[tuple[str, str], object], ...]
     used: frozenset[str]
@@ -362,10 +361,6 @@ class _Evaluation:
             taker.loaded.labels
             for taker in takers
         ]
-        may_go = bool(takers) and all(
-            taker.loaded.on_delete == "cascade"
-            for taker in takers
-        )
 
         return Facts(
             matched=tuple(
@@ -378,7 +373,6 @@ class _Evaluation:
             origins=MappingProxyType(dict(findings.origins)),  # a copy, since a manifest can keep the node
             statements=tuple(findings.statements),
             paths=tuple(dict.fromkeys(findings.paths)),  # Each `project` of several manifests gives them.
-            on_delete="cascade" if may_go else "block",
             problems=self._mistakes(),
             asked=tuple(self.reading.asked.items()),
             used=frozenset(self.used),
