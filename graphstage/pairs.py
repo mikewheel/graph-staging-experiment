@@ -9,7 +9,7 @@ gone.
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from functools import cached_property
 from itertools import product
 from typing import TYPE_CHECKING
@@ -90,11 +90,21 @@ class Pairs:
     # --- what stays the same --------------------------------------------------
 
     def _take_with_key_and_files(self) -> None:
-        for now in self.new.sources.values():
-            was = self.old_keys.get(now.facts.key)
+        """Take the records at their old paths first. A commit can have a key
+        twice, which is an error, and then one of the two may not have moved."""
 
-            if was is not None and content_of(was) == content_of(now):
-                self._take(was, now)
+        def at_its_path(now: Source) -> Source | None:
+            return self.old.sources.get(now.path)
+
+        def with_its_key(now: Source) -> Source | None:
+            return self.old_keys.get(now.facts.key)
+
+        for find in (at_its_path, with_its_key):
+            for now in self.new.sources.values():
+                was = None if now.path in self.was else find(now)
+
+                if was is not None and was.path not in self.now and _have_the_same_key_and_files(was, now):
+                    self._take(was, now)
 
     def _take_in_place(self) -> None:
         for was in self._left(self.old.sources.values()):
@@ -300,13 +310,12 @@ class Pairs:
         now: Source,
     ) -> tuple[int, bool, bool, bool]:
         """How much two records have in common, with what counts the most first:
-        their properties and references, then a key of their own, and then the
-        place. A key within that of the record around counts less than the
-        place, as long as that one has its key."""
-        before, after = (
-            _said(source, _that_hold_the_key(side, source))
-            for side, source in ((self.old, was), (self.new, now))
-        )
+        their properties and references, without those that hold the key of
+        both, then a key of their own, and then the place. A key within that of
+        the record around counts less than the place, as long as that one has
+        its key."""
+        holders = set(_that_hold_the_key(self.old, was)).intersection(_that_hold_the_key(self.new, now))
+        before, after = _said(was, holders), _said(now, holders)
         around, around_now = (
             side.sources[source.parent].facts.key if source.parent else None
             for side, source in ((self.old, was), (self.new, now))
@@ -376,6 +385,10 @@ def have_the_same_files(was: Source, now: Source) -> bool:
     )
 
 
+def _have_the_same_key_and_files(was: Source, now: Source) -> bool:
+    return was.facts.key == now.facts.key and content_of(was) == content_of(now)
+
+
 def _apart_from_the_key(
     compiled: Compiled,
     source: Source,
@@ -404,7 +417,7 @@ def _that_hold_the_key(compiled: Compiled, source: Source) -> tuple[str, ...]:
     )
 
 
-def _said(source: Source, left_out: tuple[str, ...]) -> frozenset:
+def _said(source: Source, left_out: Collection[str]) -> frozenset:
     """The properties of a record without these, and its references without the
     one to the record around it."""
     facts = source.facts

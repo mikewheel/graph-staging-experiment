@@ -210,7 +210,7 @@ class Step:
     def changed_keys(self) -> Iterator[Mistake]:
         for was, now in self.rekeyed:
             old_key, key = was.facts.key, now.facts.key
-            moved = "" if was.path == now.path else f"{was.path} moved here. "
+            moved = "" if was.path == now.path or was.main == now.main else f"{was.path} moved here. "
             left = (
                 f"the node {old_key} is deleted"
                 if old_key not in self.pairs.new_keys
@@ -234,10 +234,10 @@ class Step:
     def _change_of(self, was: Source, now: Source) -> str:
         """What changed in the key of a record, the same for all records that
         one change gave another key. The records in a folder that are numbered
-        anew are such a change."""
+        anew are such a change. Files that get other names are one each."""
         own, other = own_part(self.old, was), own_part(self.new, now)
 
-        if None in (own, other) or own == other:
+        if None in (own, other) or own == other or was.facts.key == was.path:
             return renamed(was.facts.key, now.facts.key)
 
         return f"{was.facts.key.removesuffix(own)} {now.facts.key.removesuffix(other)}"

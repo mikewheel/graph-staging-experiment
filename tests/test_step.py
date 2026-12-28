@@ -765,8 +765,10 @@ def test_a_new_prefix_of_many_keys_is_one_warning(tmp_path):
     assert warning.detail.startswith("The key was agency-fern and is org-fern: ")
 
 
+@pytest.mark.parametrize("name", ["south", "northern", "north-marsh", "far-north", "north/marsh"])
 def test_a_folder_with_a_new_name_is_one_warning_for_the_records_in_it(
     tmp_path,
+    name,
 ):
     """Their paths are their keys. A record of another folder has an entry of
     its own."""
@@ -778,9 +780,9 @@ def test_a_folder_with_a_new_name_is_one_warning_for_the_records_in_it(
     }
     after = without(before, "notes/") | {
         "notes/birds.yaml": before["notes/reeds.yaml"],
-        "notes/south/hides/1.yaml": before["notes/north/hides/1.yaml"],
-        "notes/south/hides/2.yaml": before["notes/north/hides/2.yaml"],
-        "notes/south/marsh.yaml": before["notes/north/marsh.yaml"],
+        f"notes/{name}/hides/1.yaml": before["notes/north/hides/1.yaml"],
+        f"notes/{name}/hides/2.yaml": before["notes/north/hides/2.yaml"],
+        f"notes/{name}/marsh.yaml": before["notes/north/marsh.yaml"],
     }
     plan = planned(tmp_path, before, after)
 
@@ -789,7 +791,52 @@ def test_a_folder_with_a_new_name_is_one_warning_for_the_records_in_it(
         for warning in plan.warnings
     ] == [
         ("REIDENTIFICATION", "notes/birds.yaml", 1),
-        ("REIDENTIFICATION", "notes/south/hides/1.yaml", 3),
+        ("REIDENTIFICATION", f"notes/{name}/hides/1.yaml", 3),
+    ]
+
+
+@pytest.mark.parametrize("name", ["refuges/fen", "refuges/marsh-lands", "refuges/marsh-north", "reserves/marsh"])
+def test_a_record_with_a_new_path_and_those_in_it_are_one_warning(
+    tmp_path,
+    name,
+):
+    """The path is its key, and the keys of the records in it start with
+    that."""
+    before = {
+        "manifests/refuges.py": NUMBERED.replace('FieldIdentity("id")', "PathIdentity()"),
+        "refuges/marsh/refuge.yaml": "name: Marsh\n",
+        **{
+            f"refuges/marsh/tracks/loop/{file}": text
+            for file, text in LOOP.items()
+        },
+    }
+    after = {
+        path.replace("refuges/marsh", name): text
+        for path, text in before.items()
+    }
+    [warning] = planned(tmp_path, before, after).warnings
+
+    assert (warning.code, warning.subject, warning.count) == ("REIDENTIFICATION", name, 3)
+
+
+def test_files_with_new_names_are_a_warning_each(tmp_path):
+    """The folder that they lie in is a record, and their paths are their
+    keys."""
+    before = {
+        "manifests/notes.py": NOTES.replace('"notes/"', '("notes/", "refuges/marsh/notes/")'),
+        "manifests/refuges.py": NUMBERED.replace('FieldIdentity("id")', "PathIdentity()"),
+        "refuges/marsh/refuge.yaml": "name: Marsh\n",
+        "refuges/marsh/notes/1.yaml": "text: Dry\n",
+        "refuges/marsh/notes/2.yaml": "text: Wet\n",
+    }
+    after = without(before, "refuges/marsh/notes/") | {
+        "refuges/marsh/notes/dry.yaml": "text: Dry\n",
+        "refuges/marsh/notes/wet.yaml": "text: Wet\n",
+    }
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("REIDENTIFICATION", "refuges/marsh/notes/dry.yaml"),
+        ("REIDENTIFICATION", "refuges/marsh/notes/wet.yaml"),
     ]
 
 

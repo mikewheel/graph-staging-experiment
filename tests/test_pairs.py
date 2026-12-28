@@ -168,6 +168,31 @@ def test_a_record_at_its_place_with_the_key_of_another_one_is_the_one_that_it_sa
     assert elsewhere(tmp_path, before, after) == {"agencies/2.yaml": None}
 
 
+@pytest.mark.parametrize(
+    ("after", "gone"),
+    [
+        ({"1.yaml": "id: water\nname: lands\n", "2.yaml": "id: lands\nname: water\n"}, {}),
+        ({"1.yaml": "id: moor\nname: lands\n", "3.yaml": "id: lands\nname: reed\n"}, {"agencies/2.yaml": None}),
+    ],
+    ids=["two exchange their ids", "a new one has the old id"],
+)
+def test_a_name_that_was_the_id_tells_which_record_it_is(
+    tmp_path,
+    after,
+    gone,
+):
+    before = {"1.yaml": "id: lands\nname: lands\n", "2.yaml": "id: water\nname: water\n"}
+    old, new = (
+        rules() | {
+            f"agencies/{name}": text
+            for name, text in files.items()
+        }
+        for files in (before, after)
+    )
+
+    assert elsewhere(tmp_path, old, new) == gone
+
+
 @pytest.mark.parametrize("heron", ["Heron", "Heron Loop"], ids=["one is edited", "both are edited"])
 def test_two_records_that_exchange_their_numbers_stay_at_their_places(
     tmp_path,
@@ -232,6 +257,25 @@ def test_equal_data_files_that_become_folders_are_told_apart_by_their_names(
         assert elsewhere(tmp_path, folders, files) == {new: old for old, new in paths.items()}
     else:
         assert elsewhere(tmp_path, files, folders) == paths
+
+
+def test_equal_records_with_one_key_are_told_apart_by_their_paths(tmp_path):
+    """A key that two records have is an error. One of them is edited, one is
+    gone and one moves."""
+    lands = "id: lands\nname: Lands\n"
+    before = rules() | {
+        f"agencies/{name}.yaml": lands
+        for name in ("1", "2", "3", "4")
+    }
+    after = without(before, "agencies/3", "agencies/4") | {
+        "agencies/2.yaml": "id: lands\nname: Water\n",
+        "agencies/north/4.yaml": lands,
+    }
+
+    assert elsewhere(tmp_path, before, after) == {
+        "agencies/3.yaml": None,
+        "agencies/4.yaml": "agencies/north/4.yaml",
+    }
 
 
 def test_a_record_that_comes_to_the_place_of_an_equal_one_is_found(tmp_path):
