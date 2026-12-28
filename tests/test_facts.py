@@ -128,6 +128,38 @@ class Refuges(NodeManifest):
     ]
 
 
+@pytest.mark.parametrize(
+    ("field", "told"),
+    [
+        ("name: Quillbrook Preserve", []),
+        (
+            "Id: refuge-quillbrook",
+            ["MISSING_IDENTITY_FIELD refuge.yaml: Id: id is missing, so the record has no key; it has Id"],
+        ),
+        ("id:", ["MISSING_IDENTITY_FIELD refuge.yaml: id: has no value, so the record has no key"]),
+    ],
+    ids=["no key", "a misspelled key", "a key without a value"],
+)
+def test_a_key_that_a_missing_part_can_hold_is_no_second_problem(
+    tmp_path,
+    field,
+    told,
+):
+    manifests = REFUGES.replace("optional=True", "optional=False", 1)
+    missing, *others = problems(refuge(tmp_path, {"refuge.yaml": f"{field}\n"}, manifests))
+
+    assert missing.startswith("MISSING_PART : : contact.yaml is missing")
+    assert others == told
+
+
+def test_a_missing_part_names_the_manifest_that_declares_it(tmp_path):
+    """A manifest that adds a label takes the files that the kind declares."""
+    manifests = REFUGES.replace("optional=True", "optional=False", 1) + reachable('ctx.data()["open"]')
+    [problem] = refuge(tmp_path, {"refuge.yaml": f"{MARKER}open: true\n"}, manifests).problems
+
+    assert (problem.code, problem.rule) == ("MISSING_PART", "manifests/refuges.py: Refuges.layout")
+
+
 def reachable(answer: str) -> str:
     """A manifest that adds a label where its `matches` returns this."""
     return f"""
@@ -773,6 +805,29 @@ def test_a_mapping_of_entries_is_named_as_one(tmp_path):
         "BAD_REFERENCE refuge.yaml: managers: agency is missing; this is a mapping of entries, and an EdgeRule "
         "reads one entry or a list of them"
     ]
+
+
+@pytest.mark.parametrize(
+    ("links", "problem"),
+    [
+        ("{}", "links: to is missing"),
+        ("[{}]", "links[0]: to is missing"),
+        (
+            "{agency-fernhollow: {type: NEAR, miles: 3}}",
+            "links: to is missing; this is a mapping of entries, and an EdgeRule reads one entry or a list of them",
+        ),
+    ],
+)
+def test_an_entry_that_has_no_field_of_an_entry_is_one_problem(
+    tmp_path,
+    links,
+    problem,
+):
+    """It lacks the type too."""
+    rule = 'EdgeRule("links", type_from="type", key_from="to", props_from=("miles",))'
+    facts = refuge(tmp_path, {"refuge.yaml": f"{MARKER}links: {links}\n"}, with_edges(rule))
+
+    assert problems(facts) == [f"BAD_REFERENCE refuge.yaml: {problem}"]
 
 
 def test_a_field_with_one_entry_is_a_list_of_one(tmp_path):

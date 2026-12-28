@@ -587,6 +587,25 @@ def test_a_reference_to_the_parent_takes_the_place_of_the_one_of_the_graph(
     ) == types
 
 
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("file", ["", "/refuge.yaml"], ids=["its folder", "its marker"])
+def test_a_path_with_an_accent_leads_to_the_parent_in_either_form(
+    tmp_path,
+    file,
+    form,
+):
+    folder = normalize("NFC", "refuges/zoé")
+    files = {
+        "manifests/reserves.py": with_a_track_that_crosses(f'"{folder}{file}"')["manifests/reserves.py"],
+        normalize(form, f"{folder}/refuge.yaml"): "id: refuge-zoe\n",
+        normalize(form, f"{folder}/tracks/reed.yaml"): "id: track-reed\n",
+    }
+    found = compiled(tmp_path, files)
+
+    assert not found.errors
+    assert list(found.graph.edges) == [("track-reed", "CROSSES", "refuge-zoe")]
+
+
 def with_a_track_that_crosses(reference: str) -> Files:
     """The records, with a track in a refuge that refers to this one."""
     rules = RULES.replace('    parent_edges = [ParentEdge("HAS_TRACK", parent=Refuges, start="parent")]\n', "") + f"""

@@ -620,34 +620,25 @@ def test_what_is_wrong_on_the_way_to_a_field_is_one_error_at_its_place(
 
 
 @pytest.mark.parametrize(
-    ("field", "contact", "code", "advice"),
+    ("field", "contact", "place"),
     [
-        (
-            "contact.agency",
-            "[{agency: agency-lands}]",
-            "BAD_VALUE",
-            'EdgeRule("contact", ..., key_from=...) makes a relationship of each entry',
-        ),
-        (
-            "contact.office.agency",
-            "{office: [{agency: agency-lands}]}",
-            "BAD_REFERENCE",
-            "contact.office: is a list, and a mapping with the field agency belongs here; key_from reads a field of "
-            "each entry of a list",
-        ),
+        ("contact.agency", "[{agency: agency-lands}]", "contact"),
+        ("contact.office.agency", "{office: [{agency: agency-lands}]}", "contact.office"),
     ],
 )
 def test_a_list_of_entries_on_the_way_is_told_about_key_from_once(
     tmp_path,
     field,
     contact,
-    code,
-    advice,
+    place,
 ):
-    [error] = compiled(tmp_path, marsh(f"contact: {contact}", f'edges = [EdgeRule("{field}", "ASKS")]')).errors
+    """Ignoring the list would not help, because the rule reads it."""
+    found = compiled(tmp_path, marsh(f"contact: {contact}", f'edges = [EdgeRule("{field}", "ASKS")]'))
 
-    assert error.code == code
-    assert advice in error.detail
+    assert listed(found.errors) == [
+        f"BAD_REFERENCE {MARSH}/refuge.yaml: {place}: is a list, and a mapping with the field agency belongs here; "
+        "key_from reads a field of each entry of a list"
+    ]
 
 
 @pytest.mark.parametrize(

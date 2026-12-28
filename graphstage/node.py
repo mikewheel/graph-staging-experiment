@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from itertools import islice
 
-from .document import Document, Reads, SourceDocument, all_ignored, below, is_nested
+from .document import Document, Reads, SourceDocument, all_ignored, below, is_nested, note_whole
 from .gitio import is_data_name
 from .manifest import (
     PLAIN_NAME,
@@ -231,6 +231,7 @@ class Node:
         problem = value_problem(value)
 
         if problem is not None:
+            note_whole(value)
             self._problem("BAD_VALUE", place, f"the property {name} {problem}", rule)
 
             return
@@ -325,6 +326,9 @@ class Node:
             (code, f"props[{shown(name)}] {message}", "")
             for name, code, message in props_problems(props or {})
         ]
+
+        for value in (key, *(props or {}).values()) if problems else ():
+            note_whole(value)
 
         for code, message, group in problems:
             self._problem(code, place, message, rule, group)
@@ -481,8 +485,8 @@ def take_the_fields(node: Node, alone: bool = False) -> None:
             problem = value_problem(value) if value is None else f"is {kind_of(value)}, and flatten takes a mapping"
             node._problem("BAD_VALUE", name, problem, None)
             reads.taken.add(path)
-        elif isinstance(value, dict) and name in field_rules.around:
-            continue
+        elif is_nested(value) and name in field_rules.around:
+            continue  # The rule says when it does not find a mapping there.
         elif not _is_left_to_a_rule(node, path, name, value):
             _take(node, path, name, value, alone)
 
@@ -639,12 +643,16 @@ def how_to_take(nested: Nested) -> str:
     value = nested.value
     leaves_out = f"ignore_fields = ({quoted(nested.place)},) leaves it out"
     is_a_field = not any(map(field_problem, nested.path))  # one that flatten and an EdgeRule can name
+    is_a_property = property_problem(nested.prop) is None
 
-    if isinstance(value, dict) and is_a_field and len(nested.path) == 1:
+    if isinstance(value, dict) and is_a_field and is_a_property and len(nested.path) == 1:
         return f"flatten = ({quoted(nested.place)},) makes a property of each value in it, and {leaves_out}"
 
-    lines = list(islice(_lines_for(nested.prop, _read(nested.path), nested.place, value), _MOST_LINES))
+    lines = []
     ways = ""
+
+    if is_a_property:
+        lines += islice(_lines_for(nested.prop, _read(nested.path), nested.place, value), _MOST_LINES)
 
     if lines and lines[-1].endswith(":"):  # a `for` without the line below it, which did not fit
         lines.pop()

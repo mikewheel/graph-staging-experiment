@@ -364,8 +364,9 @@ def test_a_place_leads_to_its_file_and_to_the_part_of_it_that_exists(
         ("managers[].role", True),
         ("managers[].since", False),
         ("managers.role", False),
-        ("tags[]", True),
+        ("tags[]", False),
         ("tags[].url", False),
+        ("managers[]", False),
         ("links[].to.key", True),
         ("links[].to.path", True),
         ("links[].to", True),
@@ -373,13 +374,21 @@ def test_a_place_leads_to_its_file_and_to_the_part_of_it_that_exists(
         ("managers[0].role", False),
         ("tags[0]", False),
         ("size.width[1]", True),
+        ("size.tags[]", True),
+        ("notes[]", True),
+        ("notes[][]", False),
     ],
 )
 def test_a_place_without_positions_is_looked_for_in_every_entry(
     place,
     is_there,
 ):
-    record = {**RECORD, "links": [{"to": {"path": "x"}}, {"to.key": "y"}], "size": {"width[1]": 2}}
+    record = {
+        **RECORD,
+        "links": [{"to": {"path": "x"}}, {"to.key": "y"}],
+        "size": {"width[1]": 2, "tags[]": ["wide"]},
+        "notes[]": ["closed"],
+    }
     files = dict.fromkeys(record, "refuge.yaml")
 
     assert SourceDocument(document_of(record), files, "refuge.yaml").has(place) is is_there

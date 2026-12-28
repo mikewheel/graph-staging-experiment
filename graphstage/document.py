@@ -376,6 +376,16 @@ def _mappings_in(value: object) -> Iterator[Document]:
             yield from _mappings_in(inner)
 
 
+def note_whole(value: object) -> None:
+    """Note a value that a rule hands on as read, with everything in it. The
+    rule can have put mappings of the document into a list of its own."""
+    if type(value) is Document:
+        value._log.append((value, EVERYTHING))
+    elif isinstance(value, (list, tuple)):
+        for inner in value:
+            note_whole(inner)
+
+
 def all_ignored(value: object, ignored: Collection[str]) -> bool:
     """Whether a value is a mapping, or a list of mappings, and `ignored`
     names each value in it."""
@@ -442,15 +452,20 @@ class SourceDocument:
         return [field] if field in self.files else field.split(".")
 
     def has(self, place: str) -> bool:
-        """Whether the document has a place without positions, such as
-        `sources[].url`. It has none with a position, such as
-        `sources[0].url`, unless that is the own name of a field."""
+        """Whether the document has a field at a place, such as
+        `sources[].url`. It has none at the entries of a list, as in
+        `sources[]`, and none at a position, as in `sources[0].url`, unless
+        that is the own name of a field."""
         if place in self.files:
             return True
 
         end, names = _furthest(self.fields, place)
 
-        return end == len(place) and ".".join(names) == place.replace("[]", "")
+        return (
+            end == len(place)
+            and place.endswith(names[-1])
+            and ".".join(names).replace("[]", "") == place.replace("[]", "")
+        )
 
 
 def _furthest(

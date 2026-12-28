@@ -366,6 +366,9 @@ def _problems_of(
                 has = "; this is a mapping of entries, and an EdgeRule reads one entry or a list of them"
 
             yield "BAD_REFERENCE", "", f"{field} is missing{has}"
+
+            if _holds_mappings_alone(element):  # or nothing, so each further field would say the same
+                return
         elif value is None:
             yield "BAD_REFERENCE", field, "has no value"
         elif field == rule.key_from:

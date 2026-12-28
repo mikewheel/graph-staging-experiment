@@ -1060,7 +1060,16 @@ def test_a_manifest_that_turns_every_data_file_down_is_unused_without_a_reason(
 
 @pytest.mark.parametrize(
     "path",
-    ["contact.phone.", "contact..phone", ".contact.phone", "contact[phone]", "tags[0]", "links[0].way"],
+    [
+        "contact.phone.",
+        "contact..phone",
+        ".contact.phone",
+        "contact[phone]",
+        "tags[]",
+        "tags[0]",
+        "links[]",
+        "links[0].way",
+    ],
 )
 def test_a_path_that_leaves_no_field_out_is_unused(tmp_path, path):
     """`contact.Tel.` leaves one out, because the field has that name."""

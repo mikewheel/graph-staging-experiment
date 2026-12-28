@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from unicodedata import normalize
 
 from .document import Reads, SourceDocument, read_only
 from .errors import DocumentError, MissingObjectError
@@ -72,7 +73,10 @@ def answer(
         return parent and parent.path
 
     if asks == "parent reads":
-        return parent is not None and path in parent.files
+        return parent is not None and any(
+            path == normalize("NFC", file)
+            for file in parent.files
+        )
 
     return tree.kind(path) is not None if asks == "exists" else tree.children(path)
 

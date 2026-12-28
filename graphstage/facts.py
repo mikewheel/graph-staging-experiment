@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from types import MappingProxyType
+from unicodedata import normalize
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
 from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, is_nested, plain
@@ -316,6 +317,7 @@ class _Evaluation:
         self.read_last: dict[Problem, str] = {}  # what a rule had read when it raised
         self.at_a_gap: set[Problem] = set()  # of a rule that raised at a field that the record lacks
         self.is_kind_open = False  # The `matches` of a kind of node gave no answer.
+        self.lacks_a_part = False
 
     def facts(self) -> Facts:
         takers = self._ask_the_manifests()
@@ -323,12 +325,12 @@ class _Evaluation:
         key = None
 
         if document is not None:
-            lacks_a_part = self._lacks_a_part(takers)
+            self._note_the_missing_parts(takers)
 
             if not self.findings.stopped:
                 key = self._find_the_key(takers, document)
 
-            if key is not None and not lacks_a_part:
+            if key is not None and not self.lacks_a_part:
                 self._run_the_rules(takers, document)
 
         self.reading.reads.log.clear()  # The log and the mappings of the document hold one another.
@@ -618,10 +620,10 @@ class _Evaluation:
 
         return document
 
-    def _lacks_a_part(self, takers: list[_Asked]) -> bool:
-        """Whether the folder lacks a part that it has to have. Each is a
-        problem. The problem of a rule that raised at a field that the record
-        lacks is dropped then, since the part can hold the field.
+    def _note_the_missing_parts(self, takers: list[_Asked]) -> None:
+        """Each part that the folder has to have and lacks is a problem. That
+        of a rule that raised at a field that the record lacks is dropped then,
+        since the part can hold the field.
 
         When a kind gave no answer, it is open of which kind the record is, and
         only a part that each of them has to have counts."""
@@ -653,7 +655,7 @@ class _Evaluation:
                 _name(loaded, "layout"),
             )
 
-        return bool(missing)
+        self.lacks_a_part = bool(missing)
 
     def _find_the_key(
         self,
@@ -740,12 +742,14 @@ class _Evaluation:
         if value is ABSENT:
             close = near(name, document.files)
             has = f"; it has {close}" if close else ""
-            self.findings.problem(
-                "MISSING_IDENTITY_FIELD",
-                document.locate(close or ""),
-                f"{name} is missing, so the record has no key{has}",
-                rule,
-            )
+
+            if close or not self.lacks_a_part:  # The missing part can hold the field.
+                self.findings.problem(
+                    "MISSING_IDENTITY_FIELD",
+                    document.locate(close or ""),
+                    f"{name} is missing, so the record has no key{has}",
+                    rule,
+                )
 
             return None
 
@@ -1000,13 +1004,14 @@ class _Evaluation:
 
     def _refers_to_the_parent(self) -> bool:
         """Whether a `node.refer` names the parent: its key, its folder, or a
-        file in the folder that its rules read."""
+        file in the folder that its rules read. A reference has one character
+        for a letter with its accent, and git can hold two."""
         referred = self.findings.referred
 
         if not referred or self.parent.key in referred:
             return bool(referred)
 
-        folder = self.reading.ask("parent path")
+        folder = normalize("NFC", self.reading.ask("parent path"))
 
         return folder in referred or any(
             self.reading.ask("parent reads", text)
