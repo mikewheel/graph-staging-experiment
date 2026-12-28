@@ -918,7 +918,7 @@ def test_records_that_say_no_more_than_a_number_move_with_the_one_around_them(
         OTTER: "number: 1\n",
     }
     after = rules() | elsewhere | {
-        "refuges/north/refuge.yaml": "id: park-marsh\nname: Marsh\n",
+        "refuges/north/refuge.yaml": "id: haven-marsh\nname: Marsh\n",
         "refuges/north/tracks/otter.yaml": "number: 1\n",
         "refuges/south/refuge.yaml": "id: reserve-fern\nname: Fern\n",
         "refuges/south/tracks/otter.yaml": "number: 1\n",
@@ -926,7 +926,7 @@ def test_records_that_say_no_more_than_a_number_move_with_the_one_around_them(
 
     assert said_of(planned(tmp_path, before, after)) == [
         "the record that had it has the key reserve-fern/1 now",
-        "the record that had it has the key park-marsh/1 now",
+        "the record that had it has the key haven-marsh/1 now",
     ]
 
 
