@@ -1,5 +1,6 @@
-"""docker-compose.yml publishes its ports on the loopback address only, and
-takes the release of its Neo4j from the `neo4j` recipe.
+"""docker-compose.yml publishes its ports on the loopback address only, takes
+the release of its Neo4j from the `neo4j` recipe, and keeps the settings of
+graphstage away from its server.
 
 debugpy runs code for whoever connects, and the password of the bundled Neo4j
 and the token of Jupyter Lab are written in this repository.
@@ -43,3 +44,17 @@ def test_the_neo4j_recipe_sets_the_variable_that_names_the_release_of_the_bundle
     assert services["neo4j"]["image"] == "neo4j:${NEO4J_TAG:-5}"
     assert recipe.startswith('"5":\n    NEO4J_TAG={{ tag }} {{ compose }} ')
     assert recipe.endswith(" neo4j")
+
+
+def test_the_bundled_neo4j_gets_no_variable_that_its_image_cannot_read():
+    """The image takes each `NEO4J_*` variable for a setting of the server. It
+    does not start with the `NEO4J_URI` of a `.env`."""
+    service = yaml.safe_load(COMPOSE_FILE.read_text(encoding="utf-8"))["services"]["neo4j"]
+    names = [
+        name
+        for name in service["environment"]
+        if name.startswith("NEO4J_")
+    ]
+
+    assert names == ["NEO4J_AUTH"]
+    assert "env_file" not in service

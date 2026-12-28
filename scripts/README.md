@@ -14,7 +14,7 @@ Three programs to run by hand. They run from a checkout, and graphstage need not
 just check-neo4j  # or: python scripts/check_neo4j.py
 ```
 
-Reads the database settings from the repository's `.env`, connects, runs `RETURN 1` and counts the nodes. It writes nothing. When the connection fails it prints a checklist and exits with status 1. Inside the dev container a `localhost` address is rewritten to `host.docker.internal`, as it is for `gse`.
+Reads the database settings from the repository's `.env`, connects to the database that they name, runs `RETURN 1` and counts the nodes. It writes nothing. When the connection fails it prints a checklist and exits with status 1. Inside the dev container a `localhost` address is rewritten to `host.docker.internal`, as it is for `gse`.
 
 ## `driver_wait.py`
 

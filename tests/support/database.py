@@ -35,14 +35,18 @@ def driver_to_wipe() -> Iterator:
     """A live driver, closed after use, or a skip that explains itself, which is
     a failure when GRAPHSTAGE_NEEDS_NEO4J is set. With no address given, the
     settings fall back to the local default port, where somebody's own
-    database may listen."""
+    database may listen. The tests use the default database of the server, so
+    they do not run where the settings name another one."""
     import pytest
 
     chosen = resolve_settings()
     give_up = pytest.fail if os.environ.get("GRAPHSTAGE_NEEDS_NEO4J") else pytest.skip
 
-    if not os.environ.get("LOCAL_NEO4J_URI"):
-        give_up("LOCAL_NEO4J_URI names no database that these tests may wipe")
+    if not os.environ.get("NEO4J_URI"):
+        give_up("NEO4J_URI names no database that these tests may wipe")
+
+    if chosen.database:
+        give_up("NEO4J_DATABASE is set, and these tests wipe the default database of the server")
 
     driver = settings.connect(chosen)
 

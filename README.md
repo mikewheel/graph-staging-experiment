@@ -130,10 +130,12 @@ just check-neo4j         # connects and says what it finds
 
 | Database | Values for `.env` |
 |---|---|
-| The one of `just neo4j` | `LOCAL_NEO4J_URI=neo4j://neo4j:7687`, `LOCAL_NEO4J_USER=neo4j`, `LOCAL_NEO4J_PASSWORD=graphstage` |
-| One on the computer itself | `LOCAL_NEO4J_URI=neo4j://127.0.0.1:7687`, with its user and password |
+| The one of `just neo4j` | `NEO4J_URI=neo4j://neo4j:7687`, `NEO4J_USERNAME=neo4j`, `NEO4J_PASSWORD=graphstage` |
+| One on the computer itself | `NEO4J_URI=neo4j://127.0.0.1:7687`, with its user and password |
 
-The tests delete everything in the database that `.env` names, so name one that holds nothing else. `just neo4j` serves its browser at http://localhost:7474, and `just neo4j-down` removes it with its data. Compiling and most of the tests need no database.
+The tests delete everything in the database that the settings name, so name one that holds nothing else. A variable of the shell wins over `.env`, so look at `NEO4J_URI` in your shell before you run `pytest` without the container.
+
+`just neo4j` serves its browser at http://localhost:7474, and `just neo4j-down` removes it with its data. Compiling and most of the tests need no database.
 
 ### 3. Run the tests
 
@@ -143,7 +145,7 @@ just test -m "not neo4j"         # without a database
 just test tests/test_plan.py     # one file, or any other argument of pytest
 ```
 
-The database tests are skipped when `.env` names no database or nothing answers there.
+The database tests are skipped when the settings name no server, when nothing answers there, or when `NEO4J_DATABASE` is set.
 
 ### 4. Try the commands
 

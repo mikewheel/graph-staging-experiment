@@ -37,7 +37,7 @@ from .errors import (
 )
 from .gitio import descends, resolve_commit
 from .ledger import NO_LEDGER, Ledger, read_ledger, wait_for_load
-from .model import Key, Snapshot
+from .model import Snapshot
 from .ops import (
     AddLabel,
     CreateEdge,
@@ -67,8 +67,6 @@ __all__ = [
     "load",
     "plan_from_graph",
 ]
-
-MANY_DELETES = 100  # nodes; a load may delete so many without permission, or half of the graph
 
 
 # --- a plan from the graph ----------------------------------------------------
@@ -119,8 +117,6 @@ def load(
     target,
     database: str | None = None,
     *,
-    allow_empty: bool = False,
-    max_deletes: int | None = None,
     allow_rewind: bool = False,
     foreign: str | None = None,
     transaction_rows: int = 5000,
@@ -147,15 +143,9 @@ def load(
 
     A plan from the graph removes what others changed on it.
 
-    Three guards raise LoadRefused before anything is written. A node that
-    the commit of a load which did not end lacks counts for none of them,
-    whoever made it.
-
-    | Guard | Refuses |
-    |---|---|
-    | `allow_empty` | A commit without nodes, when the graph has some |
-    | `max_deletes` | More deletes of nodes than this, or without a number more than 100 and half of the nodes |
-    | `allow_rewind` | A commit that does not come after the one that the graph is at |
+    A commit that does not come after the one that the graph is at raises
+    LoadRefused before anything is written, unless `allow_rewind` is true.
+    After a load that did not end, the commit that it leads to counts.
 
     `planned` is called with a plan before it is applied. For a plan from the
     graph it also gets the reason, and a line for each thing in the database
@@ -171,8 +161,6 @@ def load(
         compiler,
         goal,
         database,
-        allow_empty=allow_empty,
-        max_deletes=max_deletes,
         allow_rewind=allow_rewind,
         takeover_wait=takeover_wait,
         stopped=stopped,
@@ -203,13 +191,11 @@ def _compiled(compiler: Compiler, commit: str) -> Compiled:
 @dataclass(frozen=True)
 class _Step:
     """The plan of a load. For a plan from the graph, `why` has the reason,
-    `lost` a line for each thing that it removes or replaces, and `agreed` the
-    nodes to delete that the commit of a load which did not end lacks."""
+    and `lost` a line for each thing that it removes or replaces."""
 
     plan: Plan
     why: str = ""
     lost: tuple[str, ...] = ()
-    agreed: frozenset[Key] = frozenset()
 
 
 @dataclass
@@ -221,8 +207,6 @@ class _Load:
     compiler: Compiler
     goal: Compiled
     database: str | None
-    allow_empty: bool
-    max_deletes: int | None
     allow_rewind: bool
     takeover_wait: float
     stopped: Stopped
@@ -254,8 +238,6 @@ class _Load:
 
                 if step is None:
                     return Loaded(self.goal.commit, self.lost)
-
-                self.guard_against_deletes(step)
 
                 return self.apply(step)
             except (StalePlanError, LedgerError, IncompleteCommit) as exc:
@@ -318,8 +300,6 @@ class _Load:
         graph is at."""
         staged = read_graph(self.driver, self.database)
         plan = _from_graph(staged, self.goal)
-        loading = staged.ledger.loading
-        unended = self.start(loading.target) if loading else None
         lost = tuple(
             line
             for line, is_held in _held_and_wanted(staged, self.goal.graph)
@@ -330,10 +310,9 @@ class _Load:
             plan if between is None else replace(plan, warnings=between.warnings),
             why,
             lost,
-            agreed=frozenset(plan.deleted) - unended.graph.nodes.keys() if unended else frozenset(),
         )
 
-    # --- the guards, which raise LoadRefused ---
+    # --- the guard ---
 
     def guard_against_a_rewind(self, ledger: Ledger) -> None:
         repo = self.compiler.repo
@@ -361,31 +340,6 @@ class _Load:
             compared={"from": at, "to": to},
         )
 
-    def guard_against_deletes(self, step: _Step) -> None:
-        plan, goal = step.plan, self.goal
-        deletes = len(plan.deleted) - len(step.agreed)
-        there = len(goal.graph.nodes) - len(plan.created) + deletes
-        to = goal.commit[:7]
-        limit = self.max_deletes
-
-        if there and not goal.graph.nodes:
-            if not self.allow_empty:
-                raise LoadRefused(
-                    f"{to} has no nodes, and the graph has {there}; pass `--allow-empty` to delete them all",
-                    guard="allow_empty",
-                    compared={"nodes": there},
-                )
-        elif limit is None:
-            limit = max(MANY_DELETES, there // 2)
-
-        if limit is not None and deletes > limit:
-            raise LoadRefused(
-                f"the load of {to} deletes {deletes} of {there} nodes; pass `--max-deletes {deletes}` to "
-                "allow it",
-                guard="max_deletes",
-                compared={"deletes": deletes, "nodes": there},
-            )
-
     # --- the writes ---
 
     def apply(self, step: _Step) -> Loaded:
@@ -399,10 +353,7 @@ class _Load:
             if exc.code is not None or isinstance(exc, ForeignRelationships):
                 raise
 
-            repair = self.from_graph("it lacks what the plan changes", step.plan)
-            self.guard_against_deletes(repair)
-
-            return self.send(repair)
+            return self.send(self.from_graph("it lacks what the plan changes", step.plan))
 
     def send(self, step: _Step) -> Loaded:
         from neo4j.exceptions import IncompleteCommit

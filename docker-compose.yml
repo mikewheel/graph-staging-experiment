@@ -1,8 +1,10 @@
 services:
   # An empty Neo4j for the database tests and `gse apply`.
   # Start it with `just neo4j` (docker compose --profile db up -d neo4j).
-  # Point .env at it with LOCAL_NEO4J_URI=neo4j://neo4j:7687 (the address
-  # inside the dev container) and LOCAL_NEO4J_PASSWORD=graphstage.
+  # Point .env at it with NEO4J_URI=neo4j://neo4j:7687 (the address
+  # inside the dev container) and NEO4J_PASSWORD=graphstage.
+  # The container gets NEO4J_AUTH alone. Its image takes each NEO4J_* variable for
+  # a setting of the server, and does not start with those of .env.
   # `just neo4j 5.1.0` starts that release of Neo4j. Run `just neo4j-down` before
   # a change of release, because an older one cannot open the data of a newer.
   neo4j:

@@ -5,18 +5,24 @@ Random histories check it for each pair of their commits, in both directions.
 A share of the plans is made once more by compilers that use one cache after
 another, and has the same text.
 `GRAPHSTAGE_INVARIANT_ROUNDS` sets the number of histories, and
-`GRAPHSTAGE_INVARIANT_SEED` the seed of the first one.
+`GRAPHSTAGE_INVARIANT_SEED` the seed of the first one. Several processes check
+them at once.
 """
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable, Iterable
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from itertools import permutations
 from pathlib import Path
+from typing import TypeVar
 
 import pytest
 
@@ -35,19 +41,22 @@ pytestmark = pytest.mark.compiler
 ROUNDS = int(os.environ.get("GRAPHSTAGE_INVARIANT_ROUNDS", "30"))
 FIRST = int(os.environ.get("GRAPHSTAGE_INVARIANT_SEED", "1"))
 COMMITS = 7
+PROCESSES = min(8, os.cpu_count() or 1)
+
+T = TypeVar("T")
 
 
-def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(
-    tmp_path,
-    monkeypatch,
-):
+def of_each(seeds: Iterable[int], checked: Callable[[int], T]) -> list[T]:
+    """What `checked` returns for each seed. An assertion that fails in one of
+    the processes is raised here."""
+    with ProcessPoolExecutor(PROCESSES, multiprocessing.get_context("spawn")) as pool:
+        return list(pool.map(checked, seeds))
+
+
+def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(tmp_path):
     """Every seed is a history of its own. What the histories were made of is
     counted, because a history of commits that do not compile shows nothing."""
-    monkeypatch.setattr(CacheFile, "_give_up", lambda self, exc: pytest.fail(f"the cache gave up: {exc!r}"))
-    seen = Counter()
-
-    for seed in range(FIRST, FIRST + ROUNDS):
-        check(tmp_path / f"history-{seed}", history_of(seed, COMMITS), seen, f"seed {seed}")
+    seen = sum(of_each(range(FIRST, FIRST + ROUNDS), partial(check_the_history, tmp_path)), Counter())
 
     if ROUNDS < 30:
         return  # a few histories leave some of this out
@@ -68,6 +77,20 @@ def test_a_plan_turns_the_graph_of_one_commit_into_that_of_another(
         "DANGLING_REF",
         "PARSE_ERROR",
     } <= seen.keys()
+
+
+def check_the_history(folder: Path, seed: int) -> Counter:
+    seen = Counter()
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(CacheFile, "_give_up", refuse_to_give_up)
+        check(folder / f"history-{seed}", history_of(seed, COMMITS), seen, f"seed {seed}")
+
+    return seen
+
+
+def refuse_to_give_up(self: CacheFile, exc: Exception) -> None:
+    raise AssertionError(f"the cache gave up: {exc!r}")
 
 
 def check(
@@ -131,37 +154,39 @@ def check(
 def test_show_prints_a_change_for_each_node_that_the_plan_changes(tmp_path):
     """And for both ends of each relationship that it changes. A key can be the
     path of another record too, and `compare` then describes both."""
-    for seed in range(FIRST, FIRST + min(ROUNDS, 6)):
-        repo, commits = commit_all(tmp_path / f"history-{seed}", history_of(seed, COMMITS))
-        sides = [
-            (Compiler(repo).compile(commit), TreeView(repo, commit))
-            for commit in commits
-        ]
+    of_each(range(FIRST, FIRST + min(ROUNDS, 6)), partial(check_what_show_prints, tmp_path))
 
-        for old, new in permutations(sides, 2):
-            plan = plan_between(old[0], new[0])
-            keys = {
-                source.facts.key
-                for compiled, _ in (old, new)
-                for source in compiled.sources.values()
-                if source.facts.key is not None
-            }
-            changed = {
-                key
-                for key in keys
-                for text in compare(old, new, key)
-                if re.match(rf"{re.escape(key)}, .*^  (labels|properties|relationships):$", text, flags=re.M | re.S)
-            }
 
-            ends = {
-                end
-                for op in plan.ops
-                if isinstance(op, (CreateEdge, SetEdgeProps, DeleteEdge))
-                for end in (op.src, op.dst)
-            }
+def check_what_show_prints(folder: Path, seed: int) -> None:
+    repo, commits = commit_all(folder / f"history-{seed}", history_of(seed, COMMITS))
+    sides = [
+        (Compiler(repo).compile(commit), TreeView(repo, commit))
+        for commit in commits
+    ]
 
-            if not plan.errors:
-                assert changed == {*plan.created, *plan.changed, *plan.deleted, *ends}, f"seed {seed}"
+    for old, new in permutations(sides, 2):
+        plan = plan_between(old[0], new[0])
+        keys = {
+            source.facts.key
+            for compiled, _ in (old, new)
+            for source in compiled.sources.values()
+            if source.facts.key is not None
+        }
+        changed = {
+            key
+            for key in keys
+            for text in compare(old, new, key)
+            if re.match(rf"{re.escape(key)}, .*^  (labels|properties|relationships):$", text, flags=re.M | re.S)
+        }
+        ends = {
+            end
+            for op in plan.ops
+            if isinstance(op, (CreateEdge, SetEdgeProps, DeleteEdge))
+            for end in (op.src, op.dst)
+        }
+
+        if not plan.errors:
+            assert changed == {*plan.created, *plan.changed, *plan.deleted, *ends}, f"seed {seed}"
 
 
 PRINTS_THE_PLANS = """
@@ -180,16 +205,19 @@ for before, after in zip([None, *sys.argv[2:]], sys.argv[2:]):
 
 def test_plans_and_records_have_one_order_in_every_process(tmp_path):
     """Python gives the elements of a set another order in each process."""
-    for seed in (5, 6, 7):  # histories with nodes of two labels
-        repo, commits = commit_all(tmp_path / f"history-{seed}", history_of(seed, COMMITS))
-        texts = {
-            subprocess.run(
-                [sys.executable, "-c", PRINTS_THE_PLANS, repo.path, *commits],
-                env={**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": os.pathsep.join(sys.path)},
-                capture_output=True,
-                check=True,
-            ).stdout
-            for hash_seed in ("0", "1", "2")
-        }
+    of_each((5, 6, 7), partial(check_the_order, tmp_path))  # histories with nodes of two labels
 
-        assert len(texts) == 1
+
+def check_the_order(folder: Path, seed: int) -> None:
+    repo, commits = commit_all(folder / f"history-{seed}", history_of(seed, COMMITS))
+    texts = {
+        subprocess.run(
+            [sys.executable, "-c", PRINTS_THE_PLANS, repo.path, *commits],
+            env={**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": os.pathsep.join(sys.path)},
+            capture_output=True,
+            check=True,
+        ).stdout
+        for hash_seed in ("0", "1", "2")
+    }
+
+    assert len(texts) == 1, f"seed {seed}"

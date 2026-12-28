@@ -98,7 +98,7 @@ def repository(tmp_path: Path, *commits: Files) -> tuple[Compiler, list[str]]:
 
 
 def refuges(*numbers: int) -> Files:
-    """Commits of nothing but refuges, for the counts of the guards."""
+    """The files of a commit of nothing but refuges."""
     return {"manifests/reserves.py": RESERVES} | {
         f"refuges/{number:03}.yaml": f"id: refuge-{number:03}\n"
         for number in numbers
@@ -217,6 +217,27 @@ def test_a_change_of_the_rules_between_two_commits_is_a_step(db, tmp_path):
     assert_at(db, compiler, two)
 
 
+@pytest.mark.parametrize("left", [(), (149,)], ids=["no node", "one node"])
+def test_a_load_deletes_all_nodes_that_the_commit_lacks(
+    db,
+    tmp_path,
+    left,
+):
+    """The ledger and the nodes of other programs stay."""
+    compiler, (one, two) = repository(tmp_path, refuges(*range(150)), refuges(*left))
+    load(db, compiler, one)
+    run(db, "CREATE (:Person {name: 'Ana Brook'})-[:KNOWS]->(:Person {name: 'Ben Brook'})")
+
+    loaded = load(db, compiler, two)
+
+    assert (start_of(loaded.plan), len(loaded.plan.deleted)) == (one, 150 - len(left))
+    assert read_ledger(db).loads == 2
+    assert_at(db, compiler, two)
+    assert run(db, "MATCH (a:Person)-[:KNOWS]->(b:Person) RETURN a.name AS a, b.name AS b") == [
+        {"a": "Ana Brook", "b": "Ben Brook"},
+    ]
+
+
 @pytest.mark.parametrize("change", [{"rules": "those of another Python"}, {"compile_version": 0}])
 def test_a_graph_of_other_rules_is_planned_from_as_it_is(
     db,
@@ -302,7 +323,7 @@ def test_a_target_with_errors_is_refused_and_nothing_is_written(
     assert (contents(db), ledger_props(db)) == before
 
 
-# --- the guards ---------------------------------------------------------------
+# --- a step back --------------------------------------------------------------
 
 
 def refusal(db, compiler: Compiler, commit: str, **options) -> LoadRefused:
@@ -315,86 +336,6 @@ def refusal(db, compiler: Compiler, commit: str, **options) -> LoadRefused:
     assert (contents(db), ledger_props(db)) == before
 
     return refused.value
-
-
-def test_a_commit_without_nodes_needs_permission_over_a_graph(db, tmp_path):
-    compiler, (one, empty) = repository(tmp_path, refuges(*range(150)), refuges())
-    load(db, compiler, one)
-    refused = refusal(db, compiler, empty)
-
-    assert str(refused) == (
-        f"{empty[:7]} has no nodes, and the graph has 150; pass `--allow-empty` to delete them all"
-    )
-    assert (refused.guard, refused.compared) == ("allow_empty", {"nodes": 150})
-    assert refusal(db, compiler, empty, allow_empty=True, max_deletes=149).guard == "max_deletes"
-
-    load(db, compiler, empty, allow_empty=True)
-
-    assert_at(db, compiler, empty)
-
-
-@pytest.mark.parametrize(
-    "there, deletes, is_refused",
-    [
-        (150, 100, False),
-        (150, 101, True),
-        (300, 150, False),
-        (300, 151, True),
-    ],
-)
-def test_a_load_that_deletes_more_than_100_nodes_and_half_of_the_graph_needs_permission(
-    db,
-    tmp_path,
-    there,
-    deletes,
-    is_refused,
-):
-    compiler, (one, two) = repository(tmp_path, refuges(*range(there)), refuges(*range(deletes, there)))
-    load(db, compiler, one)
-
-    if is_refused:
-        refused = refusal(db, compiler, two)
-
-        assert str(refused) == (
-            f"the load of {two[:7]} deletes {deletes} of {there} nodes; pass `--max-deletes {deletes}` to "
-            "allow it"
-        )
-        assert (refused.guard, refused.compared) == ("max_deletes", {"deletes": deletes, "nodes": there})
-
-    load(db, compiler, two, max_deletes=deletes if is_refused else None)
-
-    assert_at(db, compiler, two)
-
-
-def test_a_given_number_of_deletes_is_the_limit_for_a_small_graph_too(
-    db,
-    tmp_path,
-):
-    compiler, (one, two) = repository(tmp_path, refuges(1, 2, 3), refuges(1))
-    load(db, compiler, one)
-
-    assert refusal(db, compiler, two, max_deletes=1).compared == {"deletes": 2, "nodes": 3}
-
-    load(db, compiler, two, max_deletes=2)
-
-
-def test_the_nodes_that_the_graph_loses_are_counted_in_the_graph(
-    db,
-    tmp_path,
-):
-    """The graph holds a node that other rules gave, and the target drops two.
-    Somebody deleted one of these before."""
-    compiler, (one, two) = repository(tmp_path, refuges(1, 2, 3, 4), refuges(1, 2))
-    load(db, compiler, one)
-    run(db, "MATCH (m:_StagingMeta) SET m.rules = 'other rules'")
-    run(db, "CREATE (:_Staged:Refuge {_key: 'refuge-of-other-rules'})")
-    run(db, "MATCH (n:_Staged {_key: 'refuge-003'}) DELETE n")
-
-    assert refusal(db, compiler, two, max_deletes=1).compared == {"deletes": 2, "nodes": 4}
-
-    load(db, compiler, two, max_deletes=2)
-
-    assert_at(db, compiler, two)
 
 
 def test_a_commit_that_does_not_come_after_the_graph_needs_permission(
@@ -588,33 +529,6 @@ def test_a_load_past_one_that_did_not_end_has_the_checks_of_the_step(
         warning.code
         for warning in loaded.plan.warnings
     } == {"REIDENTIFICATION"}
-
-
-def test_the_deletes_of_a_load_that_did_not_end_are_agreed_to_and_others_are_not(
-    db,
-    tmp_path,
-):
-    compiler, (one, two, three) = repository(tmp_path, refuges(*range(6)), refuges(4, 5, 6), refuges(5, 6))
-    load(db, compiler, one)
-    kill(db, compiler, two)
-
-    assert refusal(db, compiler, three, takeover_wait=0, max_deletes=0).compared == {"deletes": 1, "nodes": 3}
-
-    load(db, compiler, three, takeover_wait=0, max_deletes=1)
-
-    assert_at(db, compiler, three)
-
-
-def test_the_rest_of_a_load_that_did_not_end_needs_no_permission(db, tmp_path):
-    """Otherwise the graph would stay between two commits after the first
-    call, which was given permission."""
-    compiler, (one, two) = repository(tmp_path, refuges(*range(6)), refuges())
-    load(db, compiler, one)
-    kill(db, compiler, two, allow_empty=True)
-
-    load(db, compiler, two, takeover_wait=0, max_deletes=0)
-
-    assert_at(db, compiler, two)
 
 
 def test_a_load_that_was_stopped_is_finished_without_a_wait(db, tmp_path):
@@ -870,30 +784,11 @@ def test_a_plan_from_the_graph_comes_with_what_it_takes_from_the_database(
     assert stray == plan.strays[0][1]
 
 
-def test_the_plan_that_takes_the_place_of_a_step_has_its_deletes_counted(
-    db,
-    tmp_path,
-):
-    """The step itself deletes nothing. The graph turns out to be another one,
-    as after somebody restored a wrong backup."""
-    compiler, (one, two, three) = repository(tmp_path, ONE, TWO, THREE)
-    load(db, compiler, two)
-    run(db, "MATCH (n:_Staged {_key: 'refuge-otterbank'}) DETACH DELETE n")
-    run(db, "UNWIND [1, 2, 3] AS number CREATE (:_Staged:Refuge {_key: 'refuge-planted-' + number})")
-
-    assert refusal(db, compiler, three, max_deletes=2).compared == {"deletes": 3, "nodes": 6}
-
-    load(db, compiler, three, max_deletes=3)
-
-    assert_at(db, compiler, three)
-
-
 def test_a_load_that_misses_what_it_changes_after_its_first_transaction(
     db,
     tmp_path,
 ):
-    """It is finished whatever it deletes, because the graph lies between two
-    commits."""
+    """The plan from the graph also deletes a node that somebody planted."""
     compiler, (one, two) = repository(tmp_path, ONE, THREE | {
         "refuges/quillbrook.yaml": ONE["refuges/quillbrook.yaml"].replace("owner", "partner"),
     })
@@ -901,7 +796,7 @@ def test_a_load_that_misses_what_it_changes_after_its_first_transaction(
     run(db, "MATCH (:_Staged)-[r:MANAGED_BY]->() DELETE r")
     run(db, "CREATE (:_Staged:Refuge {_key: 'refuge-planted'})")
 
-    loaded = load(db, compiler, two, transaction_rows=1, max_deletes=0)
+    loaded = load(db, compiler, two, transaction_rows=1)
 
     assert start_of(loaded.plan) == "graph"
     assert_at(db, compiler, two)

@@ -77,7 +77,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 |---|---|
 | `load.py` | `load`, `check_graph` and `plan_from_graph`: which plan a database needs |
 | `db.py` | `apply_plan`: the transactions of one plan |
-| `settings.py` | The address of the database, and the connection |
+| `settings.py` | The server and the database, and the connection |
 | `ledger.py` | The node that records the commit of the graph, and the mark of a load that has not ended |
 | `constraints.py` | The two uniqueness constraints |
 | `statements.py` | From ops to Cypher, in batches |
