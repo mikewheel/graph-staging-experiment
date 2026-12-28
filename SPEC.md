@@ -647,8 +647,8 @@ A record with the same key is the same node, wherever its files lie. One with an
 
 1. Its files are the same and at the same paths, apart from a `Part` that came or went.
 2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common. A `Part` can have come or gone here too, when no second record has the same main file.
-3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them. No second record is like it, no record has the old key now, and none had the new one before, unless that key is one `within_parent`.
-4. It has the same path. When the key of one of the two belongs to a record elsewhere in the other commit, that one is the same record instead, unless the two at this path have more properties and references in common. With `within_parent`, as many are enough while the parent keeps its key.
+3. A record elsewhere has the same labels, properties and references, at least one property or reference among them. The key does not count, and neither does a property that holds the name of the file, such as the number of a record in a list. No second record is like it, no record has the old key now, and none had the new one before, unless that key is a path or one `within_parent`.
+4. It has the same path, or it is at the same place in a folder that has another name now, as another record that moved with the folder shows. When the key of one of the two belongs to a record elsewhere in the other commit, that one is the same record instead, unless the two at this path have more properties and references in common. With `within_parent`, as many are enough while the parent keeps its key.
 
 The plan then gives the record another node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
 
