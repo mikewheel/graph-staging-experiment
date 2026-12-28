@@ -435,7 +435,7 @@ Phase 2 — set props / flip labels:
 Phase 5 — delete nodes:
   - (things/one.yaml :Thing)
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 The warning names the file that became no node. Nothing names the label that `things/special/two.yaml` lost, and `gse check` finds the database equal to its commit.
@@ -538,7 +538,7 @@ class Things(Base):
 Phase 1 — create nodes:
   + (stuff/two.yaml :Thing) props: name
 Warnings:
-  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)
+  ! UNCLAIMED_FILE things: one.yaml is not loaded, because no manifest takes it (correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths)
 ```
 
 ## 11. Code kept from another compile

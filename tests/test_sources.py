@@ -356,7 +356,8 @@ def test_a_marker_that_ignore_paths_covers_makes_no_record(tmp_path):
             "refuges/quillbrook/otter.yaml",
             TRACK,
             "refuges/quillbrook",
-            "not in the layout of Refuges",
+            "not in the layout of Refuges; name it there in a `Part`, or move a record of its own into a folder inside "
+            "this one, such as tracks/",
         ),
         (
             "tracks/heron.yaml",
@@ -389,13 +390,28 @@ def test_a_data_file_that_no_manifest_takes_is_a_warning_with_a_hint(
     assert not found.errors
 
 
+REGIONS_WITHOUT_AN_IDENTITY = """
+class Regions(NodeManifest):
+    label = "Region"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("regions/")
+"""
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [TRACKS_BY_PATH, REGIONS_WITHOUT_AN_IDENTITY],
+    ids=["another path", "no identity"],
+)
 def test_the_hint_names_the_ways_out_when_no_manifest_looks_into_a_file(
     tmp_path,
+    rules,
 ):
-    found = commit(tmp_path, {"settings.yaml": "theme: dark\n"}, TRACKS_BY_PATH)
+    [warning] = commit(tmp_path, {"regions/harbor.yaml": "id: region-harbor\n"}, rules).warnings
 
-    assert "(correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths)" in (
-        found.warnings[0].detail
+    assert warning.detail.endswith(
+        "(correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths)"
     )
 
 
@@ -442,7 +458,8 @@ def test_the_data_files_of_one_folder_are_one_warning(tmp_path):
     assert warning.detail == (
         "4 data files are not loaded, because no manifest takes them\n"
         "contacts.yaml: close to contact.yaml, which the layout of Refuges names\n"
-        "leases.yaml and 2 more: not in the layout of Refuges"
+        "leases.yaml and 2 more: not in the layout of Refuges; name it there in a `Part`, or move a record of its own "
+        "into a folder inside this one, such as tracks/"
     )
 
 

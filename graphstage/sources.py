@@ -358,7 +358,12 @@ class _Walk:
         for name in data:
             if name not in pieces:
                 close = near_file(name, sorted(pieces))
-                hint = f"close to {close}, which {layout} names" if close else f"not in {layout}"
+                hint = (
+                    f"close to {close}, which {layout} names"
+                    if close
+                    else f"not in {layout}; name it there in a `Part`, or move a record of its own into a folder "
+                    "inside this one, such as tracks/"
+                )
                 self._leave(source.path, name, hint)
 
         key = source.facts.key
@@ -458,7 +463,7 @@ class _Walk:
         if read:
             return f"`matches` read {read}"
 
-        return "correct its path, or the `layout` or `matches` of a manifest, or name it in ignore_paths"
+        return "correct its path, or the `identity`, `layout` or `matches` of a manifest, or name it in ignore_paths"
 
     def _marker_beside(self, folder: str) -> str | None:
         """The marker of the first folder that lies in this one and has one,
