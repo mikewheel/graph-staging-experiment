@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -24,17 +23,19 @@ from functools import cached_property
 from types import MappingProxyType
 
 from .context import Candidate, Parent, Reading, SourceContext, UnreadableFile
-from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, plain
+from .document import EVERY_NAME, EVERYTHING, MissingField, SourceDocument, below, is_nested, plain
 from .gitio import TreeView, is_data_name
-from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity
+from .manifest import FieldIdentity, ParentEdge, Part, PathIdentity, field_problem
 from .model import NodeRecord, frozen_props
-from .node import FieldRules, Findings, Node, Problem, how_to_take, take_the_fields
+from .node import FieldRules, Findings, Nested, Node, Problem, how_to_take, quoted, take_the_fields
 from .references import (
     ABSENT,
+    SCALARS,
     PathReference,
     Statement,
     fields_of_an_entry,
     has_in_an_entry,
+    how_to_write,
     key_problem,
     key_text,
     kind_of,
@@ -43,7 +44,7 @@ from .references import (
 )
 from .rules import RAISED_BY_RULES, Loaded, Rules, raised_at
 from .text import failure, near, shown
-from .values import Value, type_name
+from .values import Value, type_name, value_problem
 
 
 @dataclass(frozen=True)
@@ -313,16 +314,21 @@ class _Evaluation:
         self.used: set[str] = set()
         self.tested: dict[str, str] = {}
         self.read_last: dict[Problem, str] = {}  # what a rule had read when it raised
+        self.at_a_gap: set[Problem] = set()  # of a rule that raised at a field that the record lacks
 
     def facts(self) -> Facts:
         takers = self._ask_the_manifests()
+        document = self._read_the_files(takers) if takers else None
         key = None
 
-        if takers:
-            document = self._read_the_files(takers)
+        if document is not None:
+            lacks_a_part = self._lacks_a_part(takers)
 
-            if document is not None and not self.findings.stopped:
-                key = self._run_the_rules(takers, document)
+            if not self.findings.stopped:
+                key = self._find_the_key(takers, document)
+
+            if key is not None and not lacks_a_part:
+                self._run_the_rules(takers, document)
 
         self.reading.reads.log.clear()  # The log and the mappings of the document hold one another.
 
@@ -332,25 +338,19 @@ class _Evaluation:
         self,
         takers: list[_Asked],
         document: SourceDocument,
-    ) -> str | None:
-        """Find the key, and run the rules that make the node when there is
-        one. They do not run when the folder lacks a part, because each field
-        that they miss would be a problem of its own."""
-        lacks_a_part = self._lacks_a_part(takers)
-        key = self._find_the_key(takers, document)
+    ) -> None:
+        """Run the rules that make the node. They do not run when the folder
+        lacks a part, because each field that they miss would be a problem of
+        its own."""
+        field_rules = _field_rules(takers)
+        self._note_the_declared_names(takers, document)
+        self._project(takers, document, field_rules)
+        self._apply_the_edge_rules(takers, document)
+        self._apply_the_parent_rules(takers)
+        self._require_a_parent(takers)
 
-        if key is not None and not lacks_a_part:
-            field_rules = _field_rules(takers)
-            self._note_the_declared_names(takers, document)
-            self._project(takers, document, field_rules)
-            self._apply_the_edge_rules(takers, document)
-            self._apply_the_parent_rules(takers)
-            self._require_a_parent(takers)
-
-            if not self.findings.stopped:
-                self._find_the_unread_fields(takers, document, field_rules)
-
-        return key
+        if not self.findings.stopped:
+            self._find_the_unread_fields(takers, document, field_rules)
 
     def _collected(
         self,
@@ -392,14 +392,16 @@ class _Evaluation:
     def _mistakes(self) -> tuple[Problem, ...]:
         """The problems without those that follow from another one.
 
-        Two manifests can meet one mistake, each with a rule of its own. A
-        rule can set a property from a value that is a problem already, or
-        raise because of one."""
+        Two manifests can meet one mistake, each with a rule of its own. The
+        default projection can meet one with each prefix of a mapping, and
+        names another property each time. A rule can set a property from a
+        value that is a problem already, or raise because of one."""
         once: dict[tuple, Problem] = {}
         bad_values = set()
 
         for found in self.findings.problems:
-            once.setdefault((found.code, found.file, found.place, found.message), found)
+            told_apart_by = found.message if found.rule else found.group
+            once.setdefault((found.code, found.file, found.place, told_apart_by), found)
 
             if found.code == "BAD_VALUE" and found.rule is None:
                 bad_values.add(found.place)
@@ -464,12 +466,22 @@ class _Evaluation:
             has = "" if close is None else f"; the record has {close}"
             where, code, group = asked.document.locate(place), "MISSING_FIELD", str(exc.name)
             message, last = f"{exc.name} is missing, and a rule needs it{has}", exc.place
+            is_at_a_gap = True
+
+            if asked.loaded.follows and isinstance(exc.name, str):  # It is asked about records of every kind.
+                read = f"{'' if exc.place else 'ctx.data()'}.get({quoted(exc.name)})"
+                message += f"; {read} reads a field that some records lack"
         else:
             said, last = self._last_read(asked, start)
             message = failure(exc) + said
+            is_at_a_gap = last != "" and not asked.document.has(last)
 
         self.findings.problem(code, where, message, rule, group)
-        self.read_last[self.findings.problems[-1]] = last
+        problem = self.findings.problems[-1]
+        self.read_last[problem] = last
+
+        if is_at_a_gap:
+            self.at_a_gap.add(problem)
 
     def _last_read(self, asked: _Asked, start: int) -> tuple[str, str]:
         """The end of the message about a rule that raised, and the place that
@@ -602,13 +614,21 @@ class _Evaluation:
 
     def _lacks_a_part(self, takers: list[_Asked]) -> bool:
         """Whether the folder lacks a part that it has to have. Each is a
-        problem."""
+        problem. The problem of a rule that raised at a field that the record
+        lacks is dropped then, since the part can hold the field."""
         missing = {
             part.name: taker.loaded
             for taker in takers
             for part in taker.parts
             if part.name not in self.candidate.entries and not part.optional and not taker.loaded.follows
         }
+
+        if missing:
+            self.findings.problems = [
+                found
+                for found in self.findings.problems
+                if found not in self.at_a_gap
+            ]
 
         for file, loaded in missing.items():
             close = near(file, self.candidate.entries)
@@ -741,13 +761,19 @@ class _Evaluation:
         """The key of the record around and the own one after it, or None after
         noting what is wrong."""
         if self.parent is None:
-            self.findings.problem(
-                "NEEDS_PARENT",
-                ("", ""),
-                f"has no key, because {loaded.name} puts that of the record around it before the field "
-                f"{identity.field}, and no folder around this one is a record",
-                _name(loaded, "identity"),
+            is_known = any(
+                found.code == "NEEDS_PARENT"
+                for found in self.findings.problems
             )
+
+            if not is_known:  # Another manifest can have such an identity too.
+                self.findings.problem(
+                    "NEEDS_PARENT",
+                    ("", ""),
+                    f"has no key, because {loaded.name} puts that of the record around it before the field "
+                    f"{identity.field}, and no folder around this one is a record",
+                    _name(loaded, "identity"),
+                )
 
             return None
 
@@ -1088,48 +1114,83 @@ class _Evaluation:
         field_rules: FieldRules,
     ) -> None:
         """Note each field that no rule read, with what can read it."""
-        loaded = next(filter(_is_a_kind_with_a_project, takers), takers[0]).loaded
-        nested = self.findings.nested
-        in_entries = tuple(
-            f"{field}{end}"
-            for field in field_rules.entries
-            for end in ".["
-        )
         faulty = {
             found.place
             for found in self.findings.problems
             if found.file
         }
+        unread = list(self.reading.reads.unread(document.fields, field_rules.ignored, faulty))
 
-        for place, missed in self.reading.reads.unread(document.fields, field_rules.ignored, faulty):
-            pattern = re.sub(r"\[\d+\]", "[]", place)
-            leaves_out = f'ignore_fields = ("{pattern}",) leaves it out'
+        if not unread:
+            return
+
+        loaded = next(filter(_is_a_kind_with_a_project, takers), takers[0]).loaded
+        nested = self.findings.nested
+        readers = _readers_of_entries(takers)
+
+        for mapping, name, missed in unread:
+            place, pattern = below(mapping._place, name), below(mapping._shape, name)
+            value = dict.__getitem__(mapping, name)
+            names = document.names_to(place)
+            reader = readers.get(mapping._shape)
+            is_in_an_entry = reader is not None and field_problem(name) is None
+            is_beside_a_rule = (
+                reader is None
+                and not loaded.projects
+                and ".".join(names) == place
+                and names[0] in field_rules.around
+            )
+            leaves_out = f"ignore_fields = ({quoted(pattern)},) leaves it out"
+            group = pattern
 
             if missed is not None:
-                advice = f"a rule looked for {missed} and did not find it"
+                advice = f"; a rule looked for {missed} and did not find it"
+            elif not value and type(value) not in SCALARS:
+                group = ""  # A record with a value there gets other advice.
+                advice = f", and it {value_problem(value)}"
             elif place in nested:
-                advice = how_to_take(nested[place])
-            elif pattern.startswith(in_entries):
-                advice = f"props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
-            elif not loaded.projects and pattern.partition(".")[0] in field_rules.around:
-                outer = pattern.partition(".")[0]
-                advice = f'flatten = ("{outer}",) makes a property of each value in {outer}, and {leaves_out}'
-            elif place in document.files:
-                advice = f"node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
+                advice = f"; {how_to_take(nested[place])}"
+            elif is_in_an_entry and is_nested(value):
+                advice = f"; {how_to_write(name, value)}; {leaves_out}"
+            elif is_in_an_entry:
+                advice = f"; props_from of the EdgeRule can give it to the relationship, and {leaves_out}"
+            elif is_beside_a_rule and isinstance(value, list) and is_nested(value):
+                advice = f"; {how_to_take(Nested(names, '_'.join(names), value))}"
+            elif is_beside_a_rule:
+                group = names[0]  # One `flatten` takes every value in the mapping.
+                advice = f"; flatten = ({quoted(group)},) makes a property of each value in {group}, and {leaves_out}"
+            elif place in document.files and not is_nested(value):
+                advice = f"; node.set or super().project(ctx, node) makes it a property, and {leaves_out}"
             else:
-                advice = f"`project` can read it, and {leaves_out}"
+                advice = f"; `project` can read it, and {leaves_out}"
 
             self.findings.problem(
                 "UNREAD_FIELD",
                 document.locate(place),
-                f"no rule reads this field; {advice}",
-                _name(loaded),
-                group=pattern,
+                f"no rule reads this field{advice}",
+                reader or _name(loaded),
+                group=group,
             )
 
 
 def _is_a_kind_with_a_project(taker: _Asked) -> bool:
     return taker.loaded.projects and taker.loaded.identity is not None
+
+
+def _readers_of_entries(takers: list[_Asked]) -> dict[str, str]:
+    """The name of the rule that reads the entries of a list, by the shape of
+    an entry: `managers[]`, and `managers` for one mapping in place of the
+    list."""
+    readers = {}
+
+    for taker in takers:
+        for number, rule in enumerate(taker.loaded.edges):
+            if rule.key_from is not None:
+                name = _edge_name(taker.loaded, number)
+                readers.setdefault(rule.field, name)
+                readers.setdefault(f"{rule.field}[]", name)
+
+    return readers
 
 
 def _parts_of(takers: list[_Asked]) -> tuple[Part, ...]:

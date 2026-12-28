@@ -67,7 +67,8 @@ def test_a_value_of_each_type_can_be_stored_alone_and_in_a_list(name, value):
     ("value", "said"),
     [
         (None, "has no value; leave the field out"),
-        ({"street": "4 Pennywhistle Lane"}, "is a mapping"),
+        ({"street": "4 Pennywhistle Lane"}, "is a mapping, and a property holds one value or a list of values"),
+        ({}, "is an empty mapping; leave the field out"),
         (b"otter", "a value of the type bytes that no property holds"),
         (timedelta(days=1), "a value of the type timedelta that no property holds"),
         ("half \ud83e", "half of a surrogate pair"),
