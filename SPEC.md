@@ -824,7 +824,7 @@ A load that stops between two of its transactions leaves the graph between two c
 | The graph is at another commit, or another load has not ended | `StalePlanError` | Nothing was written |
 | Another call has taken over this load | `StalePlanError` | The other call finishes it |
 | The graph was loaded under other rules | `RulesDiffer` | Nothing was written |
-| The ledger is missing, damaged or of an earlier release | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
+| The ledger is missing, damaged or of a release before 0.3.0 | `LedgerError` | `gse load` for an empty database, else `gse clear` and `gse load` |
 
 For a load in several transactions, the message says how many were stored.
 
@@ -900,7 +900,7 @@ Such a plan knows the nodes of the graph and not the records behind them. It rep
 
 `gse clear` removes the ledger and the staged nodes with all their relationships, and says how many relationships of other programs went with them. Other nodes and the two constraints stay. A run that is cut short is finished by another run.
 
-A graph that an earlier release loaded is cleared and loaded again.
+A graph that a release before 0.3.0 loaded is cleared and loaded again.
 
 ## 9. The command line
 

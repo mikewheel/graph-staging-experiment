@@ -224,11 +224,16 @@ To bring a repository from 0.3.0:
 | 0.3.0 | 0.4.0 |
 |---|---|
 | `LOCAL_NEO4J_URI`, `LOCAL_NEO4J_USER`, `LOCAL_NEO4J_PASSWORD` | `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD` |
-| `on_delete` in a manifest | Take the line out, since nothing reads it. What a deleted record leaves behind follows from [the rule that refers to it](../SPEC.md#deletes) |
-| A manifest of data files without an `identity`, whose keys were the paths | Add `identity = PathIdentity()` |
-| `gse load --max-deletes` and `--allow-empty`, and these arguments of `load` | Take them out |
+| A copy of `AGENTS.md` in the data repository | Replace it with the one of 0.4.0 |
+| `on_delete` in a manifest | Take the line out, since nothing reads it. A delete that 0.3.0 refused with `BLOCKED_DELETE`, also without the line, goes through. [The rule that refers to the record](../SPEC.md#deletes) says what becomes of the reference |
+| `gse load --max-deletes` and `--allow-empty`, and these arguments of `load` | Take them out. A load that empties the graph or deletes most of it is no longer refused, so look at the deletes in the plan. A program can set a limit of its own in [`planned`](../SPEC.md#10-the-python-interface) |
+| A manifest of data files without an `identity`, whose keys were the paths | Add `identity = PathIdentity()`. One that also adds its label to other kinds becomes two manifests: the old one, and one with that line whose `matches` takes the other files alone |
+| A manifest that adds a label and sets no `layout`, or takes that of a kind which sets none | It is asked about records in folders too. `layout = File()` keeps it at data files |
+| Such a manifest with a `project` that changes a property of the kind or leaves a field out | The method adds to what the kind gives, and another value for one property is a `PROPERTY_CONFLICT`. Change the value in the `project` of the kind, and name the field in its `ignore_fields` |
+| `flatten` for a mapping with another one in it, which `project` reads | `flatten` gives the inner values too. Take the lines out of `project`, or name the inner mapping in `ignore_fields`, such as `"address.gate"` |
+| `node.refer(..., at="guide")` where the field `guide` holds a path | The call takes the place of the relationship `GUIDE` that the field gives. Leave `at` out to keep both |
 | A program that calls `connect(settings)` | Pass `settings.database` to `load`, `check_graph` and the others, so that `NEO4J_DATABASE` counts |
-| A database that 0.3.0 loaded | Run `gse check` with 0.3.0 first. The next `gse load` plans from the graph, which removes the drift that it lists |
+| A database that 0.3.0 loaded | Run `gse check` with 0.3.0 first. The next `gse load` plans from the graph, which removes the drift that the check lists and makes the changes of these rows. `gse plan --from-graph HEAD` shows that plan before the load. `gse plan <from> HEAD` shows none of these changes, because it compiles both commits with 0.4.0 |
 
 New:
 

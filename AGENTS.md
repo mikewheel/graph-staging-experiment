@@ -756,7 +756,7 @@ A label or a property that somebody adds to, changes on or removes from a node o
 
 Read the plan before you apply it, and ask the operator when somebody else made the change, because it may be kept nowhere else.
 
-`gse load` removes drift as well when it plans from the graph: when graphstage, Python or a package that a manifest imports has another version than at the last load, after a load that did not end, and when somebody deleted what the commit changes. It plans a commit that edits `manifests/` from the commit before, and leaves drift. It prints what it takes under `the plan removes or replaces`. Run `gse check` before the load to see that in time.
+`gse load` removes drift as well when it plans from the graph: when graphstage, Python or a package that a manifest imports has another version than at the last load, after a load that did not end, and when somebody deleted what the commit changes. It plans a commit that edits `manifests/` from the commit before, and leaves drift. It prints what it takes under `the plan removes or replaces`. Before such a load, `gse check` shows the drift, and `gse plan --from-graph HEAD` all that the load changes.
 
 `gse check` passes over a relationship that somebody adds, also one with a type of the graph. This finds them:
 
