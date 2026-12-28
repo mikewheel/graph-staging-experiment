@@ -21,6 +21,12 @@ A declaration is an attribute of a manifest, such as an `EdgeRule`. These kinds 
 | `title:` in some refuges and `name:` in others | One property | `rename = {"title": "name"}` | One name in the data, or `coalesce(r.name, r.title)` in the query |
 | `"opened": "1987-05-02"` in a JSON file | A date | `temporal = ("opened",)` | A YAML file, or `date(r.opened)` in the query |
 | `refuge.yaml` in some folders, `refuge.json` in others | One kind of node | `Folder("refuge")` | One name for the marker, or a second manifest with the same label |
+| `otter-loop.yaml` beside the `refuge.yaml`, as in the export of another program | A track in the folder of the refuge | `Folder("refuge.yaml", records=True)` | A folder inside, such as `tracks/`. Or both kinds as files, and `node.refer` in `project` with the path of the `refuge.yaml` beside the track |
+| `id: 1` in a refuge and in an agency | Two nodes | `FieldIdentity("id", prefix="refuge-")` | `PathIdentity()`, or ids that start with the kind |
+| `section: 2` and `number: 1` in a track | The key `refuge-quillbrook/2/1` | `FieldIdentity("section", "number", within_parent=True)` | `PathIdentity()`, or a folder with a marker for each section |
+| `"opened": null` and `"tags": []` in a JSON file | A record without these fields | `empty_values = "ignore"` in `GraphRules` | A program that leaves them out. Or `ignore_fields`, and a `project` that sets what has a value |
+| `agencies/tamberly.yaml` in an export that lies in `export/` | A relationship with `export/agencies/tamberly.yaml` | A folder in which paths start, for the rules of some files | A program that writes the whole path, which the error names |
+| A list of paths in a field without a rule | A relationship for each | The rule of a single path for the list | `EdgeRule("near", "NEAR")` |
 | One agency as `owner` since 1974 and as `warden` since 2010 | Two relationships of one type | `named_by="since"` | A record between the two, as in [Several relationships of one type](#several-relationships-of-one-type) |
 
 ## Several nodes from one file
@@ -80,12 +86,13 @@ x EDGE_CONFLICT refuges/quillbrook/refuge.yaml: managers[1]: gives the relations
 |---|---|
 | A type for each role, with `type_from="role"` and `role: OWNER`, `role: WARDEN` in the data | `OWNER` and `WARDEN` |
 | A record for each period, such as `terms/quillbrook-1974.yaml` with `refuge`, `agency`, `role` and `since` | A node between the two, and a second hop in each query |
+| `project` joins the entries of one agency into lists | One `MANAGED_BY` with `role: ["owner", "warden"]` |
 
 ### Options
 
 | Option | What changes | Size | Leaves open |
 |---|---|---|---|
-| A. As today | One of the two ways above | | |
+| A. As today | One of the ways above | | |
 | B. A name for each relationship | `EdgeRule("managers", "MANAGED_BY", key_from="agency", props_from=("role", "since"), named_by="since")`. The value of `since` tells the two relationships apart | L | |
 
 ### Recommended
