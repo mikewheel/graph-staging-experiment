@@ -11,7 +11,7 @@ Pending work on graphstage, highest priority first. An item marked "decide" wait
 From 1.0.0 on, a repository that works with one release works with each later 1.x. Releases 0.3.0 and 0.4.0 both changed what a manifest says, so use has to show first that the interface holds. The work under the other headings can come in a 1.x, and so can each feature in [plans/](plans/README.md), because it adds something and changes nothing that exists.
 
 1. **A long run on a private repository** (the owner). Agents write and correct records in a repository of about 31,000, and graphstage loads each change. So far it has compiled and loaded this repository in trials alone. Finished when a run has ended with a graph that equals its commit, and each case that it reports is fixed or an item here.
-2. **Two graphs in other fields** (the owner picks them, then Claude). An agent builds each one from `AGENTS.md` alone, with some thousand records. The first takes the files of another program, whose shape is given, with paths as keys and references. The second is written from documents, so that the agent chooses the kinds, the keys and the relationships. References by path, keys within a parent and places in a list are new in 0.4.0, and only tests have used them. Finished when both graphs are loaded, and neither needs a change that breaks an existing repository.
+2. **Two graphs in other fields** (the owner picks them, then Claude). An agent builds each one from `AGENTS.md` alone, with some thousand records. The first takes the files of another program, whose shape is given, with paths as keys and references. The second is written from documents, so that the agent chooses the kinds, the keys and the relationships. References by path, keys within a parent and places in a list are new in 0.4.0, and only tests and two small trials have used them. Finished when both graphs are loaded, and neither needs a change that breaks an existing repository.
 3. **What a 1.x keeps** (decide). How much of graphstage stays the same from 1.0.0 until a 2.0.0? Finished when `graphstage/README.md` says it under "Releases".
 
    Background:
@@ -59,6 +59,7 @@ With 30,050 records in 60,000 files, `gse plan` takes 3.0 s for one changed reco
 
 ## Done recently
 
+- 2026-12-28: A review of 0.4.0 before its merge: random histories with the new declarations, and two graphs that agents built from the guide alone, one from the 2,392 JSON files of a music library and one from the documents of a village. Corrected were the messages, the search for a record that moved, the guide and the reference. What the two graphs needed beyond that is in [Further declarations](plans/data-model.md#further-declarations).
 - 2026-12-28: A reference holds the key or the path of another record, whatever the identity of that record. The error after a move names the new path, and the one after an edited `id` names the new key.
 - 2026-12-28: `FieldIdentity("number", within_parent=True)`, `position_as`, an `EdgeRule` for a field in a mapping, and `flatten` at any depth. [Further declarations](plans/data-model.md#further-declarations) has the kinds of data that keep their present answer.
 - 2026-12-28: A manifest that adds a label needs no `layout`, and is asked about files and folders alike.
