@@ -69,13 +69,13 @@ def test_a_name_is_close_to_one_with_the_same_digits(name, known, close):
     [
         [("refuges/marsh", "refuges/fen"), ("refuges/marsh/tracks/otter.yaml", "refuges/fen/tracks/otter.yaml")],
         [("refuges/marsh", "refuges/marsh-north"), ("refuges/marsh/otter.yaml", "refuges/marsh-north/otter.yaml")],
-        [("refuges/marsh", "refuges/marshes"), ("refuges/marsh/otter.yaml", "refuges/marshes/otter.yaml")],
+        [("refuges/marsh", "refuges/marshy"), ("refuges/marsh/otter.yaml", "refuges/marshy/otter.yaml")],
         [("refuges/marsh", "refuges/old-marsh"), ("refuges/marsh/otter.yaml", "refuges/old-marsh/otter.yaml")],
         [("marsh", "refuges/marsh"), ("marsh/otter.yaml", "refuges/marsh/otter.yaml")],
         [("agency-fern", "org-fern"), ("agency-tamberly", "org-tamberly")],
         [("fern", "agency-fern"), ("tamberly", "agency-tamberly")],
         [("agency-fern", "fern"), ("agency-tamberly", "tamberly")],
-        [("people/ana", "people/ana.yaml"), ("people/ben", "people/ben.yaml")],
+        [("people/ana", "people/ana.yaml"), ("people/bram", "people/bram.yaml")],
         [("tracks/otter.yaml", "tracks/otter"), ("tracks/heron.yaml", "tracks/heron")],
     ],
 )

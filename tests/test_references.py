@@ -316,10 +316,10 @@ def test_two_fields_can_give_one_relationship(tmp_path):
         ("notes/a.yaml", "that file is no record, because no manifest takes it"),
         ("notes", "that folder is no record, because no manifest takes it"),
         ("people", "that folder is no record, because no manifest takes it"),
-        ("people/ben.yaml", None),
+        ("people/bram.yaml", None),
         ("../../outside.yaml", None),
         ("/", None),
-        ("person-ben", None),
+        ("person-bram", None),
     ],
 )
 def test_a_reference_that_leads_nowhere_says_what_to_write(
@@ -354,7 +354,7 @@ def test_a_reference_that_leads_nowhere_says_what_to_write(
     ],
 )
 def test_references_with_one_cause_are_one_error(tmp_path, written, message):
-    names = ("ana", "ben", "zoe")
+    names = ("ana", "bram", "zoe")
     others = {
         f"{folder}/{name}.yaml": f"id: {folder.rpartition('/')[2]}-{name}\n"
         for folder in ("people/staff", "agencies")
@@ -703,7 +703,7 @@ def test_a_reference_by_id_to_a_record_with_another_id_is_an_error_with_the_new_
 
 @pytest.mark.parametrize(
     ("reference", "leads_to"),
-    [(BY_PATH, "person-ben"), (BY_ID, "person-ana")],
+    [(BY_PATH, "person-bram"), (BY_ID, "person-ana")],
     ids=["a path", "an id"],
 )
 def test_a_record_that_takes_the_path_of_another_one_gets_its_references_by_path(
@@ -712,12 +712,12 @@ def test_a_record_that_takes_the_path_of_another_one_gets_its_references_by_path
     leads_to,
 ):
     before = with_note(reference)
-    after = before | {ANA: "id: person-ben\nborn: 1980\n", MOVED: before[ANA]}
+    after = before | {ANA: "id: person-bram\nborn: 1980\n", MOVED: before[ANA]}
     plan, ops = changed(tmp_path, before, after)
     moved = [f"CreateEdge ('refuge-note', 'NEAR', '{leads_to}')", f"DeleteEdge {TO_ANA}"]
 
     assert not plan.errors and not plan.warnings
-    assert ops == ["CreateNode person-ben", *(moved if leads_to == "person-ben" else [])]
+    assert ops == ["CreateNode person-bram", *(moved if leads_to == "person-bram" else [])]
 
 
 def test_a_record_whose_path_is_its_key_becomes_another_node_when_it_moves(
