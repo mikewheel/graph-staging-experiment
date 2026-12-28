@@ -645,7 +645,7 @@ A record that no manifest takes any more counts as deleted.
 A record with the same key is the same node, wherever its files lie. One with another key is recognised by the first of these that holds:
 
 1. It has the same path and the same files.
-2. The files that it had lie at another path. Of several records with equal files it is one in the same record as before, and of these the one with the longest end of the path in common.
+2. The files that it had lie at another path. Of several records with equal files it is one of the same kind: first one that lies in the same record as before, then the one with the longest end of the path in common.
 3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them, and no second record is like it.
 4. It has the same path.
 

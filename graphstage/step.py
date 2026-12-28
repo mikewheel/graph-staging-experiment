@@ -214,19 +214,31 @@ class Step:
     ) -> list[Source]:
         """Find each record that left its path by its files, among the records
         that have files now which their path had not before, and return the
-        other ones of these. Of several with the same files, it is one that
-        lies in the same record as before, and then the one with the longest
-        end of the path in common, as in a folder that has another name."""
-        contents = set(map(content_of, left))
-        fitting = [
-            now
-            for now in arrived
-            if content_of(now) in contents
-        ]
+        other ones of these.
+
+        Of several with the same files, it is one of the same kind that lies in
+        the same record as before, and then the one with the longest end of the
+        path in common, as in a folder that has another name. A record of
+        another kind can have the same files by chance, such as a number alone,
+        so it has to be the only one that has them."""
+        sought = {
+            was.path: (_kind_of(self.old, was), content_of(was))
+            for was in left
+        }
         around = {
             was.path: self._around(was)
             for was in left
         }
+        offered = {
+            now.path: (_kind_of(self.new, now), content_of(now))
+            for now in arrived
+        }
+        wanted = set(sought.values())
+        fitting = [
+            now
+            for now in arrived
+            if offered[now.path] in wanted
+        ]
         longest = max(
             (
                 was.path.count("/") + 1
@@ -243,10 +255,10 @@ class Step:
             alike: dict[tuple, deque[Source]] = defaultdict(deque)
 
             for now in fitting:
-                alike[content_of(now), in_the_same and now.parent, _end_of(now.path, names)].append(now)
+                alike[offered[now.path], in_the_same and now.parent, _end_of(now.path, names)].append(now)
 
             for was in left:
-                there = alike[content_of(was), in_the_same and around[was.path], _end_of(was.path, names)]
+                there = alike[sought[was.path], in_the_same and around[was.path], _end_of(was.path, names)]
 
                 if there:
                     now = there.popleft()
@@ -260,11 +272,38 @@ class Step:
                 if now.path not in found
             ]
 
+        there = {
+            content_of(now): now
+            for now in arrived
+            if now.path not in found
+        }
+
+        for was in left:
+            now = there.get(content_of(was))
+
+            if now is not None and content_of(was) in self._of_one_record:
+                self._take(was, now)
+                found.add(now.path)
+
         return [
             now
             for now in arrived
             if now.path not in found
         ]
+
+    @cached_property
+    def _of_one_record(self) -> set[tuple]:
+        """The files that no two records of one side have."""
+        sides = [
+            Counter(map(content_of, side.sources.values()))
+            for side in (self.old, self.new)
+        ]
+
+        return {
+            content
+            for content in sides[0].keys() | sides[1].keys()
+            if max(sides[0][content], sides[1][content]) == 1
+        }
 
     def _around(self, was: Source) -> str | None:
         """Where the record around one of the from side is now, or None for a
@@ -580,6 +619,16 @@ def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     }
 
 
+def _kind_of(compiled: Compiled, source: Source) -> frozenset[str]:
+    """The labels that the manifests with an identity declare for a record. One
+    that only adds a label makes no kind."""
+    return frozenset().union(*(
+        compiled.labels[name]
+        for name in source.facts.matched
+        if name in compiled.kinds
+    ))
+
+
 def _from_the_outside_in(sources: Mapping[str, Source]) -> list[list[Source]]:
     """The records that lie in no other one, those that lie in one of these,
     and so on. A record comes after the one around it in the order of paths."""
@@ -802,8 +851,6 @@ def _mixed_on_nodes(
     new: Compiled,
     ops: Iterable[StateOp],
 ) -> Iterator[Mistake]:
-    """Nodes are of one kind when their manifests with an identity declare
-    the same labels. A manifest that only adds a label makes no kind."""
     changed = {
         op.key
         for op in ops
@@ -815,11 +862,7 @@ def _mixed_on_nodes(
 
     sources = _by_key(new.sources)
     kinds = {
-        key: frozenset().union(*(
-            new.labels[name]
-            for name in source.facts.matched
-            if name in new.kinds
-        ))
+        key: _kind_of(new, source)
         for key, source in sources.items()
     }
     types = {

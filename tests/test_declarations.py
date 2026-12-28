@@ -935,6 +935,38 @@ def test_a_record_is_found_in_the_folder_that_moved_and_not_in_a_new_one(
     assert said_of(planned(tmp_path, by_path, after)) == ["the record that had it is at refuges/reed/tracks/otter.yaml"]
 
 
+def test_a_record_that_moves_is_not_taken_for_one_of_another_kind(tmp_path):
+    """The track has another number now, and the sign in it has the file that
+    the track had."""
+    heron, elsewhere = f"{MARSH}/tracks/heron", f"{FERN}/tracks/heron"
+    before = SIGNED | {f"{heron}/track.yaml": "number: 1\n", OTTER: "number: 2\n"}
+    after = moved(before, heron, elsewhere) | {f"{elsewhere}/track.yaml": "number: 7\n"}
+
+    assert listed(planned(tmp_path, before, after).warnings) == [
+        f"REIDENTIFICATION {elsewhere}/signs/gate.yaml: {heron}/signs/gate.yaml moved here. The key was "
+        "refuge-marsh/1/1 and is refuge-fern/7/1: the node refuge-marsh/1/1 is deleted, and refuge-fern/7/1 is created"
+    ]
+
+
+def test_a_record_that_gets_another_label_with_its_folder_is_the_same_record(
+    tmp_path,
+):
+    archived = """
+class Archived(NodeManifest):
+    label = "Archived"
+
+    def matches(self, ctx):
+        return ctx.path.startswith("archive/")
+"""
+    by_path = NUMBERED | rules(identity="PathIdentity()") | {OTTER: "surface: gravel\n"}
+    by_path["manifests/reserves.py"] += archived
+    plan = planned(tmp_path, by_path, moved(by_path, OTTER, "archive/tracks/otter.yaml"))
+    [warning] = plan.warnings
+
+    assert (plan.deleted, plan.created) == ((OTTER,), ("archive/tracks/otter.yaml",))
+    assert warning.code == "REIDENTIFICATION"
+
+
 def test_a_reference_into_a_record_that_lost_its_key_is_no_second_mistake(
     tmp_path,
 ):
