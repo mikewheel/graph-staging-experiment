@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import chain
@@ -295,6 +295,7 @@ def mistakes_of(source: Source) -> list[Mistake]:
 # --- the sources of a commit together -----------------------------------------
 
 _Stated = tuple[Source, Statement]
+_Said = tuple[set[bytes], bytes]  # the words of some files, and their text
 _WORD = re.compile(rb"[^\s\"',\[\]{}]+")
 _APART = "its own type or its own record between the two"
 
@@ -316,6 +317,7 @@ class _Together:
         self.mistakes: list[Mistake] = []
         self.refused: set[tuple[str, str, str, str]] = set()  # what `_refuse` noted
         self.slips: list[Mistake] = []
+        self.to_come: dict[Key, _Said] = {}  # what `_to_come_in` found
         self.records = Records(found.sources)
         self.holders = self.records.by_key
         self.stated: dict[Edge, list[_Stated]] = {}
@@ -494,19 +496,40 @@ class _Together:
         )
 
     @cached_property
-    def _without_a_key(self) -> tuple[set[bytes], bytes]:
-        """What can hold the key of a record that has none because of a
-        mistake, in its own files or in the folder around it: its path and each
-        word of its files, and the text of all these files."""
-        files = list(chain.from_iterable(self.found.waiting.values()))
+    def _keyless(self) -> dict[str | None, list[Source]]:
+        """The records that have no key because of a mistake, by the path of
+        the record around them."""
+        keyless: dict[str | None, list[Source]] = {}
 
         for source in self.found.sources.values():
             if source.facts.key is None:
-                files += [
-                    source.path_of(name)
-                    for name, _ in source.files
-                ]
+                keyless.setdefault(source.parent, []).append(source)
 
+        return keyless
+
+    @cached_property
+    def _all_to_come(self) -> _Said:
+        """What the files of the records without a key say, and those of the
+        records in them, which wait for that key."""
+        keyless = chain.from_iterable(self._keyless.values())
+
+        return self._said_in([*_files_of(keyless), *chain.from_iterable(self.found.waiting.values())])
+
+    def _to_come_in(self, around: Key) -> _Said:
+        """What the files of the records without a key say that lie in the
+        record with this key."""
+        if around not in self.to_come:
+            keyless = chain.from_iterable(
+                self._keyless.get(source.path, ())
+                for source in self.holders[around]
+            )
+            self.to_come[around] = self._said_in(_files_of(keyless))
+
+        return self.to_come[around]
+
+    def _said_in(self, files: list[str]) -> _Said:
+        """What can hold a key in these files: their paths and each word in
+        them, and their whole text."""
         text = b"\n".join(
             self.tree.read(file) or b""
             for file in files
@@ -523,22 +546,18 @@ class _Together:
         """Whether a reference can lead to a record that has no key yet. The
         file of one with its key within that of the record around holds the
         last part of it alone."""
-        words, files = self._without_a_key
-
-        if any(
-            spelling in words or (not _WORD.fullmatch(spelling) and spelling in files)
-            for spelling in (text.encode(), json.dumps(text)[1:-1].encode())
-        ):
+        if _holds(self._all_to_come, text):
             return True
 
         around, _, own = text.rpartition("/")
 
-        return (
-            "" not in (around, own)
-            and self.rules.nests_keys
-            and self._is_to_come(own)
-            and (around in self.holders or self._is_to_come(around))
-        )
+        if "" in (around, own) or not self.rules.nests_keys:
+            return False
+
+        if around in self.holders:
+            return _holds(self._to_come_in(around), own)
+
+        return self._is_to_come(around) and _holds(self._all_to_come, own)
 
     def _resolve_statement(
         self,
@@ -554,7 +573,7 @@ class _Together:
         named = self.holders[text] if by_the_folder else self.records.named(text)
         keys = {
             other.facts.key
-            for other in named
+            for other in (*named[:1], *named[-1:])  # those between have the key of the first
         }
 
         if None in keys or (not named and self._is_to_come(text)):
@@ -758,6 +777,24 @@ class _Together:
         ]
 
         return tuple(sorted(found, key=lambda each: (each.places[0], each.src, each.type, each.dst)))
+
+
+def _files_of(sources: Iterable[Source]) -> list[str]:
+    return [
+        source.path_of(name)
+        for source in sources
+        for name, _ in source.files
+    ]
+
+
+def _holds(said: _Said, text: str) -> bool:
+    """Whether files hold a text, as a word or in the middle of a line."""
+    words, files = said
+
+    return any(
+        spelling in words or (not _WORD.fullmatch(spelling) and spelling in files)
+        for spelling in (text.encode(), json.dumps(text)[1:-1].encode())
+    )
 
 
 def _where(source: Source, statement: Statement) -> str:

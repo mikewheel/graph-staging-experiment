@@ -698,6 +698,21 @@ def test_a_reference_to_a_record_whose_key_has_to_wait_is_no_second_error(
     } == {path}
 
 
+def test_a_record_without_a_key_that_lies_elsewhere_hides_no_wrong_number(
+    tmp_path,
+):
+    """The file of the agency holds the number of the missing track."""
+    files = SIGNED | {
+        f"{FERN}/tracks/otter.yaml": "number: 1\ncrosses: refuge-marsh/7\n",
+        "agencies/water.yaml": "name: Water Board\noffices: 7\n",
+    }
+
+    assert [
+        (error.code, error.subject)
+        for error in compiled(tmp_path, files).errors
+    ] == [("MISSING_IDENTITY_FIELD", "agencies/water.yaml"), ("DANGLING_REF", f"{FERN}/tracks/otter.yaml")]
+
+
 def test_a_reference_into_a_record_that_no_file_holds_is_an_error_beside_others(
     tmp_path,
 ):
@@ -877,6 +892,47 @@ def test_a_renamed_file_with_the_same_number_and_an_edit_is_the_same_record(
     after = without(before, OTTER) | {f"{MARSH}/tracks/loop.yaml": "number: 1\nname: Otter Loop\n"}
 
     assert said_of(planned(tmp_path, before, after)) == [f"the record that had it is at {MARSH}/tracks/loop.yaml"]
+
+
+def test_records_that_say_no_more_than_a_number_move_with_the_one_around_them(
+    tmp_path,
+):
+    """Both refuges have another folder and another id now, and each has a
+    track with the number 1."""
+    elsewhere = {
+        "refuges/bog/refuge.yaml": "id: refuge-bog\n",
+        "refuges/bog/tracks/crossing.yaml": "number: 90\ncrosses: [refuge-fern/1, refuge-marsh/1]\n",
+    }
+    before = rules() | elsewhere | {
+        f"{FERN}/refuge.yaml": "id: refuge-fern\nname: Fern\n",
+        f"{FERN}/tracks/otter.yaml": "number: 1\n",
+        f"{MARSH}/refuge.yaml": "id: refuge-marsh\nname: Marsh\n",
+        OTTER: "number: 1\n",
+    }
+    after = rules() | elsewhere | {
+        "refuges/north/refuge.yaml": "id: park-marsh\nname: Marsh\n",
+        "refuges/north/tracks/otter.yaml": "number: 1\n",
+        "refuges/south/refuge.yaml": "id: reserve-fern\nname: Fern\n",
+        "refuges/south/tracks/otter.yaml": "number: 1\n",
+    }
+
+    assert said_of(planned(tmp_path, before, after)) == [
+        "the record that had it has the key reserve-fern/1 now",
+        "the record that had it has the key park-marsh/1 now",
+    ]
+
+
+def test_a_record_is_found_in_the_folder_that_moved_and_not_in_a_new_one(
+    tmp_path,
+):
+    """The new refuge has an equal file at an equal place."""
+    by_path = NUMBERED | rules(identity="PathIdentity()") | crossing(OTTER) | {OTTER: "surface: gravel\n"}
+    after = moved(by_path, MARSH, "refuges/reed") | {
+        "refuges/bog/refuge.yaml": "id: refuge-bog\n",
+        "refuges/bog/tracks/otter.yaml": by_path[OTTER],
+    }
+
+    assert said_of(planned(tmp_path, by_path, after)) == ["the record that had it is at refuges/reed/tracks/otter.yaml"]
 
 
 def test_a_reference_into_a_record_that_lost_its_key_is_no_second_mistake(

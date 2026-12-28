@@ -11,7 +11,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from functools import cached_property
-from itertools import chain
+from itertools import chain, product
 from os.path import commonprefix
 from typing import TYPE_CHECKING
 
@@ -48,12 +48,12 @@ def plan_between(old: Compiled | None, new: Compiled) -> Plan:
     ops = ()
 
     if old is not None:
-        if any(
-            mistake.lacks
-            for mistake in new.mistakes
-        ):
-            explained = Step(old, new).with_what_became(new.mistakes)
-            errors = _of_side(entries(CompileError, explained), "to")
+        if new.mistakes:
+            step = Step(old, new)
+            errors = (
+                *entries(CompileError, step.refused_keys()),
+                *_of_side(entries(CompileError, step.with_what_became(new.mistakes)), "to"),
+            )
 
         errors = _of_side(old.errors, "from") + errors
 
@@ -118,7 +118,7 @@ def _of_side(
 class Step:
     """Which records of two commits are the same, and the checks that compare
     them. The checks are for commits that both compile, apart from
-    `with_what_became`.
+    `refused_keys` and `with_what_became`.
 
     `old_keys` and `new_keys` hold the records of each side by key. `now`
     leads from the path of a record of the from side to what it is on the to
@@ -131,15 +131,16 @@ class Step:
         self.new = new
         self.old_keys = _by_key(old.sources)
         self.new_keys = _by_key(new.sources)
-        self.now = self._found_again()
-        self.taken = _paths_of(self.now.values())
+        self.now: dict[str, Source] = {}
+        self.taken: set[str] = set()
+        self._find_again()
         self.rekeyed: list[tuple[Source, Source]] = []
         self.refused: list[tuple[Source, Source]] = []
 
         for path, now in self.now.items():
             was = old.sources[path]
 
-            if was.facts.key != now.facts.key:
+            if None not in (was.facts.key, now.facts.key) and was.facts.key != now.facts.key:
                 by_the_rules = (
                     old.rules != new.rules
                     and not _left_its_key(was, now)
@@ -148,69 +149,84 @@ class Step:
                 )
                 (self.refused if by_the_rules else self.rekeyed).append((was, now))
 
-    def _found_again(self) -> dict[str, Source]:
-        """The records that both sides have, by the path of before. Two are the
-        same for the first of these reasons that holds:
+    def _find_again(self) -> None:
+        """Fill `now` and `taken` with the records that both sides have. Two
+        are the same for the first of these reasons that holds:
 
         1. They have the same key and the same files, at any path.
         2. They have the same path, and the same key or the same files.
         3. The files of one that left its path lie at another one now.
-        4. They have the same path.
-        5. They say the same apart from their keys."""
+        4. They say the same apart from their keys.
+        5. They have the same path.
+
+        The third and the fourth reason go from the outside in, because a
+        record moves with the one around it."""
         old = self.old.sources
-        found: dict[str, Source] = {}
         others: list[Source] = []
 
         for now in self.new.sources.values():
             was = self.old_keys.get(now.facts.key)
 
             if was is not None and content_of(was) == content_of(now):
-                found[was.path] = now
+                self._take(was, now)
             else:
                 others.append(now)
 
         stayed = [
-            now
+            (old[now.path], now)
             for now in others
-            if now.path in old and now.path not in found
+            if now.path in old and now.path not in self.now
         ]
-        found.update({
-            now.path: now
-            for now in stayed
-            if old[now.path].facts.key == now.facts.key or content_of(old[now.path]) == content_of(now)
-        })
-        found.update(self._moved_with_their_files(found, others))
-        taken = _paths_of(found.values())
-        found.update({
-            now.path: now
-            for now in stayed
-            if now.path not in found and now.path not in taken
-        })
-        found.update(self._moved_with_another_key(found))
 
-        return found
+        for was, now in stayed:
+            if was.facts.key == now.facts.key or content_of(was) == content_of(now):
+                self._take(was, now)
 
-    def _moved_with_their_files(
-        self,
-        found: Mapping[str, Source],
-        others: Iterable[Source],
-    ) -> dict[str, Source]:
-        """The records that left their path, each with one that has its files
-        now and had not before. Of several, it is the one with the longest end
-        of the path in common, as in a folder that has another name."""
-        old = self.old.sources
         arrived = [
             now
             for now in others
             if now.path not in old or content_of(old[now.path]) != content_of(now)
         ]
-        contents = set(map(content_of, arrived))
-        left = [
+
+        for level in _from_the_outside_in(old):
+            arrived = self._find_by_files(self._left(level), arrived)
+            self._find_by_what_they_say(self._left(level))
+
+        for was, now in stayed:
+            if was.path not in self.now and now.path not in self.taken:
+                self._take(was, now)
+
+    def _take(self, was: Source, now: Source) -> None:
+        self.now[was.path] = now
+        self.taken.add(now.path)
+
+    def _left(self, sources: Iterable[Source]) -> list[Source]:
+        return [
             was
-            for path, was in old.items()
-            if path not in found and content_of(was) in contents
+            for was in sources
+            if was.path not in self.now
         ]
-        moved: dict[str, Source] = {}
+
+    def _find_by_files(
+        self,
+        left: list[Source],
+        arrived: list[Source],
+    ) -> list[Source]:
+        """Find each record that left its path by its files, among the records
+        that have files now which their path had not before, and return the
+        other ones of these. Of several with the same files, it is one that
+        lies in the same record as before, and then the one with the longest
+        end of the path in common, as in a folder that has another name."""
+        contents = set(map(content_of, left))
+        fitting = [
+            now
+            for now in arrived
+            if content_of(now) in contents
+        ]
+        around = {
+            was.path: self._around(was)
+            for was in left
+        }
         longest = max(
             (
                 was.path.count("/") + 1
@@ -218,75 +234,87 @@ class Step:
             ),
             default=0,
         )
+        found: set[str] = set()
 
-        for names in range(longest, -1, -1):
+        for in_the_same, names in product((True, False), range(longest, -1, -1)):
+            if not fitting:
+                break
+
             alike: dict[tuple, deque[Source]] = defaultdict(deque)
 
-            for now in arrived:
-                alike[content_of(now), _end_of(now.path, names)].append(now)
+            for now in fitting:
+                alike[content_of(now), in_the_same and now.parent, _end_of(now.path, names)].append(now)
 
             for was in left:
-                there = alike[content_of(was), _end_of(was.path, names)]
+                there = alike[content_of(was), in_the_same and around[was.path], _end_of(was.path, names)]
 
                 if there:
-                    moved[was.path] = there.popleft()
+                    now = there.popleft()
+                    self._take(was, now)
+                    found.add(now.path)
 
-            taken = _paths_of(moved.values())
-            left = [
-                was
-                for was in left
-                if was.path not in moved
-            ]
-            arrived = [
+            left = self._left(left)
+            fitting = [
                 now
-                for now in arrived
-                if now.path not in taken
+                for now in fitting
+                if now.path not in found
             ]
 
-        return moved
+        return [
+            now
+            for now in arrived
+            if now.path not in found
+        ]
 
-    def _moved_with_another_key(
-        self,
-        found: Mapping[str, Source],
-    ) -> dict[str, Source]:
-        """The records that left their path and their key, by that path, with
-        the new record that says the same apart from its key. One that says no
-        more than another record of its commit is not recognised."""
-        taken = _paths_of(found.values())
-        left = {
+    def _around(self, was: Source) -> str | None:
+        """Where the record around one of the from side is now, or None for a
+        record that lies in no other one."""
+        around = self.old.sources.get(was.parent)
+
+        if around is None:
+            return None
+
+        return (self._again(around) or around).path
+
+    def _find_by_what_they_say(self, left: list[Source]) -> None:
+        """Find each record that left its path and its key by the new record
+        that says the same apart from its key. One that says no more than
+        another record of its commit is not recognised."""
+        gone = {
             said: was
-            for path, was in self.old.sources.items()
-            if path not in found and self._can_be_another(self.old, was, self.new_keys)
+            for was in left
+            if self._can_be_another(self.old, was, self.new_keys)
             for said in _apart_from_the_key(self.old, was)
         }
+
+        if not gone:
+            return
+
         came = {
             said: now
             for path, now in self.new.sources.items()
-            if path not in taken and self._can_be_another(self.new, now, self.old_keys)
+            if path not in self.taken and self._can_be_another(self.new, now, self.old_keys)
             for said in _apart_from_the_key(self.new, now)
         }
-        alike = left.keys() & came.keys()
+        alike = gone.keys() & came.keys()
 
         if alike:
             for side in (self.old, self.new):
-                counts = Counter(chain.from_iterable(
-                    _apart_from_the_key(side, source)
+                counts = Counter(
+                    said
                     for source in side.sources.values()
-                ))
+                    for said in _apart_from_the_key(side, source)
+                    if said in alike
+                )
                 alike = {
-                    given
-                    for given in alike
-                    if counts[given] == 1
+                    said
+                    for said in alike
+                    if counts[said] == 1
                 }
 
-        moved: dict[str, Source] = {}
-
-        for given, was in sorted(left.items(), key=lambda item: len(item[0][0])):  # the fewest left out first
-            if given in alike and was.path not in moved and came[given].path not in taken:
-                moved[was.path] = came[given]
-                taken.add(came[given].path)
-
-        return moved
+        for said, was in sorted(gone.items(), key=lambda item: len(item[0][0])):  # the fewest left out first
+            if said in alike and was.path not in self.now and came[said].path not in self.taken:
+                self._take(was, came[said])
 
     @staticmethod
     def _can_be_another(
@@ -453,13 +481,22 @@ class Step:
     ) -> Iterator[Mistake]:
         """The mistakes of the to side. One about a reference that led to a
         record before says what became of that record. It is left out when the
-        record has no key now, which is a mistake of its own."""
+        record has no key now, or another one by the rules alone. Each of these
+        is a mistake of its own, and without it the reference is right."""
+        refused = {
+            was.path
+            for was, _ in self.refused
+        }
+
         for mistake in mistakes:
             led_to = [] if mistake.lacks is None else self.old.records.named(mistake.lacks)
 
             if len(led_to) != 1:
                 yield mistake
 
+                continue
+
+            if led_to[0].path in refused:
                 continue
 
             became, group = self._what_became(mistake.lacks, led_to[0])
@@ -543,11 +580,21 @@ def _by_key(sources: Mapping[str, Source]) -> dict[Key, Source]:
     }
 
 
-def _paths_of(sources: Iterable[Source]) -> set[str]:
-    return {
-        source.path
-        for source in sources
-    }
+def _from_the_outside_in(sources: Mapping[str, Source]) -> list[list[Source]]:
+    """The records that lie in no other one, those that lie in one of these,
+    and so on. A record comes after the one around it in the order of paths."""
+    levels: list[list[Source]] = []
+    level_of: dict[str | None, int] = {}
+
+    for path, source in sources.items():
+        level = level_of[path] = level_of.get(source.parent, -1) + 1
+
+        if level == len(levels):
+            levels.append([])
+
+        levels[level].append(source)
+
+    return levels
 
 
 def _end_of(path: str, names: int) -> tuple[str, ...]:
@@ -619,8 +666,9 @@ def _have_other_files(was: Source, now: Source) -> bool:
 
 def _left_its_key(was: Source, now: Source) -> bool:
     """Whether a record that had its path as its key has moved. It becomes
-    another node under any rules."""
-    return was.facts.key == was.path != now.path
+    another node under any rules. Another layout gives the same file the path
+    of its folder, or the other way round."""
+    return was.facts.key == was.path and was.main != now.main
 
 
 def _own_part(compiled: Compiled, source: Source) -> str | None:

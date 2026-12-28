@@ -1205,6 +1205,21 @@ def test_show_prints_the_errors_of_a_record_in_place_of_its_changes(shown):
     assert printed.count("x MISSING_IDENTITY_FIELD") == printed.count("refuges/otterbank/refuge.yaml: id is") == 2
 
 
+def test_show_prints_the_error_of_a_record_that_only_the_rules_leave_without_a_key(
+    shown,
+):
+    """The track lies in the folder of the refuge, and its file is the same."""
+    misspelled = edited(
+        SECOND,
+        "manifests/reserves.py",
+        ('label = "Track"\n    identity = FieldIdentity("id")', 'label = "Track"\n    identity = FieldIdentity("idd")'),
+    )
+
+    for before, after, side in ((misspelled, SECOND, "A"), (SECOND, misspelled, "B")):
+        said = f"in {side}: x MISSING_IDENTITY_FIELD refuges/quillbrook/tracks/otter-loop/track.yaml: id: idd is missing"
+        assert said in shown("track-otter-loop", before, after)
+
+
 def test_show_compares_a_record_beside_an_error_of_a_reference_or_of_another_record(
     shown,
 ):

@@ -1063,6 +1063,51 @@ def test_rules_that_give_other_keys_are_refused_when_the_files_move_too(
     assert ("REIDENTIFICATION_UNSUPPORTED", "agencies/north/fern.yaml") in codes(plan)
 
 
+@pytest.mark.parametrize("backwards", [False, True], ids=["a data file now", "a folder now"])
+def test_a_layout_that_gives_an_unchanged_file_another_path_is_refused(
+    tmp_path,
+    backwards,
+):
+    """The path is the key. The folder has one file, and no file moved."""
+    a_folder, a_file = (
+        {
+            "manifests/tracks.py": f"""
+class Tracks(NodeManifest):
+    label = "Track"
+    identity = PathIdentity()
+    layout = {layout}
+
+    def matches(self, ctx):
+        return ctx.path.startswith("tracks/")
+""",
+            "tracks/heron/track.yaml": "length_km: 2\n",
+        }
+        for layout in ('Folder("track.yaml")', "File()")
+    )
+    before, after = (a_file, a_folder) if backwards else (a_folder, a_file)
+
+    assert codes(planned(tmp_path, before, after)) == [
+        ("REIDENTIFICATION_UNSUPPORTED", "tracks/heron" if backwards else "tracks/heron/track.yaml")
+    ]
+
+
+def test_nothing_is_said_about_the_references_that_refused_keys_break(
+    tmp_path,
+):
+    """They are right as soon as the keys are the old ones. Another mistake is
+    listed beside the refusal."""
+    before = RESERVES | {"manifests/refuges.py": REFUGES.replace(', on_missing="defer"', "")}
+    after = before | {"manifests/agencies.py": BY_CODE, FERNHOLLOW: "id: refuge-fernhollow\nmanager: agency-gone\n"}
+
+    assert codes(planned(tmp_path, before, before | {"manifests/agencies.py": BY_CODE})) == [
+        ("REIDENTIFICATION_UNSUPPORTED", "agencies/fern.yaml"),
+    ]
+    assert codes(planned(tmp_path, before, after)) == [
+        ("DANGLING_REF", FERNHOLLOW),
+        ("REIDENTIFICATION_UNSUPPORTED", "agencies/fern.yaml"),
+    ]
+
+
 def test_an_edited_key_beside_an_edit_of_the_manifests_is_a_warning(tmp_path):
     plan = planned(
         tmp_path,
