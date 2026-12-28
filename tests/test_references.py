@@ -256,8 +256,12 @@ def test_the_advice_for_an_ambiguous_text_is_no_ambiguous_one(
             f"managers: [{{who: {ANA}, role: warden}}, {{who: person-ana, role: guide}}]",
             "write one entry, or give each its own type or its own record between the two",
         ),
+        (
+            f"managers: [{{who: {ANA}, role: 1}}, {{who: person-ana, role: true}}]",
+            "write one entry, or give each its own type or its own record between the two",
+        ),
     ],
-    ids=["a key and a path", "a folder and its marker", "entries", "entries that differ"],
+    ids=["a key and a path", "a folder and its marker", "entries", "entries that differ", "a number and a truth value"],
 )
 def test_one_record_under_two_names_in_one_field_is_an_error(
     tmp_path,
@@ -365,6 +369,42 @@ def test_references_with_one_cause_are_one_error(tmp_path, written, message):
 
     assert (error.code, error.count) == ("DANGLING_REF", 3)
     assert error.detail == f"near[0]: no record has the key or the path {near[0]}; {message}"
+
+
+def test_paths_from_the_own_folder_are_one_error_for_all_records(tmp_path):
+    """Each starts in another folder."""
+    files = RECORDS | {
+        f"refuges/{name}/{file}": text
+        for name in ("dune", "fern", "moor")
+        for file, text in {
+            "refuge.yaml": f"id: refuge-{name}\nnear: tracks/heron.yaml\n",
+            "tracks/heron.yaml": f"id: track-{name}\n",
+        }.items()
+    }
+    [error] = compiled(tmp_path, files).errors
+
+    assert (error.code, error.count) == ("DANGLING_REF", 3)
+    assert error.detail == (
+        "near: no record has the key or the path tracks/heron.yaml; write refuges/dune/tracks/heron.yaml, "
+        "the whole path from the root of the repository"
+    )
+
+
+def test_two_misspelled_keys_are_two_errors(tmp_path):
+    """Though both lack the same letter at the same place."""
+    others = {
+        f"people/{name}.yaml": f"id: person-{name}\n"
+        for name in ("otter", "harbor")
+    }
+    errors = compiled(tmp_path, with_note("near: [person-otte, person-harbo]") | others).errors
+
+    assert [
+        error.detail.partition("; ")[2]
+        for error in errors
+    ] == [
+        "person-otter is close",
+        "person-harbor is close",
+    ]
 
 
 def test_paths_without_a_rule_from_one_folder_are_one_warning(tmp_path):

@@ -409,6 +409,45 @@ def test_a_key_with_spaces_and_quotes_is_found_in_a_file_that_cannot_be_read(
     ] == [("PARSE_ERROR", ANY), ("DANGLING_REF", "managers[1]")]
 
 
+@pytest.mark.parametrize(
+    ("file", "keyless"),
+    [
+        ("refuges/marsh/refuge.yaml", "name: Marsh\nmanagers:\n  agency: agency-gone\n"),
+        ("refuges/marsh/refuge.yaml", "managers:\n\n- role: owner\n  agency: agency-gone\nname: Marsh\n"),
+        ("agencies/marsh.json", '{\n  "looks_after": [\n    {"refuge": "agency-gone"}\n  ],\n  "name": "Marsh"\n}\n'),
+    ],
+    ids=["a mapping", "a list", "JSON"],
+)
+def test_a_record_without_a_key_hides_no_wrong_reference_that_it_shares(
+    tmp_path,
+    file,
+    keyless,
+):
+    """What it holds in the field of a rule is the key of another record."""
+    text = RESERVES[QUILLBROOK] + "managers: [{agency: agency-gone}]\n"
+
+    assert [
+        (error.code, error.file)
+        for error in compiled(tmp_path, RESERVES | {QUILLBROOK: text, file: keyless}).errors
+    ] == [("MISSING_IDENTITY_FIELD", file), ("DANGLING_REF", QUILLBROOK)]
+
+
+def test_a_field_that_is_the_key_of_another_kind_can_hold_the_key_that_is_missed(
+    tmp_path,
+):
+    rules = RULES.replace("identity = PathIdentity()", 'identity = FieldIdentity("region")')
+    files = {
+        "manifests/reserves.py": rules,
+        QUILLBROOK: "id: refuge-quillbrook\nregion: North Shore\n",
+        HARBOR: "region: North Shore\nname: [\n",
+    }
+
+    assert [
+        error.code
+        for error in compiled(tmp_path, RESERVES | files).errors
+    ] == ["PARSE_ERROR"]
+
+
 def test_a_reference_to_a_key_that_two_records_have_is_no_second_mistake(
     tmp_path,
 ):
@@ -521,6 +560,21 @@ owner: {agency: agency-tamberly-lands, role: owner}
         f"is stated twice; role is 'owner' here and 'ranger' in {QUILLBROOK}: managers[0]; write one value, "
         "or give each its own type or its own record between the two"
     ]
+
+
+def test_a_number_and_a_truth_value_are_two_values_of_a_relationship(tmp_path):
+    """Python takes `1` and `True` for one, and the graph has two types."""
+    near = 'EdgeRule("near", "NEAR",'
+    rules = RULES.replace(near, f'EdgeRule("owner", "MANAGED_BY", key_from="agency", props_from=("role",)), {near}')
+    text = """
+managers: [{agency: agency-tamberly-lands, role: 1}]
+owner: {agency: agency-tamberly-lands, role: true}
+"""
+    files = RESERVES | {"manifests/reserves.py": rules, QUILLBROOK: f"{RESERVES[QUILLBROOK]}{text}"}
+    [error] = compiled(tmp_path, files).errors
+
+    assert error.code == "EDGE_CONFLICT"
+    assert "is stated twice; role is True here and 1 in " in error.detail
 
 
 def test_the_places_of_a_relationship_that_no_field_gives_are_the_paths_of_its_records(

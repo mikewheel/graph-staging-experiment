@@ -257,7 +257,7 @@ contact:
 
 - A list of values in the mapping gives a property with the list. A list of mappings needs an [`EdgeRule`](#edgerule) with `key_from`, a `project`, or `ignore_fields`.
 - Two different values for one property are a `PROPERTY_CONFLICT`.
-- An empty mapping gives nothing when `flatten` or an `EdgeRule` reads it. Any other is an error.
+- An empty mapping gives nothing when `flatten` names it or the field of an `EdgeRule` lies in it, as `contact.agency` lies in `contact`. Any other is an error.
 - A mapping of which `ignore_fields` names every value gives nothing.
 
 ### References
@@ -608,7 +608,7 @@ The folder can be deleted at any time. It holds values of the data files, as the
 
 A compile goes on after a mistake, and lists those of all records in one run. A mistake that many records share, such as one line of a manifest that raises for each or a folder that their paths lack, is one entry with a count and the first 1,000 places. The message quotes the first record, and `gse show` gives that of another one.
 
-- A reference to a record with an error is no second error.
+- A reference to a record with an error is no second error. Neither is one to a key that stands in the file of a record without a key, other than in a field that an `EdgeRule` reads.
 - The data files below a folder without a key wait, and the entry of the folder counts them.
 - When a manifest does not load, the errors of the manifests are reported alone.
 - A file with a `PARSE_ERROR` shows its other mistakes once it can be read.
@@ -647,7 +647,7 @@ A record with the same key is the same node, wherever its files lie. One with an
 
 1. Its files are the same and at the same paths, apart from a `Part` that came or went.
 2. The files that it had came to another path. Of several records with equal files it is one of the same kind: one in the same record as before, if there is one, and then the one with the longest end of the path in common. A `Part` can have come or gone here too, when no second record has the same main file.
-3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them, and no second record is like it.
+3. A record elsewhere has the same labels, properties and references apart from the key, at least one property or reference among them. No second record is like it, and no record has the old key now, unless that is one `within_parent`.
 4. It has the same path. When the key of one of the two belongs to a record elsewhere in the other commit, that one is the same record instead, unless the two at this path have more properties and references in common. With `within_parent`, as many are enough while the parent keeps its key.
 
 The plan then gives the record another node, with a `REIDENTIFICATION` warning. It has no such warning for a record that it does not recognise, such as one that gets another key, another path and another name in one commit: the old record counts as deleted, and the other one as new.
@@ -1019,7 +1019,7 @@ with connect(settings) as driver:
 
 ## 11. Error and warning codes
 
-An error leaves the plan without ops, and a warning does not. `gse show <path>` prints the errors and the warnings of one record.
+An error leaves the plan without ops, and a warning does not. `gse show <path>` prints those of one record. Some warnings compare two commits: `MIXED_TYPES`, `REIDENTIFICATION`, `PARENT_CHANGED`, and `BROKEN_PATH` for a path that led to a record before. `gse show <path> <from>..<to>` prints them.
 
 | Code | Kind | Cause | Fix |
 |---|---|---|---|

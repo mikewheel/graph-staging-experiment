@@ -11,13 +11,10 @@ one compile lists the mistakes of all sources.
 
 from __future__ import annotations
 
-import json
 import os
-import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cached_property
-from itertools import chain
 from types import MappingProxyType
 
 import pygit2
@@ -28,6 +25,7 @@ from .errors import RulesError, UnknownRefError
 from .facts import Facts, declared_names, signature, signature_after
 from .gitio import TreeView, join, repository_of
 from .hints import Hints
+from .keyless import Keyless
 from .loader import load_rules
 from .mistakes import Mistake, entries
 from .model import Edge, Key, Snapshot
@@ -39,7 +37,7 @@ from .sources import Found, Records, Source, find_sources, unclaimed_warnings
 from .step import plan_between
 from .text import GIVES_NOTHING, NO_RECORD, arrow, shown
 from .twice import Evaluator
-from .values import Value, same_value
+from .values import Value, same_props, same_value
 
 """
 A number that is raised when a commit compiles to another graph than before. A
@@ -317,8 +315,6 @@ def _mistakes_of(source: Source) -> list[Mistake]:
 # --- the sources of a commit together -----------------------------------------
 
 _Stated = tuple[Source, Statement]
-_Said = tuple[set[bytes], bytes]  # the words of some files, and their text
-_WORD = re.compile(rb"[^\s\"',\[\]{}]+")
 _APART = "its own type or its own record between the two"
 
 
@@ -339,12 +335,12 @@ class _Together:
         self.mistakes: list[Mistake] = []
         self.refused: set[tuple[str, str, str, str]] = set()  # what `_refuse` noted
         self.slips: list[Mistake] = []
-        self.to_come: dict[Key, _Said] = {}  # what `_to_come_in` found
         self.records = Records(found.sources)
         self.holders = self.records.by_key
         self.stated: dict[Edge, list[_Stated]] = {}
         self.waiting: dict[tuple[str, ...], list[_Stated]] = {}  # by edge, missing end, reason and gate
         self.hints = Hints(tree, rules, self.records, self._fits)
+        self.keyless = Keyless(tree, rules, found, self.records)
 
         for source in found.sources.values():
             self._note_the_problems(source)
@@ -519,70 +515,6 @@ class _Together:
             )
         )
 
-    @cached_property
-    def _keyless(self) -> dict[str | None, list[Source]]:
-        """The records that have no key because of a mistake, by the path of
-        the record around them."""
-        keyless: dict[str | None, list[Source]] = {}
-
-        for source in self.found.sources.values():
-            if source.facts.key is None:
-                keyless.setdefault(source.parent, []).append(source)
-
-        return keyless
-
-    @cached_property
-    def _all_to_come(self) -> _Said:
-        """What the files of the records without a key say, and those of the
-        records in them, which wait for that key."""
-        keyless = chain.from_iterable(self._keyless.values())
-
-        return self._said_in([*_files_of(keyless), *chain.from_iterable(self.found.waiting.values())])
-
-    def _to_come_in(self, around: Key) -> _Said:
-        """What the files of the records without a key say that lie in the
-        record with this key."""
-        if around not in self.to_come:
-            keyless = chain.from_iterable(
-                self._keyless.get(source.path, ())
-                for source in self.holders[around]
-            )
-            self.to_come[around] = self._said_in(_files_of(keyless))
-
-        return self.to_come[around]
-
-    def _said_in(self, files: list[str]) -> _Said:
-        """What can hold a key in these files: their paths and each word in
-        them, and their whole text."""
-        text = b"\n".join(
-            self.tree.read(file) or b""
-            for file in files
-        )
-        paths = {
-            path.encode("utf-8", "surrogateescape")
-            for file in files
-            for path in (file, file.rpartition("/")[0])
-        }
-
-        return paths.union(_WORD.findall(text)), text
-
-    def _is_to_come(self, text: str) -> bool:
-        """Whether a reference can lead to a record that has no key yet. The
-        file of one with its key within that of the record around holds the
-        last part of it alone."""
-        if _holds(self._all_to_come, text):
-            return True
-
-        around, _, own = text.rpartition("/")
-
-        if "" in (around, own) or not self.rules.nests_keys:
-            return False
-
-        if around in self.holders:
-            return _holds(self._to_come_in(around), own)
-
-        return self._is_to_come(around) and _holds(self._all_to_come, own)
-
     def _resolve_statement(
         self,
         source: Source,
@@ -600,7 +532,7 @@ class _Together:
             for other in (*named[:1], *named[-1:])  # those between have the key of the first
         }
 
-        if None in keys or (not named and self._is_to_come(text)):
+        if None in keys or (not named and self.keyless.can_have(text)):
             return
 
         if len(keys) > 1:
@@ -732,7 +664,7 @@ class _Together:
                     is_sound = False
                     advice = (
                         "write it once"
-                        if first.props == statement.props
+                        if same_props(first.props, statement.props)
                         else f"write one entry, or give each {_APART}"
                     )
                     message = (
@@ -802,24 +734,6 @@ class _Together:
         ]
 
         return tuple(sorted(found, key=lambda each: (each.places[0], each.src, each.type, each.dst)))
-
-
-def _files_of(sources: Iterable[Source]) -> list[str]:
-    return [
-        source.path_of(name)
-        for source in sources
-        for name, _ in source.files
-    ]
-
-
-def _holds(said: _Said, text: str) -> bool:
-    """Whether files hold a text, as a word or in the middle of a line."""
-    words, files = said
-
-    return any(
-        spelling in words or (not _WORD.fullmatch(spelling) and spelling in files)
-        for spelling in (text.encode(), json.dumps(text)[1:-1].encode())
-    )
 
 
 def _where(source: Source, statement: Statement) -> str:

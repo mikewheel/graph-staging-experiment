@@ -693,7 +693,7 @@ graphstage adds names of its own to those of the rules, and they are not to be c
 
 `gse show <key or path>` is the first thing to run for a record that looks wrong. It prints the key, the labels, where each property comes from, the relationships in both directions, the warnings and the errors.
 
-For a record that a plan changes in a way you did not expect, `gse show <key or path> <from>..<to>` with the two commits of the plan prints each change, and the file and the rule that it comes from.
+For a record that a plan changes in a way you did not expect, `gse show <key or path> <from>..<to>` with the two commits of the plan prints each change with the file and the rule that it comes from, and what the plan warns of.
 
 ### Warnings in a plan
 

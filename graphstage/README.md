@@ -57,6 +57,7 @@ Only `gse apply`, `gse load`, `gse check`, `gse ledger`, `gse clear` and `gse pl
 | `sources.py` | Walks the tree and finds the data files and folders that are records |
 | `facts.py` | `evaluate`: what one record gives the graph |
 | `hints.py` | What a reference that leads to no record may mean, for its message |
+| `keyless.py` | Which references can lead to a record that has no key because of a mistake |
 | `twice.py` | Evaluates a record again, to find rules that give two answers |
 | `cache.py` | The facts of records in a file, from one process to the next |
 | `reader.py`, `document.py` | A data file as Python values, and the dict that notes which fields a rule read |
@@ -231,6 +232,7 @@ To bring a repository from 0.3.0:
 | A manifest that adds a label and sets no `layout`, or takes that of a kind which sets none | It is asked about records in folders too. `layout = File()` keeps it at data files |
 | Such a manifest with a `project` that changes a property of the kind or leaves a field out | The method adds to what the kind gives, and another value for one property is a `PROPERTY_CONFLICT`. Change the value in the `project` of the kind, and name the field in its `ignore_fields` |
 | `flatten` for a mapping with another one in it, which `project` reads | `flatten` gives the inner values too. Take the lines out of `project`, or name the inner mapping in `ignore_fields`, such as `"address.gate"` |
+| `ignore_fields = ("sources[]",)`, which had no effect | Is an error. Write `"sources"`, or take the line out to keep the property |
 | `node.refer(..., at="guide")` where the field `guide` holds a path | The call takes the place of the relationship `GUIDE` that the field gives. Leave `at` out to keep both |
 | A program that calls `connect(settings)` | Pass `settings.database` to `load`, `check_graph` and the others, so that `NEO4J_DATABASE` counts |
 | A database that 0.3.0 loaded | Run `gse check` with 0.3.0 first. The next `gse load` plans from the graph, which removes the drift that the check lists and makes the changes of these rows. `gse plan --from-graph HEAD` shows that plan before the load. `gse plan <from> HEAD` shows none of these changes, because it compiles both commits with 0.4.0 |
